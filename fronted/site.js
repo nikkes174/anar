@@ -234,6 +234,7 @@
   const renderer = { home, services: servicesPage, price: pricePage, about: aboutPage }[activePage];
   const body = renderer ? renderer() : '<main class="page-main" id="main-content" tabindex="-1"><div class="content page-head"><h1>Страница не найдена</h1><a class="plain-link" href="/">Вернуться на главную</a></div></main>';
   root.innerHTML = `<a class="skip-link" href="#main-content">Перейти к содержимому</a>${header()}${body}${footer()}${modal}${cookie}`;
+  initDnaBackground();
 
   const bookingModal = document.getElementById("booking-modal");
   const menuToggle = document.querySelector(".menu-toggle");
@@ -318,4 +319,292 @@
   try {
     if (localStorage.getItem("anar-cookie-accepted") === "yes") document.getElementById("cookie-notice").hidden = true;
   } catch (error) { void error; }
+
+  function initDnaBackground() {
+    const motion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    );
+
+    const hosts = document.querySelectorAll(
+      ".hero, .section--black, .page-head, .about-hero"
+    );
+
+    const layers = [];
+    const random = (min, max) =>
+      min + Math.random() * (max - min);
+
+    let frame = 0;
+    let lastDraw = 0;
+
+    function createHelices(isHero, mobile) {
+      const count = mobile
+        ? (isHero ? 3 : 2)
+        : (isHero ? 7 : 4);
+
+      return Array.from({ length: count }, () => {
+        const length = mobile
+          ? random(80, 165)
+          : random(120, isHero ? 350 : 240);
+
+        return {
+          x: isHero
+            ? random(0.48, 0.98)
+            : random(0.03, 0.97),
+
+          y: random(0.08, 0.92),
+          length,
+          radius: length * random(0.09, 0.13),
+
+          angle: random(-0.9, 0.9),
+          phase: random(0, Math.PI * 2),
+
+          rotationSpeed: random(0.18, 0.4),
+          driftSpeed: random(0.08, 0.19),
+
+          driftX: random(12, 30),
+          driftY: random(10, 25),
+
+          opacity: isHero
+            ? random(0.16, 0.32)
+            : random(0.08, 0.19)
+        };
+      });
+    }
+
+    function drawHelix(ctx, dna, width, height, time) {
+      const phase = time * dna.rotationSpeed + dna.phase;
+
+      const x =
+        dna.x * width +
+        Math.sin(time * dna.driftSpeed + dna.phase) * dna.driftX;
+
+      const y =
+        dna.y * height +
+        Math.cos(time * dna.driftSpeed + dna.phase) * dna.driftY;
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      ctx.rotate(
+        dna.angle +
+        Math.sin(time * 0.13 + dna.phase) * 0.12
+      );
+
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      const samples = 72;
+      const pairs = 16;
+
+      function point(u, strand) {
+        const angle =
+          u * Math.PI * 5 +
+          phase +
+          strand * Math.PI;
+
+        return {
+          x: Math.cos(angle) * dna.radius,
+          y: (u - 0.5) * dna.length,
+          z: (Math.sin(angle) + 1) / 2
+        };
+      }
+
+      for (let i = 0; i <= pairs; i++) {
+        const u = i / pairs;
+        const a = point(u, 0);
+        const b = point(u, 1);
+
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle =
+          `rgba(153, 108, 192, ${dna.opacity * 0.5})`;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      for (let strand = 0; strand < 2; strand++) {
+        for (let i = 0; i < samples; i++) {
+          const a = point(i / samples, strand);
+          const b = point((i + 1) / samples, strand);
+          const depth = (a.z + b.z) / 2;
+          const alpha = dna.opacity * (0.35 + depth * 0.65);
+
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = `rgba(99, 53, 139, ${alpha})`;
+          ctx.lineWidth = 1 + depth * 1.8;
+          ctx.stroke();
+        }
+
+        for (let i = 0; i <= pairs; i++) {
+          const p = point(i / pairs, strand);
+
+          ctx.beginPath();
+          ctx.arc(
+            p.x,
+            p.y,
+            1.3 + p.z * 1.4,
+            0,
+            Math.PI * 2
+          );
+          ctx.fillStyle =
+            `rgba(144, 91, 185, ${dna.opacity * (0.4 + p.z * 0.6)})`;
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+    }
+
+    function render(layer, time) {
+      if (!layer.width || !layer.height) return;
+
+      layer.ctx.clearRect(
+        0, 0, layer.width, layer.height
+      );
+
+      for (const dna of layer.helices) {
+        drawHelix(
+          layer.ctx,
+          dna,
+          layer.width,
+          layer.height,
+          time
+        );
+      }
+    }
+
+    for (const host of hosts) {
+      if (host.querySelector(":scope > .dna-background")) {
+        continue;
+      }
+
+      const canvas = document.createElement("canvas");
+      canvas.className = "dna-background";
+      canvas.setAttribute("aria-hidden", "true");
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) continue;
+
+      host.classList.add("dna-host");
+      host.prepend(canvas);
+
+      const layer = {
+        host,
+        canvas,
+        ctx,
+        width: 0,
+        height: 0,
+        visible: false,
+        mobile: null,
+        isHero: host.classList.contains("hero"),
+        helices: []
+      };
+
+      function resize() {
+        layer.width = host.clientWidth;
+        layer.height = host.clientHeight;
+
+        if (!layer.width || !layer.height) return;
+
+        const dpr = Math.min(
+          window.devicePixelRatio || 1, 1.5
+        );
+
+        canvas.width = Math.round(layer.width * dpr);
+        canvas.height = Math.round(layer.height * dpr);
+
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const mobile = layer.width < 640;
+
+        if (mobile !== layer.mobile) {
+          layer.mobile = mobile;
+          layer.helices = createHelices(
+            layer.isHero,
+            mobile
+          );
+        }
+
+        render(
+          layer,
+          motion.matches ? 0 : performance.now() / 1000
+        );
+      }
+
+      new ResizeObserver(resize).observe(host);
+
+      layers.push(layer);
+      resize();
+    }
+
+    function animate(now) {
+      frame = 0;
+
+      if (document.hidden || motion.matches) return;
+
+      const visibleLayers = layers.filter(
+        layer => layer.visible
+      );
+
+      if (!visibleLayers.length) return;
+
+      if (now - lastDraw >= 1000 / 30) {
+        lastDraw = now;
+
+        for (const layer of visibleLayers) {
+          render(layer, now / 1000);
+        }
+      }
+
+      frame = requestAnimationFrame(animate);
+    }
+
+    function syncAnimation() {
+      const shouldAnimate =
+        !document.hidden &&
+        !motion.matches &&
+        layers.some(layer => layer.visible);
+
+      if (shouldAnimate && !frame) {
+        frame = requestAnimationFrame(animate);
+      }
+
+      if (!shouldAnimate && frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+    }
+
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const layer = layers.find(
+          item => item.host === entry.target
+        );
+
+        if (layer) {
+          layer.visible = entry.isIntersecting;
+        }
+      }
+
+      syncAnimation();
+    });
+
+    layers.forEach(layer => observer.observe(layer.host));
+
+    document.addEventListener(
+      "visibilitychange",
+      syncAnimation
+    );
+
+    motion.addEventListener("change", () => {
+      if (motion.matches) {
+        layers.forEach(layer => render(layer, 0));
+      }
+
+      syncAnimation();
+    });
+  }
 })();
