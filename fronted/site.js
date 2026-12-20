@@ -321,73 +321,184 @@
   } catch (error) { void error; }
 
   function initDnaBackground() {
+    if (document.getElementById("dna-background-global")) return;
+
+    const DNA_CONFIG = {
+      desktopCount: 14,
+      mobileCount: 7,
+
+      minLength: 65,
+      maxLength: 240,
+
+      minOpacity: 0.18,
+      maxOpacity: 0.42,
+
+      minSpeed: 5,
+      maxSpeed: 18,
+
+      mouseRadius: 200,
+      mouseStrength: 0.35,
+      mouseEase: 0.055,
+
+      desktopFps: 60,
+      mobileFps: 30
+    };
+
     const motion = window.matchMedia(
       "(prefers-reduced-motion: reduce)"
     );
-
-    const hosts = document.querySelectorAll(
-      ".hero, .section--black, .page-head, .about-hero"
-    );
-
-    const layers = [];
+    const pointer = {
+      x: 0,
+      y: 0,
+      active: false
+    };
+    const dna = [];
     const random = (min, max) =>
       min + Math.random() * (max - min);
 
-    let frame = 0;
-    let lastDraw = 0;
+    const canvas = document.createElement("canvas");
+    canvas.id = "dna-background-global";
+    canvas.setAttribute("aria-hidden", "true");
+    document.body.prepend(canvas);
 
-    function createHelices(isHero, mobile) {
-      const count = mobile
-        ? (isHero ? 3 : 2)
-        : (isHero ? 7 : 4);
-
-      return Array.from({ length: count }, () => {
-        const length = mobile
-          ? random(80, 165)
-          : random(120, isHero ? 350 : 240);
-
-        return {
-          x: isHero
-            ? random(0.48, 0.98)
-            : random(0.03, 0.97),
-
-          y: random(0.08, 0.92),
-          length,
-          radius: length * random(0.09, 0.13),
-
-          angle: random(-0.9, 0.9),
-          phase: random(0, Math.PI * 2),
-
-          rotationSpeed: random(0.18, 0.4),
-          driftSpeed: random(0.08, 0.19),
-
-          driftX: random(12, 30),
-          driftY: random(10, 25),
-
-          opacity: isHero
-            ? random(0.16, 0.32)
-            : random(0.08, 0.19)
-        };
-      });
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      canvas.remove();
+      return;
     }
 
-    function drawHelix(ctx, dna, width, height, time) {
-      const phase = time * dna.rotationSpeed + dna.phase;
+    let width = 0;
+    let height = 0;
+    let frame = 0;
+    let lastFrame = 0;
+    let lastRender = 0;
+    let animationTime = 0;
+    let pointerFade = 0;
 
-      const x =
-        dna.x * width +
-        Math.sin(time * dna.driftSpeed + dna.phase) * dna.driftX;
+    function createDna() {
+      const angle = random(0, Math.PI * 2);
+      const speed = random(
+        DNA_CONFIG.minSpeed,
+        DNA_CONFIG.maxSpeed
+      );
+      const x = random(0, width);
+      const y = random(0, height);
 
-      const y =
-        dna.y * height +
-        Math.cos(time * dna.driftSpeed + dna.phase) * dna.driftY;
+      return {
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        length: random(
+          DNA_CONFIG.minLength,
+          DNA_CONFIG.maxLength
+        ),
+        radius: random(10, 28),
+        angle: random(-1.3, 1.3),
+        phase: random(0, Math.PI * 2),
+        rotationSpeed: random(0.2, 0.55),
+        opacity: random(
+          DNA_CONFIG.minOpacity,
+          DNA_CONFIG.maxOpacity
+        ),
+        offsetX: 0,
+        offsetY: 0,
+        renderX: x,
+        renderY: y
+      };
+    }
+
+    function resize() {
+      const nextWidth = Math.max(1, window.innerWidth);
+      const nextHeight = Math.max(1, window.innerHeight);
+
+      if (width && height) {
+        const scaleX = nextWidth / width;
+        const scaleY = nextHeight / height;
+
+        for (const item of dna) {
+          item.x *= scaleX;
+          item.y *= scaleY;
+          item.offsetX *= scaleX;
+          item.offsetY *= scaleY;
+          item.renderX = item.x + item.offsetX;
+          item.renderY = item.y + item.offsetY;
+        }
+      }
+
+      width = nextWidth;
+      height = nextHeight;
+
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(width * dpr);
+      canvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const targetCount = width < 640
+        ? DNA_CONFIG.mobileCount
+        : DNA_CONFIG.desktopCount;
+
+      dna.length = Math.min(dna.length, targetCount);
+      while (dna.length < targetCount) {
+        dna.push(createDna());
+      }
+
+      lastFrame = 0;
+      lastRender = 0;
+
+      if (motion.matches) {
+        drawScene(0, 0);
+      }
+    }
+
+    function updateDna(item, dt) {
+      item.x += item.vx * dt;
+      item.y += item.vy * dt;
+
+      const margin = item.length + 30;
+
+      if (item.x > width + margin) item.x = -margin;
+      if (item.x < -margin) item.x = width + margin;
+      if (item.y > height + margin) item.y = -margin;
+      if (item.y < -margin) item.y = height + margin;
+
+      let targetX = 0;
+      let targetY = 0;
+
+      if (pointer.active) {
+        const dx = pointer.x - item.x;
+        const dy = pointer.y - item.y;
+        const distance = Math.hypot(dx, dy);
+
+        if (distance < DNA_CONFIG.mouseRadius) {
+          const force =
+            1 - distance / DNA_CONFIG.mouseRadius;
+
+          targetX =
+            dx * force * DNA_CONFIG.mouseStrength;
+          targetY =
+            dy * force * DNA_CONFIG.mouseStrength;
+        }
+      }
+
+      const ease = 1 - Math.exp(
+        -DNA_CONFIG.mouseEase * 60 * dt
+      );
+
+      item.offsetX += (targetX - item.offsetX) * ease;
+      item.offsetY += (targetY - item.offsetY) * ease;
+      item.renderX = item.x + item.offsetX;
+      item.renderY = item.y + item.offsetY;
+    }
+
+    function drawHelix(item, time) {
+      const phase = time * item.rotationSpeed + item.phase;
 
       ctx.save();
-      ctx.translate(x, y);
-
+      ctx.translate(item.renderX, item.renderY);
       ctx.rotate(
-        dna.angle +
-        Math.sin(time * 0.13 + dna.phase) * 0.12
+        item.angle +
+        Math.sin(time * 0.13 + item.phase) * 0.12
       );
 
       ctx.lineCap = "round";
@@ -403,8 +514,8 @@
           strand * Math.PI;
 
         return {
-          x: Math.cos(angle) * dna.radius,
-          y: (u - 0.5) * dna.length,
+          x: Math.cos(angle) * item.radius,
+          y: (u - 0.5) * item.length,
           z: (Math.sin(angle) + 1) / 2
         };
       }
@@ -418,7 +529,7 @@
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
         ctx.strokeStyle =
-          `rgba(153, 108, 192, ${dna.opacity * 0.5})`;
+          `rgba(153, 108, 192, ${item.opacity * 0.5})`;
         ctx.lineWidth = 1;
         ctx.stroke();
       }
@@ -428,7 +539,7 @@
           const a = point(i / samples, strand);
           const b = point((i + 1) / samples, strand);
           const depth = (a.z + b.z) / 2;
-          const alpha = dna.opacity * (0.35 + depth * 0.65);
+          const alpha = item.opacity * (0.35 + depth * 0.65);
 
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
@@ -450,7 +561,7 @@
             Math.PI * 2
           );
           ctx.fillStyle =
-            `rgba(144, 91, 185, ${dna.opacity * (0.4 + p.z * 0.6)})`;
+            `rgba(144, 91, 185, ${item.opacity * (0.4 + p.z * 0.6)})`;
           ctx.fill();
         }
       }
@@ -458,86 +569,53 @@
       ctx.restore();
     }
 
-    function render(layer, time) {
-      if (!layer.width || !layer.height) return;
+    function drawMouseConnection(item) {
+      if (!pointer.active && pointerFade <= 0) return;
 
-      layer.ctx.clearRect(
-        0, 0, layer.width, layer.height
-      );
+      const dx = pointer.x - item.renderX;
+      const dy = pointer.y - item.renderY;
+      const distance = Math.hypot(dx, dy);
 
-      for (const dna of layer.helices) {
-        drawHelix(
-          layer.ctx,
-          dna,
-          layer.width,
-          layer.height,
-          time
-        );
-      }
+      if (distance >= DNA_CONFIG.mouseRadius) return;
+
+      const opacity =
+        (1 - distance / DNA_CONFIG.mouseRadius) *
+        0.4 * pointerFade;
+
+      if (opacity <= 0) return;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(pointer.x, pointer.y);
+      ctx.lineTo(item.renderX, item.renderY);
+      ctx.strokeStyle = `rgba(130, 84, 176, ${opacity})`;
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+      ctx.restore();
     }
 
-    for (const host of hosts) {
-      if (host.querySelector(":scope > .dna-background")) {
-        continue;
+    function drawScene(time, dt) {
+      if (!width || !height) return;
+
+      if (pointer.active) {
+        pointerFade = 1;
+      } else {
+        pointerFade = Math.max(0, pointerFade - dt / 0.22);
       }
 
-      const canvas = document.createElement("canvas");
-      canvas.className = "dna-background";
-      canvas.setAttribute("aria-hidden", "true");
-
-      const ctx = canvas.getContext("2d");
-      if (!ctx) continue;
-
-      host.classList.add("dna-host");
-      host.prepend(canvas);
-
-      const layer = {
-        host,
-        canvas,
-        ctx,
-        width: 0,
-        height: 0,
-        visible: false,
-        mobile: null,
-        isHero: host.classList.contains("hero"),
-        helices: []
-      };
-
-      function resize() {
-        layer.width = host.clientWidth;
-        layer.height = host.clientHeight;
-
-        if (!layer.width || !layer.height) return;
-
-        const dpr = Math.min(
-          window.devicePixelRatio || 1, 1.5
-        );
-
-        canvas.width = Math.round(layer.width * dpr);
-        canvas.height = Math.round(layer.height * dpr);
-
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-
-        const mobile = layer.width < 640;
-
-        if (mobile !== layer.mobile) {
-          layer.mobile = mobile;
-          layer.helices = createHelices(
-            layer.isHero,
-            mobile
-          );
-        }
-
-        render(
-          layer,
-          motion.matches ? 0 : performance.now() / 1000
-        );
+      for (const item of dna) {
+        updateDna(item, dt);
       }
 
-      new ResizeObserver(resize).observe(host);
+      ctx.clearRect(0, 0, width, height);
 
-      layers.push(layer);
-      resize();
+      for (const item of dna) {
+        drawMouseConnection(item);
+      }
+
+      for (const item of dna) {
+        drawHelix(item, time);
+      }
     }
 
     function animate(now) {
@@ -545,66 +623,80 @@
 
       if (document.hidden || motion.matches) return;
 
-      const visibleLayers = layers.filter(
-        layer => layer.visible
-      );
+      const mobile = width < 640;
+      const fps = mobile
+        ? DNA_CONFIG.mobileFps
+        : DNA_CONFIG.desktopFps;
 
-      if (!visibleLayers.length) return;
+      if (now - lastRender >= 1000 / fps) {
+        const dt = lastFrame
+          ? Math.min(0.05, (now - lastFrame) / 1000)
+          : 0;
 
-      if (now - lastDraw >= 1000 / 30) {
-        lastDraw = now;
-
-        for (const layer of visibleLayers) {
-          render(layer, now / 1000);
-        }
+        lastFrame = now;
+        lastRender = now;
+        animationTime += dt;
+        drawScene(animationTime, dt);
       }
 
       frame = requestAnimationFrame(animate);
     }
 
-    function syncAnimation() {
-      const shouldAnimate =
-        !document.hidden &&
-        !motion.matches &&
-        layers.some(layer => layer.visible);
-
-      if (shouldAnimate && !frame) {
-        frame = requestAnimationFrame(animate);
-      }
-
-      if (!shouldAnimate && frame) {
-        cancelAnimationFrame(frame);
-        frame = 0;
-      }
+    function startAnimation() {
+      if (document.hidden || motion.matches || frame) return;
+      lastFrame = 0;
+      frame = requestAnimationFrame(animate);
     }
 
-    const observer = new IntersectionObserver(entries => {
-      for (const entry of entries) {
-        const layer = layers.find(
-          item => item.host === entry.target
-        );
+    function stopAnimation() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      lastFrame = 0;
+    }
 
-        if (layer) {
-          layer.visible = entry.isIntersecting;
-        }
+    window.addEventListener("pointermove", event => {
+      if (event.pointerType === "touch") return;
+
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      pointer.active = true;
+    }, { passive: true });
+
+    document.documentElement.addEventListener(
+      "pointerleave",
+      () => {
+        pointer.active = false;
       }
+    );
 
-      syncAnimation();
+    window.addEventListener("blur", () => {
+      pointer.active = false;
     });
 
-    layers.forEach(layer => observer.observe(layer.host));
+    window.addEventListener("resize", resize, { passive: true });
 
-    document.addEventListener(
-      "visibilitychange",
-      syncAnimation
-    );
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        pointer.active = false;
+        pointerFade = 0;
+        stopAnimation();
+      } else {
+        startAnimation();
+      }
+    });
 
     motion.addEventListener("change", () => {
       if (motion.matches) {
-        layers.forEach(layer => render(layer, 0));
+        pointer.active = false;
+        pointerFade = 0;
+        stopAnimation();
+        drawScene(0, 0);
+      } else {
+        startAnimation();
       }
-
-      syncAnimation();
     });
+
+    resize();
+    if (!motion.matches) startAnimation();
   }
 })();

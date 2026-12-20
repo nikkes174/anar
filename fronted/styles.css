@@ -287,8 +287,18 @@ video {
 }
 
 .section--black {
-  background: var(--gradient-section);
+  position: relative;
+  background: transparent;
   color: var(--ink);
+}
+
+.section--black::before {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--gradient-section);
+  content: "";
+  pointer-events: none;
 }
 
 .eyebrow {
@@ -338,13 +348,8 @@ video {
   color: var(--ink);
 }
 
-.dna-host {
-  position: relative;
-  isolation: isolate;
-}
-
-.dna-background {
-  position: absolute;
+#dna-background-global {
+  position: fixed;
   inset: 0;
   z-index: 1;
   width: 100%;
@@ -353,41 +358,32 @@ video {
   user-select: none;
 }
 
-.dna-host.hero > .hero__art {
+.hero__art {
   z-index: 0;
 }
 
-.dna-host.hero > .hero__content {
-  z-index: 2;
-}
-
-.dna-host:not(.hero) > :not(.dna-background) {
+.hero__content,
+main > .content,
+main > section > .content,
+main > section.content,
+.footer-grid {
   position: relative;
   z-index: 2;
 }
 
-.hero .dna-background {
-  mask-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(0, 0, 0, 0.25) 25%,
-    rgba(0, 0, 0, 0.8) 55%,
-    #000 100%
-  );
+.page-main > div.content {
+  z-index: auto;
+}
+
+.page-main > div.content > :not(.section--black),
+.page-main > div.content > .section--black > .content {
+  position: relative;
+  z-index: 2;
 }
 
 @media (max-width: 639px) {
-  .dna-background {
-    opacity: 0.65;
-  }
-
-  .hero .dna-background {
-    mask-image: linear-gradient(
-      135deg,
-      transparent 10%,
-      rgba(0, 0, 0, 0.4) 45%,
-      #000 100%
-    );
+  #dna-background-global {
+    opacity: 0.8;
   }
 }
 
@@ -432,7 +428,7 @@ video {
 
 .hero__content {
   position: relative;
-  z-index: 1;
+  z-index: 2;
   width: 100%;
   max-width: 1160px;
   display: grid;
