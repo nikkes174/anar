@@ -1,0 +1,321 @@
+(() => {
+  const root = document.getElementById("site-root");
+  const path = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "") || "/";
+  const activePage = new Map([["/", "home"], ["/uslugi", "services"], ["/prajs", "price"], ["/obo-mne", "about"]]).get(path);
+
+  const services = [
+    ["Консультация уролога-андролога", "Обсуждение симптомов, истории здоровья и вопросов, с которыми вы пришли. План дальнейших шагов формируется индивидуально.", "consultations", "На первый приём можно взять предыдущие заключения и список лекарств, которые вы принимаете."],
+    ["Мужское репродуктивное здоровье", "Консультация по вопросам планирования семьи и мужской фертильности. Объём обследования определяется после беседы.", "mens-health", "Если обследования уже проводились, принесите результаты и заключения, чтобы обсудить их на приёме."],
+    ["Здоровье предстательной железы", "Разбор жалоб и результатов ранее выполненных обследований. Тактика зависит от клинической ситуации.", "mens-health", "На приёме можно обсудить, что означают результаты анализов и нужны ли дополнительные исследования."],
+    ["Эректильная функция", "Конфиденциальное обсуждение изменений эректильной функции и возможных дальнейших шагов.", "mens-health", "Врач может уточнить, когда появились изменения, как часто они возникают и какие лекарства вы принимаете."],
+    ["Мочеиспускание и симптомы нижних мочевых путей", "Оценка симптомов и обсуждение обследований, которые могут быть полезны в конкретном случае.", "mens-health", "К приёму полезно вспомнить, когда начались симптомы и как они изменились со временем."],
+    ["Инфекции мочеполовой системы", "Консультация по вопросам диагностики, лечения и профилактики инфекций мочеполовой системы.", "diagnostics", "Если у вас есть результаты анализов и сведения о предыдущем лечении, возьмите их на консультацию."],
+    ["Профилактическая консультация", "Плановый разговор о факторах риска, самочувствии и подходящих шагах для заботы о здоровье.", "consultations", "На приёме можно обсудить семейную историю и задать вопросы о профилактических обследованиях."],
+    ["Второе мнение по результатам обследования", "Разбор имеющихся заключений и медицинских документов с возможностью обсудить вопросы со специалистом.", "consultations", "Возьмите заключения и рекомендации, по которым хотите получить второе мнение."]
+  ];
+
+  const priceGroups = [
+    {
+      id: "consultations",
+      title: "Консультации",
+      note: "Формат и продолжительность приёма согласуются при записи.",
+      rows: [
+        ["Первичная консультация уролога-андролога", "Обсуждение запроса и возможного плана обследования."],
+        ["Повторная консультация", "Обсуждение динамики и результатов обследований."],
+        ["Второе мнение", "Разбор заключений и ранее полученных рекомендаций."]
+      ]
+    },
+    {
+      id: "mens-health",
+      title: "Мужское здоровье",
+      note: "Перечень обследований определяется по медицинским показаниям.",
+      rows: [
+        ["Репродуктивное здоровье", "Индивидуальный разбор вопросов планирования семьи."],
+        ["Здоровье предстательной железы", "Консультация по жалобам и доступным результатам обследований."],
+        ["Нарушения мочеиспускания", "Обсуждение симптомов и дальнейшего диагностического маршрута."],
+        ["Эректильная функция", "Конфиденциальная консультация и обсуждение возможных шагов."]
+      ]
+    },
+    {
+      id: "diagnostics",
+      title: "Диагностический маршрут",
+      note: "Назначения делает врач после индивидуальной оценки ситуации.",
+      rows: [
+        ["Разбор результатов анализов", "По документам, которые пациент приносит на консультацию."],
+        ["План дополнительного обследования", "Составляется с учётом жалоб и медицинской истории."],
+        ["Контрольная консультация", "Объём обсуждения зависит от запроса и новых данных."]
+      ]
+    }
+  ];
+
+  const pageLinks = [
+    ["Услуги", "/uslugi/", "services"],
+    ["Прайс", "/prajs/", "price"],
+    ["Обо мне", "/obo-mne/", "about"]
+  ];
+
+  const arrow = '<span class="pill-button__arrow" aria-hidden="true"></span>';
+  const button = (label, extra = "") => `<a class="pill-button ${extra}" href="#popup:consultation" aria-haspopup="dialog" data-open-form>${label}${arrow}</a>`;
+
+  function header() {
+    const links = pageLinks.map(([label, href, key]) => `<a href="${href}" ${activePage === key ? 'aria-current="page"' : ""}>${label}</a>`).join("");
+    return `<header class="site-header">
+      <a class="wordmark" href="/" aria-label="Анар Сулейманов — главная"><span class="wordmark__first">Анар</span><span class="wordmark__last">Сулейманов</span><span class="wordmark__caption">уролог · андролог</span></a>
+      <nav class="desktop-nav" aria-label="Основная навигация">${links}</nav>
+      ${button("Оставить заявку", "header-cta")}
+      <button class="menu-toggle" type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="mobile-nav"><span class="menu-toggle__lines"></span></button>
+      <nav class="mobile-nav" id="mobile-nav" aria-label="Мобильная навигация" inert>${links}<a class="mobile-nav__cta" href="#popup:consultation" aria-haspopup="dialog" data-open-form>Оставить заявку</a></nav>
+    </header>`;
+  }
+
+  function footer() {
+    return `<footer class="site-footer"><div class="content footer-grid">
+      <div class="footer-brand"><a class="wordmark" href="/" aria-label="На главную"><span class="wordmark__first">Анар</span><span class="wordmark__last">Сулейманов</span><span class="wordmark__caption">уролог · андролог</span></a></div>
+      <nav class="footer-links" aria-label="Навигация по сайту"><a href="/">Главная</a>${pageLinks.map(([label, href]) => `<a href="${href}">${label}</a>`).join("")}</nav>
+      <div class="footer-booking"><p class="eyebrow">Консультация</p><a class="plain-link" href="#popup:consultation" aria-haspopup="dialog" data-open-form>Оставить заявку</a><p class="footer-note">Врач-уролог-андролог</p></div>
+      <p class="footer-note footer-copyright">© 2026 Анар Сулейманов</p>
+    </div></footer>`;
+  }
+
+  function serviceRows(items) {
+    return items.map(([title, description, priceGroup]) => `<article class="preview-row"><h3>${title}</h3><p>${description}</p><a href="/prajs/#${priceGroup}">Уточнить стоимость <span aria-hidden="true">⟶</span></a></article>`).join("");
+  }
+
+  function serviceCards() {
+    return services.map(([title, description, priceGroup, details]) => `<article class="service-card">
+      <h2 class="service-card__title">${title}</h2><p class="service-card__description">${description}</p>
+      <details class="service-card__details">
+        <summary class="service-card__more" aria-label="Подробнее: ${title}">Подробнее <span aria-hidden="true">⟶</span></summary>
+        <p>${details}</p>
+        <div class="service-card__links">
+          <a class="plain-link" href="/prajs/#${priceGroup}" aria-label="Стоимость: ${title}">Стоимость</a>
+          <a class="plain-link" href="#popup:consultation" aria-label="Записаться: ${title}" aria-haspopup="dialog" data-open-form>Записаться</a>
+        </div>
+      </details>
+      <span class="service-card__mark service-card__mark--${priceGroup}" aria-hidden="true"></span>
+    </article>`).join("");
+  }
+
+  function priceMarkup() {
+    return priceGroups.map(group => `<section class="price-group" id="${group.id}" aria-labelledby="${group.id}-title">
+      <div class="price-group__header">
+        <div><p class="price-group__heading" id="${group.id}-title">${group.title}</p><p class="price-group__note">${group.note}</p></div>
+        <p class="price-group__amount"><span class="price-label">Стоимость</span>Уточняется при записи</p>
+      </div>
+      <ul class="price-list">${group.rows.map(([title, note]) => `<li class="price-row"><div><p class="price-row__title">${title}</p><p>${note}</p></div><p class="price-row__amount"><span class="price-label">Стоимость</span>Уточняется</p></li>`).join("")}</ul>
+    </section>`).join("");
+  }
+
+  function faq() {
+    const questions = [
+      ["Как долго длится восстановительный период?", "Срок восстановления зависит от состояния здоровья и вида лечения. На повторном приёме можно обсудить, когда возвращаться к привычным нагрузкам и какие симптомы требуют обращения к врачу. Если у вас есть выписка или рекомендации по восстановлению, возьмите их на консультацию."],
+      ["Как проходит первая консультация?", "Сначала врач уточняет, что вас беспокоит, и знакомится с историей здоровья. Дальнейший план обсуждается индивидуально."],
+      ["Нужно ли заранее сдавать анализы?", "Если обследования уже проводились, возьмите с собой результаты. Необходимость новых исследований определяется на приёме."]
+    ];
+    return questions.map(([question, answer], index) => `<article class="faq-item">
+      <button class="faq-item__question" type="button" aria-expanded="false" aria-controls="answer-${index}"><span>${question}</span><span class="faq-item__icon" aria-hidden="true"></span></button>
+      <div class="faq-item__answer" id="answer-${index}" inert><div><p>${answer}</p></div></div>
+    </article>`).join("");
+  }
+
+  function home() {
+    return `<main id="main-content" tabindex="-1">
+      <section class="hero">
+        <div class="hero__art" aria-hidden="true"><span class="hero-panel"></span><span class="hero-surface"></span></div>
+        <div class="hero__content"><h1 class="hero__name"><span>Анар</span> <span>Сулейманов</span></h1>
+          <div class="hero__intro"><p class="hero__subtitle">Врач-уролог-андролог</p><p class="hero__specialty">Консультации по вопросам мужского здоровья</p></div>
+          ${button("Записаться на консультацию", "hero__button")}
+        </div>
+      </section>
+      <section class="content stats" aria-label="Подход к консультации">
+        <p class="stats__lead">Мужское здоровье — спокойно, внимательно и конфиденциально</p>
+        <div class="stat"><span class="stat__value">Приём</span><span class="stat__label">Обсуждение симптомов и вопросов</span></div>
+        <div class="stat"><span class="stat__value">Оценка</span><span class="stat__label">Разбор истории здоровья</span></div>
+        <div class="stat"><span class="stat__value">План</span><span class="stat__label">Дальнейшие шаги после консультации</span></div>
+      </section>
+      <section class="section section--black mission"><div class="content">
+        <h2 class="section-title">Моя задача — помочь разобраться в вопросах здоровья</h2>
+        <div class="mission__grid">
+          <article class="mission-item"><p class="mission-item__title">Открытый разговор</p><p>Возможность спокойно обсудить самочувствие и то, что вас тревожит.</p></article>
+          <article class="mission-item"><p class="mission-item__title">Деликатность</p><p>Вопросы мужского здоровья требуют уважительного и внимательного отношения.</p></article>
+          <article class="mission-item"><p class="mission-item__title">Обоснованный подход</p><p>Решения обсуждаются с учётом симптомов, истории здоровья и результатов обследований.</p></article>
+          <article class="mission-item"><p class="mission-item__title">Ясный маршрут</p><p>Вы понимаете, какие шаги предлагаются и зачем они могут быть нужны.</p></article>
+        </div>
+      </div></section>
+      <section class="section section--paper"><div class="content service-preview service-preview--home">
+        <h2 class="section-title">Услуги и цены</h2>
+        <div class="service-preview__list">${serviceRows(services.slice(0, 3))}<div class="service-preview__links"><a class="pill-button" href="/uslugi/">Все услуги ${arrow}</a><a class="plain-link" href="/prajs/">Посмотреть прайс</a></div></div>
+      </div></section>
+      <section class="section section--black"><div class="content about-band">
+        <div class="abstract-panel" aria-hidden="true"><span class="abstract-panel__mark">А · С</span></div>
+        <div class="about-copy"><p class="eyebrow">Обо мне</p><h2>Анар Сулейманов<br>врач-уролог-андролог</h2><p>На консультации важно понять ваш запрос, внимательно обсудить ситуацию и вместе определить дальнейшие шаги.</p><p>Без оценок и лишней спешки — с уважением к личным границам и конфиденциальности.</p><a class="pill-button" href="/obo-mne/">Подробнее об Анаре ${arrow}</a></div>
+      </div><div class="content approach-grid">
+        <article class="approach-card"><h3>Внимание</h3><p>Каждая консультация строится вокруг конкретного запроса человека.</p></article>
+        <article class="approach-card"><h3>Понятность</h3><p>Медицинские решения и дальнейшие шаги обсуждаются простым языком.</p></article>
+        <article class="approach-card"><h3>Конфиденциальность</h3><p>Личные вопросы остаются частью доверительного разговора с врачом.</p></article>
+      </div></section>
+      <section class="section section--paper"><div class="content">
+        <h2 class="section-title">Современный подход и внимание к деталям</h2>
+        <div class="about-detail"><p class="about-detail__label">Здоровье без неловкости</p><div class="about-detail__text"><p>Обсудить вопрос — первый шаг к тому, чтобы лучше понять своё состояние.</p><p>На приёме можно задать вопросы о симптомах, обследованиях и возможных вариантах действий. Все рекомендации даются после индивидуальной оценки ситуации.</p><p>Если у вас уже есть анализы или заключения, их можно взять с собой.</p></div></div>
+      </div></section>
+      <section class="section section--black"><div class="content"><div class="diagnostic diagnostic--home">
+        <div class="diagnostic__copy"><h2>Диагностика начинается с консультации</h2><p>Обсудите с урологом-андрологом, какие обследования могут понадобиться.</p>${button("Пройти диагностику")}</div>
+        <div class="diagnostic__visual" aria-hidden="true"></div>
+      </div></div></section>
+      <section class="section section--paper"><div class="content">
+        <h2 class="section-title">Что полезно знать перед консультацией уролога-андролога</h2>
+        <div class="faq-list">${faq()}</div>
+        <div class="faq-cta">${button("Задать вопрос", "")}</div>
+      </div></section>
+      <section class="section section--paper booking-section" id="appointment"><div class="content">
+        <div class="booking-card"><form class="booking-card__form" data-booking-form>
+          <h2>Запишитесь на первичный приём</h2><p>Укажите телефон и коротко опишите ваш запрос.</p>
+          ${formFields("inline")}
+        </form><div class="booking-visual" aria-hidden="true"></div></div>
+      </div></section>
+    </main>`;
+  }
+
+  function formFields(prefix) {
+    const popup = prefix === "modal";
+    return `<div class="form-grid">
+      <input class="field" type="text" name="name" aria-label="Имя" placeholder="Имя" autocomplete="name" required>
+      ${popup ? '<input class="field" type="email" name="email" aria-label="Почта" placeholder="Почта" autocomplete="email" required>' : ""}
+      <div class="field field--phone" role="group" aria-label="Телефон">
+        <select name="phoneCountry" aria-label="Код страны" autocomplete="tel-country-code">
+          <option value="+7">+7</option>
+          <option value="+994">+994</option>
+          <option value="+375">+375</option>
+          <option value="+66">+66</option>
+          <option value="">Другой</option>
+        </select>
+        <input type="tel" name="phone" aria-label="Номер телефона" placeholder="Номер телефона" autocomplete="tel-national" required>
+      </div>
+      <textarea class="field field--wide" name="message" aria-label="Сообщение" placeholder="${popup ? "Сообщение" : "Комментарий"}" rows="${popup ? 3 : 2}"></textarea>
+    </div>
+    <label class="consent"><input type="checkbox" name="consent" required><span>Я понимаю, что форма работает в демонстрационном режиме и данные не отправляются</span></label>
+    <button class="form-submit" type="submit">Отправить</button>
+    <p class="form-notice" role="status" data-form-notice></p>`;
+  }
+
+  function servicesPage() {
+    return `<main class="page-main page-services" id="main-content" tabindex="-1"><div class="content"><div class="page-head"><div class="breadcrumbs"><a href="/">Главная</a> &nbsp;/&nbsp; <span>Услуги</span></div><h1 class="display-title">Услуги</h1></div>
+      <div class="service-grid">${serviceCards()}</div></div>
+      <section class="section section--black"><div class="content"><div class="diagnostic"><div class="diagnostic__copy"><p class="eyebrow">Консультация</p><h2>Обсудите ваш запрос с врачом</h2><p>Подробности и стоимость можно уточнить при записи.</p>${button("Записаться на консультацию", "")}</div><div class="diagnostic__visual" aria-hidden="true"></div></div></div></section>
+    </main>`;
+  }
+
+  function pricePage() {
+    return `<main class="page-main" id="main-content" tabindex="-1"><div class="content"><div class="page-head"><div class="breadcrumbs"><a href="/">Главная</a> &nbsp;/&nbsp; <span>Прайс</span></div><h1 class="display-title">Прайс</h1></div>
+      <div class="price-groups">${priceMarkup()}</div>
+      <section class="section price-info"><h2 class="section-title">Что входит в консультацию</h2><p>На приёме можно обсудить жалобы, показать результаты обследований и задать вопросы о дальнейших шагах. Стоимость консультации и возможных обследований уточняется отдельно.</p></section></div>
+      <section class="section section--black"><div class="content"><div class="diagnostic"><div class="diagnostic__copy"><p class="eyebrow">Запись</p><h2>Уточните стоимость консультации</h2><p>Оставьте заявку, чтобы обсудить формат приёма.</p>${button("Оставить заявку", "")}</div><div class="diagnostic__visual" aria-hidden="true"></div></div></div></section>
+    </main>`;
+  }
+
+  function aboutPage() {
+    return `<main class="page-main" id="main-content" tabindex="-1">
+      <section class="content about-hero"><div><p class="eyebrow">Обо мне</p><h1 class="about-hero__title">Анар<br>Сулейманов</h1></div><div class="about-hero__right"><p>Врач-уролог-андролог</p><p class="footer-note">Консультации по вопросам мужского здоровья</p>${button("Записаться на консультацию", "")}</div></section>
+      <section class="section section--black"><div class="content"><div class="about-detail"><p class="about-detail__label">Подход к приёму</p><div class="about-detail__text"><p>Внимательный разговор помогает определить, какие вопросы стоит обсудить в первую очередь.</p><p>На консультации можно рассказать о симптомах, задать вопросы и вместе рассмотреть возможные дальнейшие шаги.</p><p>Решения принимаются после индивидуальной оценки ситуации. Готовые анализы и заключения можно взять с собой.</p></div></div>
+        <div class="principles"><article class="principle"><span>01</span><h3>Деликатно</h3><p>Уважение к личным границам и конфиденциальности.</p></article><article class="principle"><span>02</span><h3>Внимательно</h3><p>В фокусе — ваш запрос, самочувствие и история здоровья.</p></article><article class="principle"><span>03</span><h3>Понятно</h3><p>Возможные варианты и дальнейший маршрут обсуждаются открыто.</p></article></div>
+      </div></section>
+      <section class="section"><div class="content"><div class="service-preview"><div><p class="eyebrow">Направления</p><h2 class="section-title">С чем можно обратиться</h2></div><div class="service-preview__list">${serviceRows(services.slice(0, 3))}<p class="footer-note"><a href="/uslugi/">Все услуги ↗</a></p></div></div></div></section>
+      <section class="section section--black"><div class="content"><div class="diagnostic"><div class="diagnostic__copy"><p class="eyebrow">Консультация</p><h2>Задайте вопрос врачу</h2>${button("Оставить заявку", "")}</div><div class="diagnostic__visual" aria-hidden="true"></div></div></div></section>
+    </main>`;
+  }
+
+  const modal = `<dialog class="modal" id="booking-modal" aria-labelledby="dialog-title">
+    <div class="modal-closebar"><button type="button" data-close-modal aria-label="Закрыть">×</button></div>
+    <button class="dialog-close" type="button" data-close-modal aria-label="Закрыть">×</button>
+    <section class="dialog"><h2 class="dialog__title" id="dialog-title" tabindex="-1" autofocus>Оставьте заявку<br>на консультацию</h2><form data-booking-form>${formFields("modal")}</form></section>
+  </dialog>`;
+
+  const cookie = `<aside class="cookie-notice" id="cookie-notice" aria-label="Уведомление о настройках"><p>Форма записи работает в демонстрационном режиме. Сайт не отправляет введённые данные. В браузере сохраняется выбор скрыть это уведомление.</p><button type="button" data-accept-cookie>Принять</button></aside>`;
+  const renderer = { home, services: servicesPage, price: pricePage, about: aboutPage }[activePage];
+  const body = renderer ? renderer() : '<main class="page-main" id="main-content" tabindex="-1"><div class="content page-head"><h1>Страница не найдена</h1><a class="plain-link" href="/">Вернуться на главную</a></div></main>';
+  root.innerHTML = `<a class="skip-link" href="#main-content">Перейти к содержимому</a>${header()}${body}${footer()}${modal}${cookie}`;
+
+  const bookingModal = document.getElementById("booking-modal");
+  const menuToggle = document.querySelector(".menu-toggle");
+  const mobileNav = document.getElementById("mobile-nav");
+  const mobileLayout = window.matchMedia("(max-width: 959px)");
+  let returnFocus;
+
+  function setMenu(open) {
+    menuToggle.setAttribute("aria-expanded", String(open));
+    menuToggle.setAttribute("aria-label", open ? "Закрыть меню" : "Открыть меню");
+    mobileNav.classList.toggle("is-open", open);
+    mobileNav.inert = !open;
+  }
+
+  mobileLayout.addEventListener("change", () => setMenu(false));
+  bookingModal.addEventListener("close", () => {
+    document.body.classList.remove("is-locked");
+    returnFocus?.focus({ preventScroll: true });
+  });
+
+  document.addEventListener("click", event => {
+    const open = event.target.closest("[data-open-form]");
+    const close = event.target.closest("[data-close-modal]");
+    const accept = event.target.closest("[data-accept-cookie]");
+    const toggle = event.target.closest(".menu-toggle");
+
+    if (open) {
+      event.preventDefault();
+      returnFocus = mobileNav.contains(open) ? menuToggle : open;
+      setMenu(false);
+      bookingModal.showModal();
+      document.body.classList.add("is-locked");
+    }
+
+    if (close || event.target === bookingModal) bookingModal.close();
+
+    if (accept) {
+      try { localStorage.setItem("anar-cookie-accepted", "yes"); } catch (error) { void error; }
+      document.getElementById("cookie-notice").hidden = true;
+    }
+
+    if (toggle) setMenu(toggle.getAttribute("aria-expanded") !== "true");
+
+    const question = event.target.closest(".faq-item__question");
+    if (question) {
+      const item = question.closest(".faq-item");
+      const expanded = question.getAttribute("aria-expanded") === "true";
+      question.setAttribute("aria-expanded", String(!expanded));
+      item.classList.toggle("is-open", !expanded);
+      document.getElementById(question.getAttribute("aria-controls")).inert = expanded;
+    }
+  });
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !bookingModal.open && !mobileNav.inert) {
+      setMenu(false);
+      menuToggle.focus();
+    }
+  });
+
+  document.querySelectorAll("[data-booking-form]").forEach(form => {
+    const country = form.elements.namedItem("phoneCountry");
+    const number = form.elements.namedItem("phone");
+    const notice = form.querySelector("[data-form-notice]");
+
+    function updatePhoneField() {
+      number.placeholder = country.value ? "Номер телефона" : "Номер с кодом";
+      number.autocomplete = country.value ? "tel-national" : "tel";
+    }
+
+    country.addEventListener("change", updatePhoneField);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      if (!form.reportValidity()) return;
+      form.reset();
+      updatePhoneField();
+      notice.textContent = "Форма заполнена. Данные очищены и не отправлены.";
+    });
+    form.addEventListener("input", () => { notice.textContent = ""; });
+  });
+
+  try {
+    if (localStorage.getItem("anar-cookie-accepted") === "yes") document.getElementById("cookie-notice").hidden = true;
+  } catch (error) { void error; }
+})();
