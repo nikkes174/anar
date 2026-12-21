@@ -127,9 +127,13 @@
     return `<main id="main-content" tabindex="-1">
       <section class="hero">
         <div class="hero__art" aria-hidden="true"></div>
-        <div class="hero__content"><h1 class="hero__name"><span>Анар</span> <span>Сулейманов</span></h1>
-          <div class="hero__intro"><p class="hero__subtitle">Врач-уролог-андролог</p><p class="hero__specialty">Консультации по вопросам мужского здоровья</p></div>
-          ${button("Записаться на консультацию", "hero__button")}
+        <div class="hero__content">
+          <div class="hero__copy">
+            <p class="hero__subtitle">Врач-уролог-андролог</p>
+            <h1 class="hero__name"><span>Анар</span><span>Сулейманов</span></h1>
+            <p class="hero__specialty">Консультации по вопросам мужского здоровья</p>
+            ${button("Записаться на консультацию", "hero__button")}
+          </div>
         </div>
       </section>
       <section class="section section--black"><div class="content about-band">
