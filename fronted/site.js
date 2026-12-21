@@ -132,25 +132,6 @@
           ${button("Записаться на консультацию", "hero__button")}
         </div>
       </section>
-      <section class="content stats" aria-label="Подход к консультации">
-        <p class="stats__lead">Мужское здоровье — спокойно, внимательно и конфиденциально</p>
-        <div class="stat"><span class="stat__value">Приём</span><span class="stat__label">Обсуждение симптомов и вопросов</span></div>
-        <div class="stat"><span class="stat__value">Оценка</span><span class="stat__label">Разбор истории здоровья</span></div>
-        <div class="stat"><span class="stat__value">План</span><span class="stat__label">Дальнейшие шаги после консультации</span></div>
-      </section>
-      <section class="section section--black mission"><div class="content">
-        <h2 class="section-title">Моя задача — помочь разобраться в вопросах здоровья</h2>
-        <div class="mission__grid">
-          <article class="mission-item"><p class="mission-item__title">Открытый разговор</p><p>Возможность спокойно обсудить самочувствие и то, что вас тревожит.</p></article>
-          <article class="mission-item"><p class="mission-item__title">Деликатность</p><p>Вопросы мужского здоровья требуют уважительного и внимательного отношения.</p></article>
-          <article class="mission-item"><p class="mission-item__title">Обоснованный подход</p><p>Решения обсуждаются с учётом симптомов, истории здоровья и результатов обследований.</p></article>
-          <article class="mission-item"><p class="mission-item__title">Ясный маршрут</p><p>Вы понимаете, какие шаги предлагаются и зачем они могут быть нужны.</p></article>
-        </div>
-      </div></section>
-      <section class="section section--paper"><div class="content service-preview service-preview--home">
-        <h2 class="section-title">Услуги и цены</h2>
-        <div class="service-preview__list">${serviceRows(services.slice(0, 3))}<div class="service-preview__links"><a class="pill-button" href="/uslugi/">Все услуги ${arrow}</a><a class="plain-link" href="/prajs/">Посмотреть прайс</a></div></div>
-      </div></section>
       <section class="section section--black"><div class="content about-band">
         <div class="abstract-panel" aria-hidden="true"><span class="abstract-panel__mark">А · С</span></div>
         <div class="about-copy"><p class="eyebrow">Обо мне</p><h2>Анар Сулейманов<br>врач-уролог-андролог</h2><p>На консультации важно понять ваш запрос, внимательно обсудить ситуацию и вместе определить дальнейшие шаги.</p><p>Без оценок и лишней спешки — с уважением к личным границам и конфиденциальности.</p><a class="pill-button" href="/obo-mne/">Подробнее об Анаре ${arrow}</a></div>
@@ -160,23 +141,9 @@
         <article class="approach-card"><h3>Конфиденциальность</h3><p>Личные вопросы остаются частью доверительного разговора с врачом.</p></article>
       </div></section>
       <section class="section section--paper"><div class="content">
-        <h2 class="section-title">Современный подход и внимание к деталям</h2>
-        <div class="about-detail"><p class="about-detail__label">Здоровье без неловкости</p><div class="about-detail__text"><p>Обсудить вопрос — первый шаг к тому, чтобы лучше понять своё состояние.</p><p>На приёме можно задать вопросы о симптомах, обследованиях и возможных вариантах действий. Все рекомендации даются после индивидуальной оценки ситуации.</p><p>Если у вас уже есть анализы или заключения, их можно взять с собой.</p></div></div>
-      </div></section>
-      <section class="section section--black"><div class="content"><div class="diagnostic diagnostic--home">
-        <div class="diagnostic__copy"><h2>Диагностика начинается с консультации</h2><p>Обсудите с урологом-андрологом, какие обследования могут понадобиться.</p>${button("Пройти диагностику")}</div>
-        <div class="diagnostic__visual" aria-hidden="true"></div>
-      </div></div></section>
-      <section class="section section--paper"><div class="content">
         <h2 class="section-title">Что полезно знать перед консультацией уролога-андролога</h2>
         <div class="faq-list">${faq()}</div>
         <div class="faq-cta">${button("Задать вопрос", "")}</div>
-      </div></section>
-      <section class="section section--paper booking-section" id="appointment"><div class="content">
-        <div class="booking-card"><form class="booking-card__form" data-booking-form>
-          <h2>Запишитесь на первичный приём</h2><p>Укажите телефон и коротко опишите ваш запрос.</p>
-          ${formFields("inline")}
-        </form><div class="booking-visual" aria-hidden="true"></div></div>
       </div></section>
     </main>`;
   }
@@ -239,6 +206,18 @@
   const renderer = { home, services: servicesPage, price: pricePage, about: aboutPage }[activePage];
   const body = renderer ? renderer() : '<main class="page-main" id="main-content" tabindex="-1"><div class="content page-head"><h1>Страница не найдена</h1><a class="plain-link" href="/">Вернуться на главную</a></div></main>';
   root.innerHTML = `<a class="skip-link" href="#main-content">Перейти к содержимому</a>${header()}${body}${footer()}${modal}${cookie}`;
+  const siteHeader = root.querySelector(".site-header");
+  if (siteHeader) {
+    const updateHeaderHeight = () => {
+      const height = siteHeader.getBoundingClientRect().height;
+      document.documentElement.style.setProperty("--site-header-height", `${height}px`);
+    };
+
+    updateHeaderHeight();
+
+    const headerObserver = new ResizeObserver(updateHeaderHeight);
+    headerObserver.observe(siteHeader);
+  }
   const liquidNav = root.querySelector(".liquid-nav");
   if (liquidNav) {
     import("/assets/liquid-glass/nav-glass.js")

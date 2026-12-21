@@ -2,6 +2,7 @@
 
 :root {
   color-scheme: light;
+  --site-header-height: 80px;
   --ink: #281535;
   --white: #FFFFFF;
   --paper: #FCFAFF;
@@ -41,13 +42,13 @@
 
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 88px;
+  scroll-padding-top: calc(var(--site-header-height) + 8px);
 }
 
 body {
   margin: 0;
   min-width: 320px;
-  overflow-x: hidden;
+  overflow-x: clip;
   background: var(--paper);
   color: var(--ink);
   font: 400 14px/1.5 var(--font);
@@ -100,7 +101,8 @@ video {
 }
 
 .site-header {
-  position: relative;
+  position: sticky;
+  top: 0;
   z-index: 10;
   display: flex;
   align-items: center;
@@ -470,7 +472,8 @@ video {
 .hero {
   position: relative;
   display: flex;
-  min-height: 670px;
+  min-height: calc(100vh - var(--site-header-height));
+  min-height: calc(100dvh - var(--site-header-height));
   align-items: stretch;
   overflow: hidden;
   padding: 50px max(30px, calc((100% - var(--inner)) / 2)) 115px;
@@ -1934,7 +1937,6 @@ textarea.field {
   }
 
   .hero {
-    min-height: 670px;
     padding-top: 72px;
     padding-right: max(20px, calc((100% - 620px) / 2));
     padding-left: max(20px, calc((100% - 620px) / 2));
@@ -2106,10 +2108,6 @@ textarea.field {
 }
 
 @media (max-width: 639px) {
-  html {
-    scroll-padding-top: 73px;
-  }
-
   body {
     font-size: 14px;
   }
@@ -2185,7 +2183,6 @@ textarea.field {
   }
 
   .hero {
-    min-height: 760px;
     padding: 62px 12px 60px;
   }
 
