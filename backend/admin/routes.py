@@ -29,7 +29,7 @@ from backend.booking.time_utils import parse_date, utc_now
 from backend.booking.validators import require_object
 from backend.errors import APIError
 from backend.rate_limit import consume_rate_limit
-from backend.security import origin_is_allowed
+from backend.security import client_ip, origin_is_allowed
 from database import open_connection
 
 
@@ -101,7 +101,7 @@ def login():
         allowed = consume_rate_limit(
             current_app.config["DATABASE_PATH"],
             scope="admin-login",
-            subject=ip,
+            subject=client_ip(current_app, ip, request.headers.get("X-Forwarded-For")),
             secret=current_app.config["SECRET_KEY"],
             limit=5,
             window_seconds=900,

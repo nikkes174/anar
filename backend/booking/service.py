@@ -14,6 +14,18 @@ from backend.booking.validators import idempotency_key
 from database import open_connection
 
 
+class PolicyVersionChanged(LookupError):
+    pass
+
+
+class CancelledAppointmentRequest(LookupError):
+    pass
+
+
+class SlotUnavailable(LookupError):
+    pass
+
+
 def available_dates(database_path: str | Path, start_day: date, end_day: date, zone: ZoneInfo) -> list[dict]:
     range_start, _ = local_day_bounds(start_day, zone)
     _, range_end = local_day_bounds(end_day, zone)
@@ -79,6 +91,7 @@ def create_appointment(
     patient_phone: str,
     idempotency: str,
     consent_version: str,
+    current_consent_version: str,
     secret: str,
     zone: ZoneInfo,
 ) -> tuple[dict, bool]:
@@ -88,12 +101,12 @@ def create_appointment(
         "patient_phone": patient_phone,
         "consent_version": consent_version,
     })
-    now = utc_now()
     with open_connection(database_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
+            now = utc_now()
             previous = connection.execute(
-                "SELECT a.public_id, s.starts_at, s.ends_at, a.request_fingerprint "
+                "SELECT a.public_id, s.starts_at, s.ends_at, a.request_fingerprint, a.status "
                 "FROM appointments AS a JOIN appointment_slots AS s ON s.id = a.slot_id "
                 "WHERE a.idempotency_key = ?",
                 (idempotency,),
@@ -102,9 +115,20 @@ def create_appointment(
                 if not hmac.compare_digest(previous["request_fingerprint"], fingerprint):
                     connection.rollback()
                     raise LookupError("Этот ключ запроса уже использован с другими данными")
+                if previous["status"] == "cancelled":
+                    connection.rollback()
+                    raise CancelledAppointmentRequest(
+                        "Эта запись была отменена. Для новой записи используйте новое время и новый ключ запроса."
+                    )
                 result = _public_result(previous, zone)
                 connection.commit()
                 return result, False
+
+            if consent_version != current_consent_version:
+                connection.rollback()
+                raise PolicyVersionChanged(
+                    "Версия политики обработки данных изменилась. Ознакомьтесь с актуальной политикой и подтвердите согласие."
+                )
 
             slot = connection.execute(
                 "SELECT id, starts_at, ends_at, is_available FROM appointment_slots WHERE id = ?",
@@ -112,7 +136,7 @@ def create_appointment(
             ).fetchone()
             if not slot or not slot["is_available"] or slot["starts_at"] <= now:
                 connection.rollback()
-                raise LookupError("Выбранное время больше недоступно")
+                raise SlotUnavailable("Выбранное время уже занято или больше недоступно")
             overlap = connection.execute(
                 "SELECT 1 FROM appointments AS a JOIN appointment_slots AS s ON s.id = a.slot_id "
                 "WHERE a.status = 'booked' AND s.starts_at < ? AND s.ends_at > ? LIMIT 1",
@@ -120,7 +144,7 @@ def create_appointment(
             ).fetchone()
             if overlap:
                 connection.rollback()
-                raise LookupError("Выбранное время пересекается с существующей записью")
+                raise SlotUnavailable("Выбранное время уже занято или пересекается с существующей записью")
 
             public_id = str(uuid.uuid4())
             connection.execute(

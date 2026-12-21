@@ -49,7 +49,7 @@ def create_admin_app(overrides: dict | None = None) -> Flask:
 
     @app.errorhandler(APIError)
     def api_error(error: APIError):
-        return json_error(error.message, error.status_code)
+        return json_error(error.message, error.status_code, code=error.code)
 
     @app.errorhandler(RequestEntityTooLarge)
     def request_too_large(_error):

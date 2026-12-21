@@ -11,6 +11,8 @@
 - `SECRET_KEY` — случайную строку не короче 32 байт.
 - `DATABASE_PATH` — общий путь к SQLite-файлу.
 - `PUBLIC_DOMAIN` и `ADMIN_DOMAIN` — домены без схемы при production-развёртывании.
+- `TRUSTED_PROXY_HOPS=0` по умолчанию отключает доверие к `X-Forwarded-For`.
+- Для одного Caddy на этом же VPS задайте `TRUSTED_PROXY_HOPS=1` и оставьте `TRUSTED_PROXY_CIDRS=127.0.0.1/32,::1/128`.
 
 До настройки корректного часового пояса и политики публичный API не принимает персональные данные. Не добавляйте реальные секреты в `.env.example` или Git.
 
@@ -39,7 +41,7 @@ uv run admin_main.py
 
 ## Production на одном VPS
 
-Задайте `APP_ENV=production`, отдельные `PUBLIC_DOMAIN` и `ADMIN_DOMAIN`, корректный `CLINIC_TIMEZONE`, утверждённые параметры политики, сильный `SECRET_KEY` и абсолютный `DATABASE_PATH`. Каталог с БД должен быть доступен на запись только системному пользователю приложений и не должен находиться внутри `fronted/` или `admin_frontend/`.
+Задайте `APP_ENV=production`, отдельные `PUBLIC_DOMAIN` и `ADMIN_DOMAIN`, корректный `CLINIC_TIMEZONE`, утверждённые параметры политики, сильный `SECRET_KEY` и абсолютный `DATABASE_PATH`. `PUBLIC_HOST` и `ADMIN_HOST` обязаны оставаться `127.0.0.1` или `::1`; production-конфигурация отклонит публичные bind-адреса. Не открывайте порты 5000 и 5001 в firewall и привяжите upstream Caddy только к loopback. Каталог с БД должен быть доступен на запись только системному пользователю приложений и не должен находиться внутри `fronted/` или `admin_frontend/`.
 
 При первом релизе и каждом обновлении применяйте только новые миграции:
 
@@ -57,15 +59,21 @@ uv run gunicorn --bind 127.0.0.1:5001 --workers 2 admin_wsgi:app
 
 Оба процесса должны получать одинаковые значения `SECRET_KEY`, `DATABASE_PATH`, `CLINIC_TIMEZONE`, `PUBLIC_DOMAIN`, `ADMIN_DOMAIN` и политики. Не публикуйте порты Flask напрямую в интернет.
 
+Для одного локального Caddy настройте `TRUSTED_PROXY_HOPS=1`. Приложение читает `X-Forwarded-For` только если непосредственный peer входит в `TRUSTED_PROXY_CIDRS`; по умолчанию заголовок игнорируется. Если между Caddy и приложением есть дополнительные прокси, указывайте только фактическое число доверенных hops и их CIDR-сети. Не добавляйте в список сети клиентов.
+
 Пример Caddyfile:
 
 ```caddyfile
 {$PUBLIC_DOMAIN} {
-    reverse_proxy 127.0.0.1:5000
+    reverse_proxy 127.0.0.1:5000 {
+        header_up X-Forwarded-For {remote_host}
+    }
 }
 
 {$ADMIN_DOMAIN} {
-    reverse_proxy 127.0.0.1:5001
+    reverse_proxy 127.0.0.1:5001 {
+        header_up X-Forwarded-For {remote_host}
+    }
 }
 ```
 

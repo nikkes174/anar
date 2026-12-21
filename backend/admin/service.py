@@ -18,7 +18,7 @@ from database import open_connection
 
 def _appointment_item(row: sqlite3.Row, zone: ZoneInfo) -> dict:
     return {
-        "id": row["id"],
+        "id": row["appointment_id"],
         "booking_id": row["public_id"],
         "patient_name": row["patient_name"],
         "patient_phone": row["patient_phone"],
@@ -34,7 +34,7 @@ def _appointment_item(row: sqlite3.Row, zone: ZoneInfo) -> dict:
 
 def _appointment_select() -> str:
     return (
-        "SELECT a.id, a.public_id, a.patient_name, a.patient_phone, a.status, a.created_at, a.cancelled_at, "
+        "SELECT a.id AS appointment_id, a.public_id, a.patient_name, a.patient_phone, a.status, a.created_at, a.cancelled_at, "
         "s.starts_at, s.ends_at FROM appointments AS a JOIN appointment_slots AS s ON s.id = a.slot_id "
     )
 
@@ -72,10 +72,11 @@ def dashboard(database_path: str | Path, zone: ZoneInfo) -> dict:
 
 
 def schedule(database_path: str | Path, start: date, end: date, zone: ZoneInfo) -> dict:
-    range_start, _ = local_day_bounds(start, zone)
-    _, range_end = local_day_bounds(end, zone)
     if end < start or (end - start).days > 62:
         raise ValueError("Диапазон расписания должен составлять не более 63 дней")
+    range_start, _ = local_day_bounds(start, zone)
+    _, range_end = local_day_bounds(end, zone)
+    now = utc_now()
     with open_connection(database_path) as connection:
         rows = connection.execute(
             "SELECT s.id AS slot_id, s.starts_at, s.ends_at, s.is_available, "
@@ -94,7 +95,8 @@ def schedule(database_path: str | Path, start: date, end: date, zone: ZoneInfo) 
             "starts_at": row["starts_at"],
             "ends_at": row["ends_at"],
             "duration_minutes": (row["ends_at"] - row["starts_at"]) // 60,
-            "is_available": bool(row["is_available"]),
+            "is_available": bool(row["is_available"] and row["starts_at"] > now),
+            "is_past": row["starts_at"] <= now,
             "appointments": [],
         })
         if row["appointment_id"] is not None:
@@ -130,11 +132,14 @@ def _conflicts(
 
 def create_slots(database_path: str | Path, data: dict, admin_id: int, zone: ZoneInfo) -> list[dict]:
     candidates = generate_slot_candidates(data, zone)
-    now = utc_now()
     created_ids: list[int] = []
     with open_connection(database_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
+            now = utc_now()
+            if any(candidate["starts_at"] <= now for candidate in candidates):
+                connection.rollback()
+                raise ValueError("Нельзя создавать доступное время в прошлом")
             conflicts = _conflicts(connection, candidates, zone)
             if conflicts:
                 connection.rollback()
@@ -156,6 +161,7 @@ def create_slots(database_path: str | Path, data: dict, admin_id: int, zone: Zon
             "id": slot_id,
             **{key: value for key, value in candidate.items() if key not in {"starts_at", "ends_at"}},
             "is_available": True,
+            "is_past": False,
         }
         for slot_id, candidate in zip(created_ids, candidates, strict=True)
     ]
@@ -171,10 +177,10 @@ def update_slot(database_path: str | Path, slot_id: int, data: dict, zone: ZoneI
     if "is_available" in data and not isinstance(data["is_available"], bool):
         raise ValueError("Доступность должна быть логическим значением")
     candidate = generate_slot_candidates({**data, "mode": "single"}, zone)[0] if has_time else None
-    now = utc_now()
     with open_connection(database_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
+            now = utc_now()
             current = connection.execute(
                 "SELECT * FROM appointment_slots WHERE id = ?", (slot_id,)
             ).fetchone()
@@ -195,6 +201,9 @@ def update_slot(database_path: str | Path, slot_id: int, data: dict, zone: ZoneI
             new_available = int(data.get("is_available", current["is_available"]))
             starts_at = int(candidate["starts_at"]) if candidate else current["starts_at"]
             ends_at = int(candidate["ends_at"]) if candidate else current["ends_at"]
+            if candidate and starts_at <= now:
+                connection.rollback()
+                raise ValueError("Нельзя переносить интервал в прошедшее время")
             active_booking = connection.execute(
                 "SELECT 1 FROM appointments WHERE slot_id = ? AND status = 'booked' LIMIT 1", (slot_id,)
             ).fetchone()
@@ -277,9 +286,14 @@ def list_appointments(
     elif period != "all":
         raise ValueError("Неизвестный фильтр записей")
     if search:
-        clauses.append("(a.patient_name LIKE ? OR a.patient_phone LIKE ? OR a.public_id LIKE ?)")
         needle = f"%{search}%"
-        params.extend([needle, needle, needle])
+        terms = ["a.patient_name LIKE ?", "a.public_id LIKE ?"]
+        params.extend([needle, needle])
+        phone_digits = "".join(character for character in search if character.isdigit())
+        if phone_digits:
+            terms.append("replace(a.patient_phone, '+', '') LIKE ?")
+            params.append(f"%{phone_digits}%")
+        clauses.append("(" + " OR ".join(terms) + ")")
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
     offset = (page - 1) * per_page
     with open_connection(database_path) as connection:
@@ -287,8 +301,9 @@ def list_appointments(
             "SELECT COUNT(*) FROM appointments AS a JOIN appointment_slots AS s ON s.id = a.slot_id" + where,
             params,
         ).fetchone()[0]
+        order = "ASC" if period == "upcoming" else "DESC"
         rows = connection.execute(
-            _appointment_select() + where + " ORDER BY s.starts_at DESC LIMIT ? OFFSET ?",
+            _appointment_select() + where + f" ORDER BY s.starts_at {order}, a.created_at {order} LIMIT ? OFFSET ?",
             [*params, per_page, offset],
         ).fetchall()
     return {
@@ -315,10 +330,10 @@ def cancel_appointment(
     reopen_slot: bool,
     zone: ZoneInfo,
 ) -> dict:
-    now = utc_now()
     with open_connection(database_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         try:
+            now = utc_now()
             row = connection.execute(
                 "SELECT a.id, a.public_id, a.status, s.id AS slot_id, s.starts_at, s.ends_at "
                 "FROM appointments AS a JOIN appointment_slots AS s ON s.id = a.slot_id WHERE a.id = ?",

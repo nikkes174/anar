@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import os
 import secrets
 from dataclasses import dataclass
@@ -45,6 +46,8 @@ class Settings:
     admin_host: str
     admin_port: int
     admin_session_ttl_seconds: int
+    trusted_proxy_hops: int
+    trusted_proxy_cidrs: tuple[str, ...]
 
     @classmethod
     def load(
@@ -59,6 +62,8 @@ class Settings:
             values.update({key: str(value) for key, value in overrides.items() if value is not None})
 
         env_name = values.get("APP_ENV", "development").strip().lower()
+        if env_name not in {"development", "production"}:
+            raise ValueError("APP_ENV должен быть development или production")
         secret = values.get("SECRET_KEY", "").strip()
         if not secret and env_name != "production":
             secret = secrets.token_urlsafe(48)
@@ -86,6 +91,15 @@ class Settings:
                 "ADMIN_SESSION_TTL_SECONDS",
                 minimum=300,
                 maximum=604800,
+            ),
+            trusted_proxy_hops=_integer(
+                values.get("TRUSTED_PROXY_HOPS", "0"),
+                "TRUSTED_PROXY_HOPS",
+                minimum=0,
+                maximum=5,
+            ),
+            trusted_proxy_cidrs=_proxy_cidrs(
+                values.get("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128")
             ),
         )
 
@@ -125,6 +139,10 @@ class Settings:
             errors.append("ADMIN_DOMAIN должен содержать домен без схемы и пути")
         if self.public_domain == self.admin_domain:
             errors.append("PUBLIC_DOMAIN и ADMIN_DOMAIN должны различаться")
+        if self.public_host not in {"127.0.0.1", "::1"} or self.admin_host not in {"127.0.0.1", "::1"}:
+            errors.append("PUBLIC_HOST и ADMIN_HOST должны быть loopback-адресами за Caddy")
+        if self.trusted_proxy_hops and not self.trusted_proxy_cidrs:
+            errors.append("TRUSTED_PROXY_CIDRS обязателен при доверии к forwarded-заголовкам")
         if not self.privacy_policy_is_configured():
             errors.append("PRIVACY_POLICY_URL и PRIVACY_POLICY_VERSION обязательны")
         if errors:
@@ -145,6 +163,8 @@ class Settings:
             "ADMIN_HOST": self.admin_host,
             "ADMIN_PORT": self.admin_port,
             "ADMIN_SESSION_TTL_SECONDS": self.admin_session_ttl_seconds,
+            "TRUSTED_PROXY_HOPS": self.trusted_proxy_hops,
+            "TRUSTED_PROXY_CIDRS": ",".join(self.trusted_proxy_cidrs),
             "SESSION_COOKIE_SECURE": self.app_env == "production",
             "MAX_CONTENT_LENGTH": 64 * 1024,
         }
@@ -162,6 +182,14 @@ def _integer(value: object, name: str, *, minimum: int, maximum: int) -> int:
 
 def _port(value: object, name: str) -> int:
     return _integer(value, name, minimum=1, maximum=65535)
+
+
+def _proxy_cidrs(value: object) -> tuple[str, ...]:
+    raw_values = [part.strip() for part in str(value).split(",") if part.strip()]
+    try:
+        return tuple(str(ipaddress.ip_network(part, strict=False)) for part in raw_values)
+    except ValueError as error:
+        raise ValueError("TRUSTED_PROXY_CIDRS содержит некорректную сеть") from error
 
 
 def _valid_domain(value: str) -> bool:

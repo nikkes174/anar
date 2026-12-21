@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 from urllib.parse import urlsplit
 
 from flask import Flask, abort, request
@@ -39,6 +40,39 @@ def origin_is_allowed(app: Flask, application: str) -> bool:
     return bool(parsed.netloc and parsed.hostname and parsed.hostname.lower().rstrip(".") in _allowed_hosts(app, application))
 
 
+def client_ip(app: Flask, remote_addr: str | None, forwarded_for: str | None) -> str:
+    if not remote_addr:
+        return "unknown"
+    try:
+        peer = ipaddress.ip_address(remote_addr)
+    except ValueError:
+        return "unknown"
+
+    hops = int(app.config.get("TRUSTED_PROXY_HOPS", 0))
+    if hops <= 0:
+        return peer.compressed
+    try:
+        configured = app.config.get("TRUSTED_PROXY_CIDRS", ())
+        cidrs = configured.split(",") if isinstance(configured, str) else configured
+        trusted_networks = tuple(
+            ipaddress.ip_network(value, strict=False)
+            for value in cidrs
+        )
+    except ValueError:
+        return peer.compressed
+    if not any(peer.version == network.version and peer in network for network in trusted_networks):
+        return peer.compressed
+    if not forwarded_for or len(forwarded_for) > 512:
+        return peer.compressed
+    forwarded = [item.strip() for item in forwarded_for.split(",")]
+    if len(forwarded) < hops:
+        return peer.compressed
+    try:
+        return ipaddress.ip_address(forwarded[-hops]).compressed
+    except ValueError:
+        return peer.compressed
+
+
 def install_security(app: Flask, application: str) -> None:
     @app.before_request
     def validate_host_and_origin():
@@ -61,6 +95,6 @@ def install_security(app: Flask, application: str) -> None:
         )
         if app.config["APP_ENV"] == "production":
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-        if request.path.startswith("/api/"):
+        if application == "admin" or request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response

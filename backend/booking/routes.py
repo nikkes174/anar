@@ -3,11 +3,20 @@ from __future__ import annotations
 import sqlite3
 from flask import Blueprint, current_app, jsonify, request
 
-from backend.booking.service import available_dates, available_slots, create_appointment, parse_idempotency
+from backend.booking.service import (
+    CancelledAppointmentRequest,
+    PolicyVersionChanged,
+    SlotUnavailable,
+    available_dates,
+    available_slots,
+    create_appointment,
+    parse_idempotency,
+)
 from backend.booking.time_utils import parse_date, utc_now
 from backend.booking.validators import require_object, validate_patient
 from backend.errors import APIError
 from backend.rate_limit import consume_rate_limit
+from backend.security import client_ip
 
 
 booking_api = Blueprint("booking_api", __name__, url_prefix="/api/booking")
@@ -18,7 +27,7 @@ def _rate_limit(scope: str, limit: int, window: int) -> None:
         allowed = consume_rate_limit(
             current_app.config["DATABASE_PATH"],
             scope=scope,
-            subject=request.remote_addr or "unknown",
+            subject=client_ip(current_app, request.remote_addr, request.headers.get("X-Forwarded-For")),
             secret=current_app.config["SECRET_KEY"],
             limit=limit,
             window_seconds=window,
@@ -43,6 +52,7 @@ def booking_config():
         "timezone": zone_name if zone else None,
         "booking_enabled": enabled,
         "privacy_policy_url": settings.privacy_policy_url if settings_ok and settings.privacy_policy_is_configured() else None,
+        "privacy_policy_version": settings.privacy_policy_version if enabled else None,
         "message": None if enabled else "Онлайн-запись временно недоступна",
     })
 
@@ -106,18 +116,28 @@ def book_appointment():
         data = require_object(request.get_json(silent=True))
         slot_id, patient_name, patient_phone = validate_patient(data)
         key = parse_idempotency(data)
+        consent_version = data.get("privacy_policy_version")
+        if not isinstance(consent_version, str) or not consent_version or len(consent_version) > 100:
+            raise ValueError("Обновите страницу и подтвердите актуальную версию политики обработки данных")
         result, created = create_appointment(
             current_app.config["DATABASE_PATH"],
             slot_id=slot_id,
             patient_name=patient_name,
             patient_phone=patient_phone,
             idempotency=key,
-            consent_version=settings.privacy_policy_version,
+            consent_version=consent_version,
+            current_consent_version=settings.privacy_policy_version,
             secret=current_app.config["SECRET_KEY"],
             zone=zone,
         )
     except ValueError as error:
         raise APIError(str(error), 400) from error
+    except PolicyVersionChanged as error:
+        raise APIError(str(error), 409, code="policy_changed") from error
+    except CancelledAppointmentRequest as error:
+        raise APIError(str(error), 409, code="appointment_cancelled") from error
+    except SlotUnavailable as error:
+        raise APIError(str(error), 409, code="slot_unavailable") from error
     except LookupError as error:
         raise APIError(str(error), 409) from error
     except sqlite3.OperationalError as error:

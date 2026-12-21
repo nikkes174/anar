@@ -5,12 +5,16 @@ export function initBookingPage(root) {
     timezone: null,
     bookingEnabled: false,
     privacyUrl: null,
+    privacyPolicyVersion: null,
     month: null,
     availableDates: new Map(),
     selectedDate: null,
     selectedSlot: null,
     idempotencyKey: null,
-    requestFingerprint: null
+    requestFingerprint: null,
+    isSubmitting: false,
+    monthRequestId: 0,
+    slotsRequestId: 0
   };
   const status = root.querySelector("[data-booking-status]");
   const calendar = root.querySelector("[data-calendar-grid]");
@@ -33,16 +37,41 @@ export function initBookingPage(root) {
     status.dataset.state = isError ? "error" : "info";
   }
 
+  function setSubmissionLock(locked) {
+    state.isSubmitting = locked;
+    dateStep.inert = locked;
+    contactStep.inert = locked;
+    submitButton.disabled = locked;
+    form.setAttribute("aria-busy", String(locked));
+  }
+
+  function applyConfig(config) {
+    state.timezone = config.timezone;
+    state.bookingEnabled = config.booking_enabled === true;
+    state.privacyUrl = config.privacy_policy_url;
+    state.privacyPolicyVersion = config.privacy_policy_version;
+    timeZoneLabel.textContent = state.timezone || "не настроен";
+    const privacy = root.querySelector("[data-privacy-link]");
+    if (state.privacyUrl) {
+      privacy.href = state.privacyUrl;
+      privacy.hidden = false;
+    } else {
+      privacy.removeAttribute("href");
+      privacy.hidden = true;
+    }
+  }
+
   async function request(url, options = {}) {
     let response;
     try {
       response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...options });
-    } catch (_error) {
-      throw new Error("Не удалось подключиться к сервису записи. Проверьте соединение и повторите попытку.");
+    } catch (error) {
+      if (error.name === "AbortError") throw error;
+      throw Object.assign(new Error("Нет соединения с сервисом записи. Проверьте соединение и повторите попытку."), { code: "network_error" });
     }
     let data = {};
     try { data = await response.json(); } catch (_error) { /* A non-JSON response is shown as a generic failure. */ }
-    if (!response.ok) throw Object.assign(new Error(data.error || "Сервис временно недоступен"), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(data.error || "Сервис временно недоступен"), { status: response.status, code: data.code });
     return data;
   }
 
@@ -112,12 +141,15 @@ export function initBookingPage(root) {
     void bounds;
   }
 
-  async function loadMonth() {
+  async function loadMonth({ showStatus = true } = {}) {
     const bounds = monthBounds();
+    const requestId = ++state.monthRequestId;
     state.availableDates.clear();
     renderCalendar();
+    if (showStatus && state.bookingEnabled) setStatus("Загружаем доступные даты…");
     try {
       const data = await request(`${API_ROOT}/availability?from=${bounds.start}&to=${bounds.end}`);
+      if (requestId !== state.monthRequestId || monthBounds().start !== bounds.start) return false;
       for (const item of data.dates) state.availableDates.set(item.date, item.available_count);
       renderCalendar();
       if (state.selectedDate && !state.availableDates.has(state.selectedDate)) {
@@ -127,13 +159,22 @@ export function initBookingPage(root) {
         timeSummary.textContent = "Время не выбрано";
         durationSummary.textContent = "Продолжительность будет указана после выбора времени";
         renderSlots([]);
+        renderCalendar();
       }
+      if (showStatus && state.bookingEnabled) {
+        setStatus(data.dates.length ? "Выберите дату для просмотра свободного времени." : "В этом месяце нет свободного времени.");
+      }
+      return true;
     } catch (error) {
-      setStatus(error.message, true);
+      if (requestId !== state.monthRequestId) return false;
+      setStatus(error.status === 503 ? "Сервис временно недоступен. Попробуйте позже." : error.message, true);
+      return false;
     }
   }
 
-  async function selectDate(date) {
+  async function selectDate(date, { showStatus = true, allowWhileSubmitting = false } = {}) {
+    if (state.isSubmitting && !allowWhileSubmitting) return false;
+    const requestId = ++state.slotsRequestId;
     state.selectedDate = date;
     state.selectedSlot = null;
     state.idempotencyKey = null;
@@ -142,6 +183,7 @@ export function initBookingPage(root) {
     timeSummary.textContent = "Загружаем время…";
     durationSummary.textContent = "";
     renderCalendar();
+    if (showStatus) setStatus("Загружаем свободное время…");
     continueButton.disabled = true;
     slotsList.replaceChildren();
     const loading = document.createElement("p");
@@ -150,24 +192,30 @@ export function initBookingPage(root) {
     slotsList.append(loading);
     try {
       const data = await request(`${API_ROOT}/slots?date=${date}`);
-      renderSlots(data.slots);
+      if (requestId !== state.slotsRequestId || state.selectedDate !== date || data.date !== date) return false;
+      renderSlots(data.slots, date);
       if (data.slots.length) {
-        setStatus("Выберите свободное время для консультации.");
+        if (showStatus) setStatus("Выберите свободное время для консультации.");
       } else {
-        setStatus("На эту дату свободного времени больше нет.", true);
+        if (showStatus) setStatus("На эту дату свободного времени больше нет.");
       }
+      return true;
     } catch (error) {
+      if (requestId !== state.slotsRequestId || state.selectedDate !== date) return false;
       renderSlots([]);
-      setStatus(error.message, true);
+      if (showStatus) {
+        setStatus(error.status === 503 ? "Сервис временно недоступен. Попробуйте позже." : error.message, true);
+      }
+      return false;
     }
   }
 
-  function renderSlots(slots) {
+  function renderSlots(slots, date = null) {
     slotsList.replaceChildren();
     if (!slots.length) {
       const empty = document.createElement("p");
       empty.className = "booking-times__empty";
-      empty.textContent = "Выберите дату со свободным временем.";
+      empty.textContent = date ? "На выбранную дату свободного времени нет." : "Выберите дату со свободным временем.";
       slotsList.append(empty);
       return;
     }
@@ -179,7 +227,8 @@ export function initBookingPage(root) {
       button.setAttribute("aria-label", `${slot.start}–${slot.end}, ${slot.duration_minutes} мин.`);
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("click", () => {
-        state.selectedSlot = slot;
+        if (state.isSubmitting || state.selectedDate !== date) return;
+        state.selectedSlot = { ...slot, date };
         state.idempotencyKey = null;
         state.requestFingerprint = null;
         for (const item of slotsList.querySelectorAll(".booking-time")) {
@@ -196,6 +245,8 @@ export function initBookingPage(root) {
   }
 
   function moveMonth(amount) {
+    if (state.isSubmitting) return;
+    state.slotsRequestId += 1;
     state.month = new Date(Date.UTC(state.month.getUTCFullYear(), state.month.getUTCMonth() + amount, 1));
     state.selectedDate = null;
     state.selectedSlot = null;
@@ -212,13 +263,14 @@ export function initBookingPage(root) {
   root.querySelector("[data-month-prev]").addEventListener("click", () => moveMonth(-1));
   root.querySelector("[data-month-next]").addEventListener("click", () => moveMonth(1));
   continueButton.addEventListener("click", () => {
-    if (!state.selectedSlot || !state.bookingEnabled) return;
+    if (!state.selectedSlot || state.selectedSlot.date !== state.selectedDate || !state.bookingEnabled || state.isSubmitting) return;
     dateStep.hidden = true;
     contactStep.hidden = false;
     formError.textContent = "";
     form.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   root.querySelector("[data-back-to-dates]").addEventListener("click", () => {
+    if (state.isSubmitting) return;
     contactStep.hidden = true;
     dateStep.hidden = false;
     continueButton.focus();
@@ -227,7 +279,8 @@ export function initBookingPage(root) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     formError.textContent = "";
-    if (!state.bookingEnabled || !state.selectedSlot) {
+    if (state.isSubmitting) return;
+    if (!state.bookingEnabled || !state.selectedSlot || state.selectedSlot.date !== state.selectedDate) {
       formError.textContent = "Выберите доступное время и проверьте настройки согласия.";
       return;
     }
@@ -256,7 +309,8 @@ export function initBookingPage(root) {
       slot_id: state.selectedSlot.id,
       patient_name: name,
       patient_phone: normalizedPhone,
-      consent: true
+      consent: true,
+      privacy_policy_version: state.privacyPolicyVersion
     };
     const fingerprint = JSON.stringify(requestBody);
     if (!state.idempotencyKey || state.requestFingerprint !== fingerprint) {
@@ -264,7 +318,7 @@ export function initBookingPage(root) {
       state.requestFingerprint = fingerprint;
     }
     requestBody.idempotency_key = state.idempotencyKey;
-    submitButton.disabled = true;
+    setSubmissionLock(true);
     submitButton.textContent = "Отправляем…";
     try {
       const result = await request(`${API_ROOT}/appointments`, {
@@ -278,18 +332,44 @@ export function initBookingPage(root) {
       contactStep.hidden = true;
       dateStep.hidden = true;
       successPanel.hidden = false;
-      setStatus("");
+      setStatus("Запись успешно подтверждена.");
       successPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (error) {
-      formError.textContent = error.message;
-      if (error.status === 409) {
+      if (error.code === "policy_changed") {
+        try {
+          applyConfig(await request(`${API_ROOT}/config`));
+          consentInput.checked = false;
+          state.idempotencyKey = null;
+          state.requestFingerprint = null;
+          formError.textContent = "Политика обработки данных обновилась. Ознакомьтесь с актуальной версией и подтвердите согласие заново.";
+          setStatus("Требуется повторное согласие с актуальной политикой.", true);
+        } catch (refreshError) {
+          formError.textContent = refreshError.status === 503
+            ? "Сервис временно недоступен. Попробуйте позже."
+            : refreshError.message;
+          setStatus(formError.textContent, true);
+        }
+      } else if (error.status === 409 && error.code === "slot_unavailable") {
+        const requestedDate = state.selectedDate;
         state.selectedSlot = null;
         state.idempotencyKey = null;
         state.requestFingerprint = null;
-        await selectDate(state.selectedDate);
+        contactStep.hidden = true;
+        dateStep.hidden = false;
+        formError.textContent = "";
+        await loadMonth({ showStatus: false });
+        await selectDate(requestedDate, { showStatus: false, allowWhileSubmitting: true });
+        setStatus("Это время уже занято. Пожалуйста, выберите другое.", true);
+      } else {
+        formError.textContent = error.status === 503
+          ? "Сервис временно недоступен. Попробуйте позже."
+          : error.message;
+        if (error.status === 503 || error.code === "network_error") {
+          setStatus(formError.textContent, true);
+        }
       }
     } finally {
-      submitButton.disabled = false;
+      setSubmissionLock(false);
       submitButton.textContent = "Подтвердить запись";
     }
   });
@@ -297,15 +377,7 @@ export function initBookingPage(root) {
   async function initialize() {
     try {
       const config = await request(`${API_ROOT}/config`);
-      state.timezone = config.timezone;
-      state.bookingEnabled = config.booking_enabled === true;
-      state.privacyUrl = config.privacy_policy_url;
-      timeZoneLabel.textContent = state.timezone || "не настроен";
-      if (state.privacyUrl) {
-        const privacy = root.querySelector("[data-privacy-link]");
-        privacy.href = state.privacyUrl;
-        privacy.hidden = false;
-      }
+      applyConfig(config);
       if (!state.timezone) {
         setStatus(config.message || "Онлайн-запись временно недоступна", true);
         renderSlots([]);
@@ -320,9 +392,9 @@ export function initBookingPage(root) {
       } else {
         setStatus("Загружаем доступные даты…");
       }
-      await loadMonth();
+      await loadMonth({ showStatus: state.bookingEnabled });
     } catch (error) {
-      setStatus(error.message, true);
+      setStatus(error.status === 503 ? "Сервис временно недоступен. Попробуйте позже." : error.message, true);
       renderSlots([]);
     }
   }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from pathlib import Path
 
 from database import enable_wal, open_connection
@@ -9,6 +10,20 @@ from database import enable_wal, open_connection
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
 MIGRATION_NAME = re.compile(r"^(\d{3})_[a-z0-9_]+\.sql$")
+
+
+def _enable_wal_when_unlocked(database_path: str | Path) -> None:
+    deadline = time.monotonic() + 8
+    while True:
+        try:
+            enable_wal(database_path)
+            return
+        except sqlite3.OperationalError as error:
+            if "locked" not in str(error).lower() and "busy" not in str(error).lower():
+                raise
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
 
 
 def _statements(source: str):
@@ -25,7 +40,7 @@ def _statements(source: str):
 
 
 def migrate_database(database_path: str | Path, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
-    enable_wal(database_path)
+    _enable_wal_when_unlocked(database_path)
     applied_now: list[str] = []
     with open_connection(database_path) as connection:
         connection.execute(
@@ -44,13 +59,14 @@ def migrate_database(database_path: str | Path, migrations_dir: Path = MIGRATION
 
         for version, path in files:
             version_text = f"{version:03d}"
-            exists = connection.execute(
-                "SELECT 1 FROM schema_migrations WHERE version = ?", (version_text,)
-            ).fetchone()
-            if exists:
-                continue
             connection.execute("BEGIN IMMEDIATE")
             try:
+                exists = connection.execute(
+                    "SELECT 1 FROM schema_migrations WHERE version = ?", (version_text,)
+                ).fetchone()
+                if exists:
+                    connection.commit()
+                    continue
                 for statement in _statements(path.read_text(encoding="utf-8")):
                     connection.execute(statement)
                 connection.execute(

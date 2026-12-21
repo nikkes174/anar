@@ -9,12 +9,12 @@ from backend.booking.time_utils import (
     local_slot_timestamps,
     parse_clock,
     parse_date,
-    utc_now,
 )
 
 
 PHONE_CHARS = re.compile(r"[^0-9+]")
 PHONE_INPUT = re.compile(r"^[0-9+()\s.-]+$")
+MAX_BULK_SLOT_COUNT = 1000
 
 
 def require_object(value: object) -> dict:
@@ -90,7 +90,6 @@ def generate_slot_candidates(data: dict, zone: ZoneInfo) -> list[dict[str, int |
             raise ValueError("Продолжительность должна быть от 1 до 1440 минут")
         duration = raw_duration
 
-    now = utc_now()
     candidates: list[dict[str, int | str]] = []
     for day in days:
         if duration is None:
@@ -107,9 +106,9 @@ def generate_slot_candidates(data: dict, zone: ZoneInfo) -> list[dict[str, int |
                 cursor = interval_end
             if not pairs:
                 raise ValueError("Продолжительность не помещается в указанный рабочий интервал")
+        if len(candidates) + len(pairs) > MAX_BULK_SLOT_COUNT:
+            raise ValueError(f"За одну операцию можно создать не более {MAX_BULK_SLOT_COUNT} интервалов")
         for start_ts, end_ts in pairs:
-            if start_ts <= now:
-                raise ValueError("Нельзя создавать доступное время в прошлом")
             candidates.append({
                 "date": day.isoformat(),
                 "start": start_clock.strftime("%H:%M") if duration is None else datetime.fromtimestamp(start_ts, zone).strftime("%H:%M"),

@@ -20,6 +20,8 @@ def parse_date(value: object) -> date:
         raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД") from error
     if parsed.isoformat() != value:
         raise ValueError("Укажите дату в формате ГГГГ-ММ-ДД")
+    if not 1970 <= parsed.year <= 2100:
+        raise ValueError("Дата находится вне поддерживаемого диапазона 1970–2100")
     return parsed
 
 

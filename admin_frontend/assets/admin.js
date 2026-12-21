@@ -10,7 +10,11 @@ const state = {
   totalPages: 1,
   editingSlot: null,
   activeAppointmentId: null,
-  createDates: []
+  createDates: [],
+  dashboardRequestId: 0,
+  scheduleRequestId: 0,
+  appointmentListRequestId: 0,
+  appointmentDetailRequestId: 0
 };
 
 const $ = selector => document.querySelector(selector);
@@ -104,7 +108,7 @@ async function api(path, options = {}) {
     window.location.assign("/login");
     throw new Error("Требуется повторный вход");
   }
-  if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
   return data;
 }
 
@@ -142,13 +146,16 @@ function renderUpcoming(items, target) {
 }
 
 async function loadDashboard() {
+  const requestId = ++state.dashboardRequestId;
   try {
     const data = await api("/dashboard");
+    if (requestId !== state.dashboardRequestId) return;
     $("[data-today-count]").textContent = String(data.today_appointments);
     $("[data-upcoming-count]").textContent = String(data.upcoming_appointments);
     $("[data-free-count]").textContent = String(data.free_slots_today);
     renderUpcoming(data.upcoming, $("[data-dashboard-list]"));
   } catch (error) {
+    if (requestId !== state.dashboardRequestId) return;
     const target = $("[data-dashboard-list]");
     target.replaceChildren(make("p", "admin-empty", error.message));
   }
@@ -190,8 +197,11 @@ function renderMonth() {
 
 function slotState(slot) {
   const active = slot.appointments.find(item => item.status === "booked");
-  const history = slot.appointments.length > 0;
-  return { active, history, kind: active ? "booked" : slot.is_available ? "free" : "closed" };
+  const cancelledHistory = slot.appointments.filter(item => item.status === "cancelled");
+  const cancelled = [...slot.appointments].reverse().find(item => item.status === "cancelled");
+  const isPast = slot.is_past === true;
+  const kind = active ? "booked" : isPast ? "past" : slot.is_available ? "free" : cancelled ? "cancelled" : "closed";
+  return { active, cancelled, cancelledCount: cancelledHistory.length, isPast, kind };
 }
 
 function renderTimeGrid() {
@@ -224,33 +234,69 @@ function renderTimeGrid() {
   const columns = make("div", "calendar-days");
   columns.style.setProperty("--day-count", String(days.length));
   for (const date of days) {
-    const column = make("section", "calendar-day");
+    const isToday = date === localToday();
+    const column = make("section", `calendar-day${isToday ? " is-today" : ""}`);
     const heading = make("div", "calendar-day__heading");
     heading.append(make("span", "", dateLabel(date, { weekday: "short" })));
     heading.append(make("strong", "", dateLabel(date, { day: "numeric", month: "short" })));
     column.append(heading);
     const track = make("div", "calendar-day__track");
-    track.style.height = `${hourCount * 58}px`;
+    track.style.height = `${hourCount * 120}px`;
     for (const slot of slots.filter(item => item.date === date)) {
       const details = slotState(slot);
-      const button = make("button", `calendar-slot calendar-slot--${details.kind}${details.history && !details.active ? " calendar-slot--history" : ""}`);
-      button.type = "button";
+      const card = make("div", `calendar-slot-wrap${details.isPast ? " calendar-slot-wrap--past" : ""}`);
       const [startHourValue, startMinute] = slot.start.split(":").map(Number);
-      const top = ((startHourValue * 60 + startMinute) - startHour * 60) * 58 / 60;
-      button.style.top = `${Math.max(0, top)}px`;
-      button.style.height = `${Math.max(42, slot.duration_minutes * 58 / 60)}px`;
+      const top = ((startHourValue * 60 + startMinute) - startHour * 60) * 2;
+      card.style.top = `${Math.max(0, top)}px`;
+      card.style.height = `${slot.duration_minutes * 2}px`;
+      const button = make("button", `calendar-slot calendar-slot--${details.kind}${details.cancelled ? " calendar-slot--has-history" : ""}`);
+      button.type = "button";
+      button.title = details.cancelled && slot.is_available
+        ? `Отменённая запись ${details.cancelled.patient_name}; интервал снова открыт`
+        : `${slot.start}–${slot.end}${details.cancelledCount ? `; отменённых записей: ${details.cancelledCount}` : ""}${details.isPast ? ", прошедшее время" : ""}`;
       button.append(make("strong", "", `${slot.start}–${slot.end}`));
-      if (details.active) button.append(make("span", "", details.active.patient_name));
-      else if (details.history) button.append(make("span", "", `История: ${details.history ? slot.appointments.length : 0}`));
-      else button.append(make("span", "", details.kind === "free" ? "Свободно" : "Закрыто"));
+      if (details.active) {
+        button.append(make("span", "", details.active.patient_name));
+        if (details.cancelledCount) button.append(make("span", "", `Отменено ранее: ${details.cancelledCount}`));
+      }
+      else if (details.cancelled && slot.is_available && !details.isPast) {
+        button.append(make("span", "", "Свободно"));
+      } else if (details.cancelled) button.append(make("span", "", `Отменено: ${details.cancelled.patient_name}`));
+      else button.append(make("span", "", details.kind === "free" ? "Свободно" : details.kind === "past" ? "Прошло" : "Закрыто"));
       button.setAttribute("aria-label", details.active
         ? `${slot.start}–${slot.end}, запись ${details.active.patient_name}`
-        : `${slot.start}–${slot.end}, ${details.kind === "free" ? "свободно" : "закрыто"}`);
+        : details.cancelled
+          ? `${slot.start}–${slot.end}, отменённая запись ${details.cancelled.patient_name}`
+          : `${slot.start}–${slot.end}, ${details.kind === "free" ? "свободно" : details.kind === "past" ? "прошедшее время" : "закрыто"}`);
       button.addEventListener("click", () => {
         if (details.active) void showAppointment(details.active.id);
+        else if (details.cancelled) void showAppointment(details.cancelled.id);
         else openEditSlot(slot);
       });
-      track.append(button);
+      card.append(button);
+      if (details.cancelled && details.active) {
+        const history = make("button", "calendar-slot__history", "↶");
+        history.type = "button";
+        history.title = `Открыть отменённую запись ${details.cancelled.patient_name}`;
+        history.setAttribute("aria-label", `Открыть отменённую запись ${details.cancelled.patient_name}`);
+        history.addEventListener("click", event => {
+          event.stopPropagation();
+          void showAppointment(details.cancelled.id);
+        });
+        card.append(history);
+      }
+      if (details.cancelled && !details.active) {
+        const edit = make("button", "calendar-slot__edit", "⚙");
+        edit.type = "button";
+        edit.title = "Изменить доступность интервала";
+        edit.setAttribute("aria-label", `Изменить доступность интервала ${slot.date} ${slot.start}–${slot.end}`);
+        edit.addEventListener("click", event => {
+          event.stopPropagation();
+          openEditSlot(slot);
+        });
+        card.append(edit);
+      }
+      track.append(card);
     }
     column.append(track);
     columns.append(column);
@@ -265,14 +311,17 @@ function updateScheduleControls() {
 }
 
 async function loadSchedule() {
+  const requestId = ++state.scheduleRequestId;
   updateScheduleControls();
   const range = periodRange();
   try {
     const data = await api(`/schedule?from=${range.from}&to=${range.to}`);
+    if (requestId !== state.scheduleRequestId) return;
     state.slots = data.slots;
     if (state.mode === "month") renderMonth();
     else renderTimeGrid();
   } catch (error) {
+    if (requestId !== state.scheduleRequestId) return;
     const container = $("[data-schedule-view]");
     container.replaceChildren(make("p", "admin-empty", error.message));
   }
@@ -311,6 +360,8 @@ function renderDateChips() {
 function previewSlots() {
   const preview = $("[data-slot-preview]");
   preview.replaceChildren();
+  const saveButton = $("[data-save-slot]");
+  saveButton.disabled = false;
   const mode = $("[data-slot-mode]").value;
   $("[data-duration-field]").hidden = mode !== "series";
   if (!state.createDates.length) {
@@ -337,6 +388,11 @@ function previewSlots() {
       const to = `${String(Math.floor(endMinuteValue / 60)).padStart(2, "0")}:${String(endMinuteValue % 60).padStart(2, "0")}`;
       preview.append(make("li", "", `${date} · ${from}–${to}`));
       count += 1;
+      if (count > 1000) {
+        preview.append(make("li", "admin-preview__error", "За одну операцию можно создать не более 1000 интервалов."));
+        saveButton.disabled = true;
+        return;
+      }
     }
   }
   if (!count) preview.append(make("li", "", "Интервалы не помещаются в указанный рабочий период."));
@@ -446,11 +502,13 @@ $("[data-delete-slot]").addEventListener("click", async () => {
 });
 
 async function showAppointment(id) {
+  const requestId = ++state.appointmentDetailRequestId;
   state.activeAppointmentId = id;
   $("[data-appointment-error]").textContent = "";
   $("[data-cancel-panel]").hidden = true;
   try {
     const item = await api(`/appointments/${id}`);
+    if (requestId !== state.appointmentDetailRequestId || state.activeAppointmentId !== id) return;
     $("[data-detail-id]").textContent = item.booking_id;
     $("[data-detail-name]").textContent = item.patient_name;
     $("[data-detail-phone]").textContent = item.patient_phone;
@@ -462,12 +520,17 @@ async function showAppointment(id) {
     $("[data-reopen-slot]").checked = false;
     $("[data-appointment-dialog]").showModal();
   } catch (error) {
+    if (requestId !== state.appointmentDetailRequestId || state.activeAppointmentId !== id) return;
     $("[data-appointment-error]").textContent = error.message;
     $("[data-appointment-dialog]").showModal();
   }
 }
 
 for (const button of $$("[data-close-appointment]")) button.addEventListener("click", () => $("[data-appointment-dialog]").close());
+$("[data-appointment-dialog]").addEventListener("close", () => {
+  state.appointmentDetailRequestId += 1;
+  state.activeAppointmentId = null;
+});
 $("[data-start-cancel]").addEventListener("click", () => { $("[data-cancel-panel]").hidden = false; });
 $("[data-cancel-back]").addEventListener("click", () => { $("[data-cancel-panel]").hidden = true; });
 $("[data-confirm-cancel]").addEventListener("click", async () => {
@@ -531,6 +594,7 @@ function renderAppointments(data) {
 }
 
 async function loadAppointments() {
+  const requestId = ++state.appointmentListRequestId;
   const form = $("[data-appointment-filters]");
   const values = new FormData(form);
   const period = values.get("period");
@@ -540,8 +604,11 @@ async function loadAppointments() {
     params.set("to", String(values.get("to") || ""));
   }
   try {
-    renderAppointments(await api(`/appointments?${params.toString()}`));
+    const data = await api(`/appointments?${params.toString()}`);
+    if (requestId !== state.appointmentListRequestId) return;
+    renderAppointments(data);
   } catch (error) {
+    if (requestId !== state.appointmentListRequestId) return;
     const body = $("[data-appointments-body]");
     body.replaceChildren();
     const row = make("tr");
