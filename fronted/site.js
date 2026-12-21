@@ -1,7 +1,7 @@
 (() => {
   const root = document.getElementById("site-root");
   const path = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "") || "/";
-  const activePage = new Map([["/", "home"], ["/uslugi", "services"], ["/prajs", "price"], ["/obo-mne", "about"]]).get(path);
+  const activePage = new Map([["/", "home"], ["/uslugi", "services"], ["/prajs", "price"], ["/obo-mne", "about"], ["/zapis", "booking"]]).get(path);
 
   const services = [
     ["Консультация уролога-андролога", "Обсуждение симптомов, истории здоровья и вопросов, с которыми вы пришли. План дальнейших шагов формируется индивидуально.", "consultations", "На первый приём можно взять предыдущие заключения и список лекарств, которые вы принимаете."],
@@ -59,7 +59,7 @@
   const ctaLines = '<span class="cta-animated__line cta-animated__line--top" aria-hidden="true"></span><span class="cta-animated__line cta-animated__line--right" aria-hidden="true"></span><span class="cta-animated__line cta-animated__line--bottom" aria-hidden="true"></span><span class="cta-animated__line cta-animated__line--left" aria-hidden="true"></span>';
   const button = (label, extra = "") => {
     const classes = ["pill-button", extra, "cta-animated"].filter(Boolean).join(" ");
-    return `<a class="${classes}" href="#popup:consultation" aria-haspopup="dialog" data-open-form><span class="cta-animated__label">${label}</span>${ctaArrow}${ctaLines}</a>`;
+    return `<a class="${classes}" href="/zapis/"><span class="cta-animated__label">${label}</span>${ctaArrow}${ctaLines}</a>`;
   };
 
   function header() {
@@ -77,7 +77,7 @@
     return `<footer class="site-footer"><div class="content footer-grid">
       <div class="footer-brand"><a class="wordmark" href="/" aria-label="На главную"><span class="wordmark__first">Анар</span><span class="wordmark__last">Сулейманов</span><span class="wordmark__caption">уролог · андролог</span></a></div>
       <nav class="footer-links" aria-label="Навигация по сайту"><a href="/">Главная</a>${pageLinks.map(([label, href]) => `<a href="${href}">${label}</a>`).join("")}</nav>
-      <div class="footer-booking"><p class="eyebrow">Консультация</p><a class="plain-link" href="#popup:consultation" aria-haspopup="dialog" data-open-form>Оставить заявку</a><p class="footer-note">Врач-уролог-андролог</p></div>
+      <div class="footer-booking"><p class="eyebrow">Консультация</p><a class="plain-link" href="/zapis/">Оставить заявку</a><p class="footer-note">Врач-уролог-андролог</p></div>
       <p class="footer-note footer-copyright">© 2026 Анар Сулейманов</p>
     </div></footer>`;
   }
@@ -94,7 +94,7 @@
         <p>${details}</p>
         <div class="service-card__links">
           <a class="plain-link" href="/prajs/#${priceGroup}" aria-label="Стоимость: ${title}">Стоимость</a>
-          <a class="plain-link" href="#popup:consultation" aria-label="Записаться: ${title}" aria-haspopup="dialog" data-open-form>Записаться</a>
+          <a class="plain-link" href="/zapis/" aria-label="Записаться: ${title}">Записаться</a>
         </div>
       </details>
       <span class="service-card__mark service-card__mark--${priceGroup}" aria-hidden="true"></span>
@@ -152,26 +152,53 @@
     </main>`;
   }
 
-  function formFields(prefix) {
-    const popup = prefix === "modal";
-    return `<div class="form-grid">
-      <input class="field" type="text" name="name" aria-label="Имя" placeholder="Имя" autocomplete="name" required>
-      ${popup ? '<input class="field" type="email" name="email" aria-label="Почта" placeholder="Почта" autocomplete="email" required>' : ""}
-      <div class="field field--phone" role="group" aria-label="Телефон">
-        <select name="phoneCountry" aria-label="Код страны" autocomplete="tel-country-code">
-          <option value="+7">+7</option>
-          <option value="+994">+994</option>
-          <option value="+375">+375</option>
-          <option value="+66">+66</option>
-          <option value="">Другой</option>
-        </select>
-        <input type="tel" name="phone" aria-label="Номер телефона" placeholder="Номер телефона" autocomplete="tel-national" required>
+  function bookingPage() {
+    return `<main class="page-main booking-page" id="main-content" tabindex="-1">
+      <div class="content booking-layout">
+        <section class="booking-workflow" aria-labelledby="booking-title">
+          <div class="page-head booking-page-head">
+            <div class="breadcrumbs"><a href="/">Главная</a> &nbsp;/&nbsp; <span>Запись</span></div>
+            <p class="eyebrow">Онлайн-запись</p>
+            <h1 class="display-title" id="booking-title">Запись на консультацию</h1>
+          </div>
+          <p class="booking-status" data-booking-status role="status" aria-live="polite">Загружаем доступное время…</p>
+          <section class="booking-step" data-date-step aria-labelledby="date-step-title">
+            <div class="booking-step__heading"><span>01</span><div><h2 id="date-step-title">Выберите дату и время</h2><p>Часовой пояс клиники: <strong data-timezone>загружается</strong></p></div></div>
+            <div class="booking-calendar">
+              <div class="booking-calendar__toolbar">
+                <button class="booking-icon-button" type="button" data-month-prev aria-label="Предыдущий месяц">‹</button>
+                <h3 data-month-label></h3>
+                <button class="booking-icon-button" type="button" data-month-next aria-label="Следующий месяц">›</button>
+              </div>
+              <div class="booking-calendar__weekdays" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+              <div class="booking-calendar__days" data-calendar-grid role="group" aria-label="Даты консультации"></div>
+            </div>
+            <div class="booking-times"><h3 data-slots-heading>Свободное время</h3><div class="booking-times__list" data-slots-list></div></div>
+            <button class="booking-primary" type="button" data-continue disabled>Продолжить</button>
+          </section>
+          <section class="booking-step" data-contact-step aria-labelledby="contact-step-title" hidden>
+            <div class="booking-step__heading"><span>02</span><div><h2 id="contact-step-title">Контактные данные</h2><p>Для подтверждения записи укажите имя и телефон.</p></div></div>
+            <form class="booking-form" data-booking-form novalidate>
+              <label class="booking-field">Имя<input name="patient_name" type="text" minlength="2" maxlength="100" autocomplete="name" required></label>
+              <label class="booking-field">Номер телефона<input name="patient_phone" type="tel" minlength="7" maxlength="30" autocomplete="tel" placeholder="С кодом страны" required></label>
+              <label class="booking-consent"><input name="consent" type="checkbox" required><span>Я согласен(на) на обработку персональных данных в соответствии с <a data-privacy-link hidden target="_blank" rel="noopener noreferrer">политикой</a>.</span></label>
+              <p class="booking-form__error" data-form-error role="alert"></p>
+              <div class="booking-form__actions"><button class="booking-secondary" type="button" data-back-to-dates>Назад к выбору времени</button><button class="booking-primary" type="submit" data-submit-booking>Подтвердить запись</button></div>
+            </form>
+          </section>
+          <section class="booking-success" data-booking-success hidden aria-labelledby="booking-success-title">
+            <p class="eyebrow">Готово</p><h2 id="booking-success-title">Вы успешно записаны на консультацию</h2>
+            <dl><div><dt>Врач</dt><dd>Анар Сулейманов</dd></div><div><dt>Дата и время</dt><dd data-success-datetime></dd></div><div><dt>Продолжительность</dt><dd data-success-duration></dd></div><div><dt>Номер записи</dt><dd data-success-id></dd></div></dl>
+            <a class="booking-secondary" href="/">Вернуться на главную</a>
+          </section>
+        </section>
+        <aside class="booking-summary" aria-label="Информация о консультации">
+          <img class="booking-summary__photo" src="/assets/hero-anar.png" alt="Анар Сулейманов">
+          <div class="booking-summary__doctor"><p class="eyebrow">Врач-уролог-андролог</p><h2>Анар Сулейманов</h2></div>
+          <div class="booking-summary__selection"><p class="eyebrow">Выбранное время</p><p data-summary-date>Выберите дату</p><p data-summary-time>Время не выбрано</p><p class="booking-summary__duration" data-summary-duration>Продолжительность будет указана после выбора времени</p></div>
+        </aside>
       </div>
-      <textarea class="field field--wide" name="message" aria-label="Сообщение" placeholder="${popup ? "Сообщение" : "Комментарий"}" rows="${popup ? 3 : 2}"></textarea>
-    </div>
-    <label class="consent"><input type="checkbox" name="consent" required><span>Я понимаю, что форма работает в демонстрационном режиме и данные не отправляются</span></label>
-    <button class="form-submit" type="submit">Отправить</button>
-    <p class="form-notice" role="status" data-form-notice></p>`;
+    </main>`;
   }
 
   function servicesPage() {
@@ -200,16 +227,9 @@
     </main>`;
   }
 
-  const modal = `<dialog class="modal" id="booking-modal" aria-labelledby="dialog-title">
-    <div class="modal-closebar"><button type="button" data-close-modal aria-label="Закрыть">×</button></div>
-    <button class="dialog-close" type="button" data-close-modal aria-label="Закрыть">×</button>
-    <section class="dialog"><h2 class="dialog__title" id="dialog-title" tabindex="-1" autofocus>Оставьте заявку<br>на консультацию</h2><form data-booking-form>${formFields("modal")}</form></section>
-  </dialog>`;
-
-  const cookie = `<aside class="cookie-notice" id="cookie-notice" aria-label="Уведомление о настройках"><p>Форма записи работает в демонстрационном режиме. Сайт не отправляет введённые данные. В браузере сохраняется выбор скрыть это уведомление.</p><button type="button" data-accept-cookie>Принять</button></aside>`;
-  const renderer = { home, services: servicesPage, price: pricePage, about: aboutPage }[activePage];
+  const renderer = { home, services: servicesPage, price: pricePage, about: aboutPage, booking: bookingPage }[activePage];
   const body = renderer ? renderer() : '<main class="page-main" id="main-content" tabindex="-1"><div class="content page-head"><h1>Страница не найдена</h1><a class="plain-link" href="/">Вернуться на главную</a></div></main>';
-  root.innerHTML = `<a class="skip-link" href="#main-content">Перейти к содержимому</a>${header()}${body}${footer()}${modal}${cookie}`;
+  root.innerHTML = `<a class="skip-link" href="#main-content">Перейти к содержимому</a>${header()}${body}${footer()}`;
   const siteHeader = root.querySelector(".site-header");
   if (siteHeader) {
     const updateHeaderHeight = () => {
@@ -229,12 +249,18 @@
       .catch(() => liquidNav.classList.add("is-glass-fallback", "is-glass-static"));
   }
   initDnaBackground();
+  if (activePage === "booking") {
+    import("/assets/booking/booking.js")
+      .then(({ initBookingPage }) => initBookingPage(root))
+      .catch(() => {
+        const status = root.querySelector("[data-booking-status]");
+        if (status) status.textContent = "Онлайн-запись временно недоступна";
+      });
+  }
 
-  const bookingModal = document.getElementById("booking-modal");
   const menuToggle = document.querySelector(".menu-toggle");
   const mobileNav = document.getElementById("mobile-nav");
   const mobileLayout = window.matchMedia("(max-width: 959px)");
-  let returnFocus;
 
   function setMenu(open) {
     menuToggle.setAttribute("aria-expanded", String(open));
@@ -244,31 +270,9 @@
   }
 
   mobileLayout.addEventListener("change", () => setMenu(false));
-  bookingModal.addEventListener("close", () => {
-    document.body.classList.remove("is-locked");
-    returnFocus?.focus({ preventScroll: true });
-  });
 
   document.addEventListener("click", event => {
-    const open = event.target.closest("[data-open-form]");
-    const close = event.target.closest("[data-close-modal]");
-    const accept = event.target.closest("[data-accept-cookie]");
     const toggle = event.target.closest(".menu-toggle");
-
-    if (open) {
-      event.preventDefault();
-      returnFocus = mobileNav.contains(open) ? menuToggle : open;
-      setMenu(false);
-      bookingModal.showModal();
-      document.body.classList.add("is-locked");
-    }
-
-    if (close || event.target === bookingModal) bookingModal.close();
-
-    if (accept) {
-      try { localStorage.setItem("anar-cookie-accepted", "yes"); } catch (error) { void error; }
-      document.getElementById("cookie-notice").hidden = true;
-    }
 
     if (toggle) setMenu(toggle.getAttribute("aria-expanded") !== "true");
 
@@ -281,38 +285,6 @@
       document.getElementById(question.getAttribute("aria-controls")).inert = expanded;
     }
   });
-
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && !bookingModal.open && !mobileNav.inert) {
-      setMenu(false);
-      menuToggle.focus();
-    }
-  });
-
-  document.querySelectorAll("[data-booking-form]").forEach(form => {
-    const country = form.elements.namedItem("phoneCountry");
-    const number = form.elements.namedItem("phone");
-    const notice = form.querySelector("[data-form-notice]");
-
-    function updatePhoneField() {
-      number.placeholder = country.value ? "Номер телефона" : "Номер с кодом";
-      number.autocomplete = country.value ? "tel-national" : "tel";
-    }
-
-    country.addEventListener("change", updatePhoneField);
-    form.addEventListener("submit", event => {
-      event.preventDefault();
-      if (!form.reportValidity()) return;
-      form.reset();
-      updatePhoneField();
-      notice.textContent = "Форма заполнена. Данные очищены и не отправлены.";
-    });
-    form.addEventListener("input", () => { notice.textContent = ""; });
-  });
-
-  try {
-    if (localStorage.getItem("anar-cookie-accepted") === "yes") document.getElementById("cookie-notice").hidden = true;
-  } catch (error) { void error; }
 
   function initDnaBackground() {
     if (document.getElementById("dna-background-global")) return;
@@ -416,7 +388,7 @@
     }
 
     function render(dt) {
-      const follow = pointer.active && !reduced.matches && !document.body.classList.contains("is-locked");
+      const follow = pointer.active && !reduced.matches;
       const ease = 1 - Math.exp(-7 * dt);
       for (const m of visible) {
         let x = 0, y = 0, glow = 0;

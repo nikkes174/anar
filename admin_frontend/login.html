@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#FCFAFF">
+  <title>Вход — ANAR ADMIN</title>
+  <link rel="stylesheet" href="/assets/admin.css">
+  <script src="/assets/login.js" defer></script>
+</head>
+<body class="admin-login-page">
+  <main class="admin-login-card">
+    <p class="admin-eyebrow">ANAR · PRIVATE ACCESS</p>
+    <h1>Вход в панель</h1>
+    <p class="admin-login-intro">Войдите, чтобы управлять расписанием и записями.</p>
+    <form data-login-form>
+      <label>Логин<input name="username" type="text" autocomplete="username" required minlength="3" maxlength="64"></label>
+      <label>Пароль<input name="password" type="password" autocomplete="current-password" required maxlength="256"></label>
+      <p class="admin-form-error" data-login-error role="alert"></p>
+      <button class="admin-button admin-button--primary" type="submit" data-login-submit>Войти</button>
+    </form>
+  </main>
+</body>
+</html>

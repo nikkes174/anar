@@ -1,0 +1,621 @@
+const API = "/api/admin";
+const state = {
+  csrf: "",
+  timezone: "",
+  view: "overview",
+  mode: "week",
+  selectedDate: "",
+  slots: [],
+  page: 1,
+  totalPages: 1,
+  editingSlot: null,
+  activeAppointmentId: null,
+  createDates: []
+};
+
+const $ = selector => document.querySelector(selector);
+const $$ = selector => [...document.querySelectorAll(selector)];
+let scheduleNoticeTimer;
+
+function announceScheduleChange(message) {
+  const notice = $("[data-schedule-notice]");
+  notice.textContent = message;
+  notice.hidden = false;
+  clearTimeout(scheduleNoticeTimer);
+  scheduleNoticeTimer = setTimeout(() => {
+    notice.hidden = true;
+    notice.textContent = "";
+  }, 4000);
+}
+
+function make(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function localToday() {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: state.timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function addDays(date, amount) {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + amount)).toISOString().slice(0, 10);
+}
+
+function dateParts(date) {
+  const [year, month, day] = date.split("-").map(Number);
+  return { year, month, day };
+}
+
+function dateLabel(date, options = {}) {
+  const { year, month, day } = dateParts(date);
+  return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "UTC",
+    day: "numeric",
+    month: "short",
+    ...options
+  }).format(new Date(Date.UTC(year, month - 1, day, 12)));
+}
+
+function periodRange() {
+  if (state.mode === "day") return { from: state.selectedDate, to: state.selectedDate };
+  const { year, month, day } = dateParts(state.selectedDate);
+  if (state.mode === "month") {
+    return {
+      from: new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10),
+      to: new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+    };
+  }
+  const weekday = (new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7;
+  const from = addDays(state.selectedDate, -weekday);
+  return { from, to: addDays(from, 6) };
+}
+
+function messageFrom(data) {
+  if (typeof data.error === "string") return data.error;
+  if (data.error && Array.isArray(data.error.conflicts)) {
+    return "Конфликт с существующим временем: " + data.error.conflicts.map(item => `${item.date} ${item.start}–${item.end} (совпадение ${item.conflicts_with_date} ${item.conflicts_with_start}–${item.conflicts_with_end})`).join(", ");
+  }
+  return "Не удалось выполнить операцию";
+}
+
+async function api(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const headers = { ...(options.headers || {}) };
+  if (["POST", "PATCH", "DELETE", "PUT"].includes(method) && state.csrf) headers["X-CSRF-Token"] = state.csrf;
+  let response;
+  try {
+    response = await fetch(`${API}${path}`, { credentials: "same-origin", cache: "no-store", ...options, headers });
+  } catch (_error) {
+    throw new Error("Не удалось подключиться к панели. Проверьте соединение и повторите попытку.");
+  }
+  let data = {};
+  try { data = await response.json(); } catch (_error) { /* Service errors use a generic message below. */ }
+  if (response.status === 401) {
+    window.location.assign("/login");
+    throw new Error("Требуется повторный вход");
+  }
+  if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status });
+  return data;
+}
+
+function setView(view) {
+  state.view = view;
+  const labels = { overview: "Обзор", schedule: "Расписание", appointments: "Записи" };
+  $("[data-page-title]").textContent = labels[view];
+  for (const section of $$("[data-view]")) section.hidden = section.dataset.view !== view;
+  for (const button of $$("[data-view-link]")) button.classList.toggle("is-active", button.dataset.viewLink === view);
+  $("[data-sidebar]").classList.remove("is-open");
+  $("[data-sidebar-toggle]").setAttribute("aria-expanded", "false");
+  if (view === "overview") void loadDashboard();
+  if (view === "schedule") void loadSchedule();
+  if (view === "appointments") void loadAppointments();
+}
+
+function renderUpcoming(items, target) {
+  target.replaceChildren();
+  if (!items.length) {
+    target.append(make("p", "admin-empty", "Предстоящих записей пока нет."));
+    return;
+  }
+  for (const item of items) {
+    const row = make("article", "admin-upcoming__item");
+    row.append(make("time", "", `${dateLabel(item.date, { weekday: "short" })}, ${item.start}–${item.end}`));
+    row.append(make("strong", "", item.patient_name));
+    row.append(make("span", "", item.patient_phone));
+    row.append(make("span", "", `${item.duration_minutes} мин.`));
+    const open = make("button", "admin-table__open", "Открыть");
+    open.type = "button";
+    open.addEventListener("click", () => void showAppointment(item.id));
+    row.append(open);
+    target.append(row);
+  }
+}
+
+async function loadDashboard() {
+  try {
+    const data = await api("/dashboard");
+    $("[data-today-count]").textContent = String(data.today_appointments);
+    $("[data-upcoming-count]").textContent = String(data.upcoming_appointments);
+    $("[data-free-count]").textContent = String(data.free_slots_today);
+    renderUpcoming(data.upcoming, $("[data-dashboard-list]"));
+  } catch (error) {
+    const target = $("[data-dashboard-list]");
+    target.replaceChildren(make("p", "admin-empty", error.message));
+  }
+}
+
+function renderMonth() {
+  const container = $("[data-schedule-view]");
+  container.replaceChildren();
+  const range = periodRange();
+  const { year, month } = dateParts(range.from);
+  $("[data-schedule-period-label]").textContent = new Intl.DateTimeFormat("ru-RU", {
+    month: "long", year: "numeric", timeZone: "UTC"
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
+  for (const weekday of ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]) {
+    container.append(make("div", "calendar-month__weekday", weekday));
+  }
+  const firstWeekday = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
+  for (let blank = 0; blank < firstWeekday; blank += 1) container.append(make("span", "calendar-month__day is-empty", ""));
+  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const today = localToday();
+  for (let day = 1; day <= days; day += 1) {
+    const date = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+    const items = state.slots.filter(slot => slot.date === date);
+    const free = items.filter(slot => slot.is_available && !slot.appointments.some(a => a.status === "booked")).length;
+    const booked = items.filter(slot => slot.appointments.some(a => a.status === "booked")).length;
+    const button = make("button", `calendar-month__day${date === today ? " is-today" : ""}`);
+    button.type = "button";
+    button.append(make("strong", "", String(day)));
+    button.append(make("span", "", `${free} свободно · ${booked} занято`));
+    button.addEventListener("click", () => {
+      state.selectedDate = date;
+      state.mode = "day";
+      updateScheduleControls();
+      void loadSchedule();
+    });
+    container.append(button);
+  }
+}
+
+function slotState(slot) {
+  const active = slot.appointments.find(item => item.status === "booked");
+  const history = slot.appointments.length > 0;
+  return { active, history, kind: active ? "booked" : slot.is_available ? "free" : "closed" };
+}
+
+function renderTimeGrid() {
+  const container = $("[data-schedule-view]");
+  container.replaceChildren();
+  const range = periodRange();
+  const days = [];
+  for (let date = range.from; date <= range.to; date = addDays(date, 1)) days.push(date);
+  const slots = state.slots.filter(slot => days.includes(slot.date));
+  $("[data-schedule-period-label]").textContent = state.mode === "day"
+    ? dateLabel(state.selectedDate, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
+    : `${dateLabel(range.from, { day: "numeric", month: "short" })} — ${dateLabel(range.to, { day: "numeric", month: "short", year: "numeric" })}`;
+  if (!slots.length) {
+    container.append(make("p", "admin-empty", "На выбранный период интервалы ещё не добавлены."));
+    return;
+  }
+  const minuteValue = (date, clock) => {
+    const [hour, minute] = clock.split(":").map(Number);
+    return { day: date, minute: hour * 60 + minute };
+  };
+  const starts = slots.map(slot => minuteValue(slot.date, slot.start).minute);
+  const ends = slots.map(slot => minuteValue(slot.date, slot.end).minute);
+  const startHour = Math.floor(Math.min(...starts) / 60);
+  const endHour = Math.max(startHour + 1, Math.ceil(Math.max(...ends) / 60));
+  const hourCount = Math.max(1, endHour - startHour);
+  const calendar = make("div", "calendar-week");
+  const axis = make("div", "calendar-time-axis");
+  axis.style.setProperty("--hour-count", String(hourCount));
+  for (let hour = startHour; hour < endHour; hour += 1) axis.append(make("div", "calendar-time-label", `${String(hour).padStart(2, "0")}:00`));
+  const columns = make("div", "calendar-days");
+  columns.style.setProperty("--day-count", String(days.length));
+  for (const date of days) {
+    const column = make("section", "calendar-day");
+    const heading = make("div", "calendar-day__heading");
+    heading.append(make("span", "", dateLabel(date, { weekday: "short" })));
+    heading.append(make("strong", "", dateLabel(date, { day: "numeric", month: "short" })));
+    column.append(heading);
+    const track = make("div", "calendar-day__track");
+    track.style.height = `${hourCount * 58}px`;
+    for (const slot of slots.filter(item => item.date === date)) {
+      const details = slotState(slot);
+      const button = make("button", `calendar-slot calendar-slot--${details.kind}${details.history && !details.active ? " calendar-slot--history" : ""}`);
+      button.type = "button";
+      const [startHourValue, startMinute] = slot.start.split(":").map(Number);
+      const top = ((startHourValue * 60 + startMinute) - startHour * 60) * 58 / 60;
+      button.style.top = `${Math.max(0, top)}px`;
+      button.style.height = `${Math.max(42, slot.duration_minutes * 58 / 60)}px`;
+      button.append(make("strong", "", `${slot.start}–${slot.end}`));
+      if (details.active) button.append(make("span", "", details.active.patient_name));
+      else if (details.history) button.append(make("span", "", `История: ${details.history ? slot.appointments.length : 0}`));
+      else button.append(make("span", "", details.kind === "free" ? "Свободно" : "Закрыто"));
+      button.setAttribute("aria-label", details.active
+        ? `${slot.start}–${slot.end}, запись ${details.active.patient_name}`
+        : `${slot.start}–${slot.end}, ${details.kind === "free" ? "свободно" : "закрыто"}`);
+      button.addEventListener("click", () => {
+        if (details.active) void showAppointment(details.active.id);
+        else openEditSlot(slot);
+      });
+      track.append(button);
+    }
+    column.append(track);
+    columns.append(column);
+  }
+  calendar.append(axis, columns);
+  container.append(calendar);
+}
+
+function updateScheduleControls() {
+  $("[data-date-picker]").value = state.selectedDate;
+  for (const button of $$("[data-mode]")) button.classList.toggle("is-active", button.dataset.mode === state.mode);
+}
+
+async function loadSchedule() {
+  updateScheduleControls();
+  const range = periodRange();
+  try {
+    const data = await api(`/schedule?from=${range.from}&to=${range.to}`);
+    state.slots = data.slots;
+    if (state.mode === "month") renderMonth();
+    else renderTimeGrid();
+  } catch (error) {
+    const container = $("[data-schedule-view]");
+    container.replaceChildren(make("p", "admin-empty", error.message));
+  }
+}
+
+function shiftPeriod(amount) {
+  if (state.mode === "day") state.selectedDate = addDays(state.selectedDate, amount);
+  else if (state.mode === "week") state.selectedDate = addDays(state.selectedDate, amount * 7);
+  else {
+    const { year, month } = dateParts(state.selectedDate);
+    const next = new Date(Date.UTC(year, month - 1 + amount, 1));
+    const day = Math.min(dateParts(state.selectedDate).day, new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth() + 1, 0)).getUTCDate());
+    state.selectedDate = new Date(Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), day)).toISOString().slice(0, 10);
+  }
+  void loadSchedule();
+}
+
+function renderDateChips() {
+  const chips = $("[data-date-chips]");
+  chips.replaceChildren();
+  for (const date of state.createDates) {
+    const chip = make("span", "admin-date-chip", dateLabel(date, { day: "numeric", month: "short", year: "numeric" }));
+    const remove = make("button", "", "×");
+    remove.type = "button";
+    remove.setAttribute("aria-label", `Убрать дату ${date}`);
+    remove.addEventListener("click", () => {
+      state.createDates = state.createDates.filter(item => item !== date);
+      renderDateChips();
+      previewSlots();
+    });
+    chip.append(remove);
+    chips.append(chip);
+  }
+}
+
+function previewSlots() {
+  const preview = $("[data-slot-preview]");
+  preview.replaceChildren();
+  const mode = $("[data-slot-mode]").value;
+  $("[data-duration-field]").hidden = mode !== "series";
+  if (!state.createDates.length) {
+    preview.append(make("li", "", "Добавьте одну или несколько дат."));
+    return;
+  }
+  const start = $("[name='start']").value;
+  const end = $("[name='end']").value;
+  const duration = Number($("[name='duration_minutes']").value);
+  if (!start || !end || end <= start || (mode === "series" && (!Number.isInteger(duration) || duration < 1))) {
+    preview.append(make("li", "", "Укажите начало, окончание и продолжительность для серии."));
+    return;
+  }
+  const [startHour, startMinute] = start.split(":").map(Number);
+  const [endHour, endMinute] = end.split(":").map(Number);
+  const startMinutes = startHour * 60 + startMinute;
+  const endMinutes = endHour * 60 + endMinute;
+  const durationMinutes = mode === "series" ? duration : endMinutes - startMinutes;
+  let count = 0;
+  for (const date of state.createDates) {
+    for (let minute = startMinutes; minute + durationMinutes <= endMinutes; minute += durationMinutes) {
+      const from = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
+      const endMinuteValue = minute + durationMinutes;
+      const to = `${String(Math.floor(endMinuteValue / 60)).padStart(2, "0")}:${String(endMinuteValue % 60).padStart(2, "0")}`;
+      preview.append(make("li", "", `${date} · ${from}–${to}`));
+      count += 1;
+    }
+  }
+  if (!count) preview.append(make("li", "", "Интервалы не помещаются в указанный рабочий период."));
+}
+
+function clearSlotError() { $("[data-slot-error]").textContent = ""; }
+
+function openAddSlots() {
+  state.editingSlot = null;
+  state.createDates = state.selectedDate ? [state.selectedDate] : [];
+  $("[data-slot-title]").textContent = "Добавить время";
+  $("[data-slot-eyebrow]").textContent = "НОВОЕ РАСПИСАНИЕ";
+  $("[data-add-slot-fields]").hidden = false;
+  $("[data-edit-slot-fields]").hidden = true;
+  $("[data-save-slot]").hidden = false;
+  $("[data-slot-form]").reset();
+  renderDateChips();
+  previewSlots();
+  clearSlotError();
+  $("[data-slot-dialog]").showModal();
+}
+
+function openEditSlot(slot) {
+  state.editingSlot = slot;
+  $("[data-slot-title]").textContent = `${slot.start}–${slot.end}`;
+  $("[data-slot-eyebrow]").textContent = "УПРАВЛЕНИЕ ИНТЕРВАЛОМ";
+  $("[data-add-slot-fields]").hidden = true;
+  $("[data-edit-slot-fields]").hidden = false;
+  $("[data-save-slot]").hidden = false;
+  $("[data-edit-date]").value = slot.date;
+  $("[data-edit-start]").value = slot.start;
+  $("[data-edit-end]").value = slot.end;
+  $("[data-edit-available]").checked = slot.is_available;
+  const hasHistory = slot.appointments.length > 0;
+  for (const input of [$("[data-edit-date]"), $("[data-edit-start]"), $("[data-edit-end]")]) input.disabled = hasHistory;
+  $("[data-edit-history]").textContent = hasHistory ? "У интервала есть история записей. Дату и время менять нельзя; можно изменить доступность." : "Для интервала без истории можно изменить дату и время.";
+  $("[data-delete-slot]").disabled = hasHistory;
+  clearSlotError();
+  $("[data-slot-dialog]").showModal();
+}
+
+async function refreshAfterScheduleChange() {
+  await Promise.all([loadSchedule(), loadDashboard()]);
+  if (state.view === "appointments") await loadAppointments();
+}
+
+$("[data-slot-form]").addEventListener("submit", async event => {
+  event.preventDefault();
+  clearSlotError();
+  const submit = $("[data-save-slot]");
+  submit.disabled = true;
+  try {
+    if (state.editingSlot) {
+      const patch = { is_available: $("[data-edit-available]").checked };
+      if (!state.editingSlot.appointments.length) {
+        patch.date = $("[data-edit-date]").value;
+        patch.start = $("[data-edit-start]").value;
+        patch.end = $("[data-edit-end]").value;
+      }
+      await api(`/slots/${state.editingSlot.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    } else {
+      if (!state.createDates.length) throw new Error("Добавьте хотя бы одну дату.");
+      const mode = $("[data-slot-mode]").value;
+      const payload = {
+        mode,
+        dates: state.createDates,
+        start: $("[name='start']").value,
+        end: $("[name='end']").value
+      };
+      if (mode === "series") payload.duration_minutes = Number($("[name='duration_minutes']").value);
+      await api("/slots/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+    }
+    announceScheduleChange(state.editingSlot ? "Изменения сохранены." : "Свободное время добавлено.");
+    $("[data-slot-dialog]").close();
+    await refreshAfterScheduleChange();
+  } catch (error) {
+    $("[data-slot-error]").textContent = error.message;
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+$("[data-add-date]").addEventListener("click", () => {
+  const input = $("[data-add-date-input]");
+  if (!input.value) return;
+  if (!state.createDates.includes(input.value)) state.createDates.push(input.value);
+  state.createDates.sort();
+  input.value = "";
+  renderDateChips();
+  previewSlots();
+});
+
+$("[data-slot-mode]").addEventListener("change", previewSlots);
+for (const input of $$("[data-add-slot-fields] input")) input.addEventListener("input", previewSlots);
+for (const button of $$("[data-close-slot]")) button.addEventListener("click", () => $("[data-slot-dialog]").close());
+$("[data-delete-slot]").addEventListener("click", async () => {
+  if (!state.editingSlot || state.editingSlot.appointments.length) return;
+  if (!window.confirm("Удалить этот интервал? Это действие нельзя отменить.")) return;
+  try {
+    await api(`/slots/${state.editingSlot.id}`, { method: "DELETE" });
+    announceScheduleChange("Интервал удалён.");
+    $("[data-slot-dialog]").close();
+    await refreshAfterScheduleChange();
+  } catch (error) {
+    $("[data-slot-error]").textContent = error.message;
+  }
+});
+
+async function showAppointment(id) {
+  state.activeAppointmentId = id;
+  $("[data-appointment-error]").textContent = "";
+  $("[data-cancel-panel]").hidden = true;
+  try {
+    const item = await api(`/appointments/${id}`);
+    $("[data-detail-id]").textContent = item.booking_id;
+    $("[data-detail-name]").textContent = item.patient_name;
+    $("[data-detail-phone]").textContent = item.patient_phone;
+    $("[data-detail-time]").textContent = `${dateLabel(item.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}, ${item.start}–${item.end}`;
+    $("[data-detail-created]").textContent = item.created_at;
+    $("[data-detail-duration]").textContent = `${item.duration_minutes} мин.`;
+    $("[data-detail-status]").textContent = item.status === "booked" ? "Активна" : "Отменена";
+    $("[data-start-cancel]").hidden = item.status !== "booked";
+    $("[data-reopen-slot]").checked = false;
+    $("[data-appointment-dialog]").showModal();
+  } catch (error) {
+    $("[data-appointment-error]").textContent = error.message;
+    $("[data-appointment-dialog]").showModal();
+  }
+}
+
+for (const button of $$("[data-close-appointment]")) button.addEventListener("click", () => $("[data-appointment-dialog]").close());
+$("[data-start-cancel]").addEventListener("click", () => { $("[data-cancel-panel]").hidden = false; });
+$("[data-cancel-back]").addEventListener("click", () => { $("[data-cancel-panel]").hidden = true; });
+$("[data-confirm-cancel]").addEventListener("click", async () => {
+  const button = $("[data-confirm-cancel]");
+  button.disabled = true;
+  try {
+    await api(`/appointments/${state.activeAppointmentId}/cancel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reopen_slot: $("[data-reopen-slot]").checked })
+    });
+    $("[data-appointment-dialog]").close();
+    await refreshAfterScheduleChange();
+  } catch (error) {
+    $("[data-appointment-error]").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function renderAppointments(data) {
+  const body = $("[data-appointments-body]");
+  body.replaceChildren();
+  if (!data.items.length) {
+    const row = make("tr");
+    const cell = make("td", "", "Записей не найдено.");
+    cell.colSpan = 8;
+    row.append(cell);
+    body.append(row);
+  }
+  for (const item of data.items) {
+    const row = make("tr");
+    row.classList.add("is-clickable");
+    row.tabIndex = 0;
+    row.setAttribute("aria-label", `Открыть запись ${item.booking_id.slice(0, 8)} от ${item.patient_name}`);
+    row.addEventListener("click", () => void showAppointment(item.id));
+    row.addEventListener("keydown", event => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        void showAppointment(item.id);
+      }
+    });
+    for (const value of [item.booking_id.slice(0, 8), dateLabel(item.date, { day: "numeric", month: "short", year: "numeric" }), `${item.start}–${item.end}`, item.patient_name, item.patient_phone, `${item.duration_minutes} мин.`]) {
+      row.append(make("td", "", value));
+    }
+    const statusCell = make("td");
+    statusCell.append(make("span", `appointment-status${item.status === "cancelled" ? " is-cancelled" : ""}`, item.status === "booked" ? "Активна" : "Отменена"));
+    row.append(statusCell);
+    const actionCell = make("td");
+    const open = make("button", "admin-table__open", "Открыть");
+    open.type = "button";
+    open.addEventListener("click", event => { event.stopPropagation(); void showAppointment(item.id); });
+    actionCell.append(open);
+    row.append(actionCell);
+    body.append(row);
+  }
+  state.totalPages = data.pages;
+  $("[data-pagination-label]").textContent = `Страница ${data.page} из ${data.pages} · найдено ${data.total}`;
+  $("[data-page-prev]").disabled = data.page <= 1;
+  $("[data-page-next]").disabled = data.page >= data.pages;
+}
+
+async function loadAppointments() {
+  const form = $("[data-appointment-filters]");
+  const values = new FormData(form);
+  const period = values.get("period");
+  const params = new URLSearchParams({ period, page: String(state.page), per_page: "25", q: String(values.get("q") || "").trim() });
+  if (period === "range") {
+    params.set("from", String(values.get("from") || ""));
+    params.set("to", String(values.get("to") || ""));
+  }
+  try {
+    renderAppointments(await api(`/appointments?${params.toString()}`));
+  } catch (error) {
+    const body = $("[data-appointments-body]");
+    body.replaceChildren();
+    const row = make("tr");
+    const cell = make("td", "", error.message);
+    cell.colSpan = 8;
+    row.append(cell);
+    body.append(row);
+  }
+}
+
+$("[data-appointment-filters]").addEventListener("submit", event => {
+  event.preventDefault();
+  state.page = 1;
+  void loadAppointments();
+});
+$("[name='period']").addEventListener("change", event => {
+  const isRange = event.target.value === "range";
+  $("[data-range-start]").hidden = !isRange;
+  $("[data-range-end]").hidden = !isRange;
+});
+$("[data-page-prev]").addEventListener("click", () => { state.page = Math.max(1, state.page - 1); void loadAppointments(); });
+$("[data-page-next]").addEventListener("click", () => { state.page = Math.min(state.totalPages, state.page + 1); void loadAppointments(); });
+
+for (const button of $$("[data-view-link]")) button.addEventListener("click", () => setView(button.dataset.viewLink));
+$("[data-go-schedule]").addEventListener("click", () => setView("schedule"));
+$("[data-open-add-from-overview]").addEventListener("click", () => {
+  setView("schedule");
+  openAddSlots();
+});
+$("[data-open-add]").addEventListener("click", openAddSlots);
+for (const button of $$("[data-mode]")) button.addEventListener("click", () => {
+  state.mode = button.dataset.mode;
+  updateScheduleControls();
+  void loadSchedule();
+});
+$("[data-period-prev]").addEventListener("click", () => shiftPeriod(-1));
+$("[data-period-next]").addEventListener("click", () => shiftPeriod(1));
+$("[data-period-today]").addEventListener("click", () => { state.selectedDate = localToday(); void loadSchedule(); });
+$("[data-date-picker]").addEventListener("change", event => {
+  if (!event.target.value) return;
+  state.selectedDate = event.target.value;
+  if (state.mode === "month") state.mode = "day";
+  void loadSchedule();
+});
+$("[data-sidebar-toggle]").addEventListener("click", event => {
+  const sidebar = $("[data-sidebar]");
+  const open = !sidebar.classList.contains("is-open");
+  sidebar.classList.toggle("is-open", open);
+  event.currentTarget.setAttribute("aria-expanded", String(open));
+});
+$("[data-logout]").addEventListener("click", async event => {
+  event.currentTarget.disabled = true;
+  try {
+    await api("/auth/logout", { method: "POST" });
+    window.location.assign("/login");
+  } catch (error) {
+    event.currentTarget.disabled = false;
+    window.alert(error.message);
+  }
+});
+
+async function initialize() {
+  try {
+    const me = await api("/auth/me");
+    state.csrf = me.csrf_token;
+    state.timezone = me.timezone;
+    state.selectedDate = localToday();
+    $("[data-admin-name]").textContent = me.username;
+    $("[data-admin-timezone]").textContent = state.timezone;
+    $("[data-date-picker]").value = state.selectedDate;
+    setView("overview");
+  } catch (error) {
+    if (error.status !== 401) window.alert(error.message);
+  }
+}
+
+void initialize();
