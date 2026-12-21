@@ -26,7 +26,7 @@ from backend.admin.service import (
     update_slot,
 )
 from backend.booking.time_utils import parse_date, utc_now
-from backend.booking.validators import require_object
+from backend.booking.validators import SQLITE_INTEGER_MAX, require_object, sqlite_identifier
 from backend.errors import APIError
 from backend.rate_limit import consume_rate_limit
 from backend.security import client_ip, origin_is_allowed
@@ -226,6 +226,7 @@ def add_slots_bulk():
 def patch_slot(slot_id: int):
     require_admin(modifying=True)
     try:
+        slot_id = sqlite_identifier(slot_id, "идентификатор интервала")
         result = update_slot(current_app.config["DATABASE_PATH"], slot_id, _json_body(), _zone())
     except ValueError as error:
         raise APIError(str(error), 400) from error
@@ -243,7 +244,10 @@ def patch_slot(slot_id: int):
 def remove_slot(slot_id: int):
     require_admin(modifying=True)
     try:
+        slot_id = sqlite_identifier(slot_id, "идентификатор интервала")
         delete_slot(current_app.config["DATABASE_PATH"], slot_id)
+    except ValueError as error:
+        raise APIError(str(error), 400) from error
     except LookupError as error:
         raise APIError(str(error), 409) from error
     except sqlite3.OperationalError as error:
@@ -261,6 +265,8 @@ def appointments():
         raise APIError("Некорректный номер страницы", 400) from error
     if page < 1 or not 1 <= per_page <= 100:
         raise APIError("Некорректный размер страницы", 400)
+    if page - 1 > SQLITE_INTEGER_MAX // per_page:
+        raise APIError("Номер страницы слишком большой", 400)
     search = request.args.get("q", "").strip()
     if len(search) > 100:
         raise APIError("Слишком длинный поисковый запрос", 400)
@@ -283,7 +289,10 @@ def appointments():
 def appointment(appointment_id: int):
     require_admin()
     try:
+        appointment_id = sqlite_identifier(appointment_id, "идентификатор записи")
         result = appointment_detail(current_app.config["DATABASE_PATH"], appointment_id, _zone())
+    except ValueError as error:
+        raise APIError(str(error), 400) from error
     except sqlite3.OperationalError as error:
         raise _handle_database_error(error) from error
     if not result:
@@ -294,6 +303,10 @@ def appointment(appointment_id: int):
 @admin_api.post("/appointments/<int:appointment_id>/cancel")
 def cancel(appointment_id: int):
     session = require_admin(modifying=True)
+    try:
+        appointment_id = sqlite_identifier(appointment_id, "идентификатор записи")
+    except ValueError as error:
+        raise APIError(str(error), 400) from error
     data = _json_body()
     reopen = data.get("reopen_slot")
     if not isinstance(reopen, bool):

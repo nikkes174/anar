@@ -6,6 +6,7 @@ from flask import Blueprint, current_app, jsonify, request
 from backend.booking.service import (
     CancelledAppointmentRequest,
     PolicyVersionChanged,
+    SlotChanged,
     SlotUnavailable,
     available_dates,
     available_slots,
@@ -13,7 +14,7 @@ from backend.booking.service import (
     parse_idempotency,
 )
 from backend.booking.time_utils import parse_date, utc_now
-from backend.booking.validators import require_object, validate_patient
+from backend.booking.validators import require_object, validate_patient, validate_slot_snapshot
 from backend.errors import APIError
 from backend.rate_limit import consume_rate_limit
 from backend.security import client_ip
@@ -115,6 +116,7 @@ def book_appointment():
     try:
         data = require_object(request.get_json(silent=True))
         slot_id, patient_name, patient_phone = validate_patient(data)
+        slot_starts_at, slot_ends_at = validate_slot_snapshot(data)
         key = parse_idempotency(data)
         consent_version = data.get("privacy_policy_version")
         if not isinstance(consent_version, str) or not consent_version or len(consent_version) > 100:
@@ -125,6 +127,8 @@ def book_appointment():
             patient_name=patient_name,
             patient_phone=patient_phone,
             idempotency=key,
+            slot_starts_at=slot_starts_at,
+            slot_ends_at=slot_ends_at,
             consent_version=consent_version,
             current_consent_version=settings.privacy_policy_version,
             secret=current_app.config["SECRET_KEY"],
@@ -138,6 +142,8 @@ def book_appointment():
         raise APIError(str(error), 409, code="appointment_cancelled") from error
     except SlotUnavailable as error:
         raise APIError(str(error), 409, code="slot_unavailable") from error
+    except SlotChanged as error:
+        raise APIError(str(error), 409, code="slot_changed") from error
     except LookupError as error:
         raise APIError(str(error), 409) from error
     except sqlite3.OperationalError as error:

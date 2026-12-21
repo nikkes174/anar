@@ -26,6 +26,10 @@ class SlotUnavailable(LookupError):
     pass
 
 
+class SlotChanged(LookupError):
+    pass
+
+
 def available_dates(database_path: str | Path, start_day: date, end_day: date, zone: ZoneInfo) -> list[dict]:
     range_start, _ = local_day_bounds(start_day, zone)
     _, range_end = local_day_bounds(end_day, zone)
@@ -59,6 +63,8 @@ def available_slots(database_path: str | Path, day: date, zone: ZoneInfo) -> lis
     return [
         {
             "id": row["id"],
+            "starts_at": row["starts_at"],
+            "ends_at": row["ends_at"],
             "start": local_clock(row["starts_at"], zone),
             "end": local_clock(row["ends_at"], zone),
             "duration_minutes": (row["ends_at"] - row["starts_at"]) // 60,
@@ -90,6 +96,8 @@ def create_appointment(
     patient_name: str,
     patient_phone: str,
     idempotency: str,
+    slot_starts_at: int,
+    slot_ends_at: int,
     consent_version: str,
     current_consent_version: str,
     secret: str,
@@ -99,6 +107,8 @@ def create_appointment(
         "slot_id": slot_id,
         "patient_name": patient_name,
         "patient_phone": patient_phone,
+        "slot_starts_at": slot_starts_at,
+        "slot_ends_at": slot_ends_at,
         "consent_version": consent_version,
     })
     with open_connection(database_path) as connection:
@@ -134,7 +144,13 @@ def create_appointment(
                 "SELECT id, starts_at, ends_at, is_available FROM appointment_slots WHERE id = ?",
                 (slot_id,),
             ).fetchone()
-            if not slot or not slot["is_available"] or slot["starts_at"] <= now:
+            if not slot:
+                connection.rollback()
+                raise SlotUnavailable("Выбранное время уже занято или больше недоступно")
+            if slot["starts_at"] != slot_starts_at or slot["ends_at"] != slot_ends_at:
+                connection.rollback()
+                raise SlotChanged("Время консультации изменилось. Пожалуйста, выберите удобное время заново")
+            if not slot["is_available"] or slot["starts_at"] <= now:
                 connection.rollback()
                 raise SlotUnavailable("Выбранное время уже занято или больше недоступно")
             overlap = connection.execute(

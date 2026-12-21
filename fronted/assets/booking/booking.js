@@ -192,7 +192,12 @@ export function initBookingPage(root) {
     slotsList.append(loading);
     try {
       const data = await request(`${API_ROOT}/slots?date=${date}`);
-      if (requestId !== state.slotsRequestId || state.selectedDate !== date || data.date !== date) return false;
+      if (requestId !== state.slotsRequestId || state.selectedDate !== date) return false;
+      if (data.date !== date || !Array.isArray(data.slots)) {
+        renderSlots([]);
+        setStatus("Не удалось загрузить актуальное расписание. Выберите дату ещё раз.", true);
+        return false;
+      }
       renderSlots(data.slots, date);
       if (data.slots.length) {
         if (showStatus) setStatus("Выберите свободное время для консультации.");
@@ -203,9 +208,7 @@ export function initBookingPage(root) {
     } catch (error) {
       if (requestId !== state.slotsRequestId || state.selectedDate !== date) return false;
       renderSlots([]);
-      if (showStatus) {
-        setStatus(error.status === 503 ? "Сервис временно недоступен. Попробуйте позже." : error.message, true);
-      }
+      setStatus(error.status === 503 ? "Сервис временно недоступен. Попробуйте позже." : error.message, true);
       return false;
     }
   }
@@ -310,6 +313,8 @@ export function initBookingPage(root) {
       patient_name: name,
       patient_phone: normalizedPhone,
       consent: true,
+      slot_starts_at: state.selectedSlot.starts_at,
+      slot_ends_at: state.selectedSlot.ends_at,
       privacy_policy_version: state.privacyPolicyVersion
     };
     const fingerprint = JSON.stringify(requestBody);
@@ -349,7 +354,7 @@ export function initBookingPage(root) {
             : refreshError.message;
           setStatus(formError.textContent, true);
         }
-      } else if (error.status === 409 && error.code === "slot_unavailable") {
+      } else if (error.status === 409 && ["slot_unavailable", "slot_changed", "appointment_cancelled"].includes(error.code)) {
         const requestedDate = state.selectedDate;
         state.selectedSlot = null;
         state.idempotencyKey = null;
@@ -357,9 +362,22 @@ export function initBookingPage(root) {
         contactStep.hidden = true;
         dateStep.hidden = false;
         formError.textContent = "";
-        await loadMonth({ showStatus: false });
-        await selectDate(requestedDate, { showStatus: false, allowWhileSubmitting: true });
-        setStatus("Это время уже занято. Пожалуйста, выберите другое.", true);
+        continueButton.disabled = true;
+        timeSummary.textContent = "Время не выбрано";
+        durationSummary.textContent = "Продолжительность будет указана после выбора времени";
+        renderSlots([]);
+        const monthLoaded = await loadMonth({ showStatus: false });
+        const slotsLoaded = monthLoaded && requestedDate
+          ? await selectDate(requestedDate, { showStatus: false, allowWhileSubmitting: true })
+          : false;
+        if (monthLoaded && slotsLoaded) {
+          const messages = {
+            slot_unavailable: "Это время уже занято. Пожалуйста, выберите другое.",
+            slot_changed: "Время консультации изменилось. Пожалуйста, выберите удобное время заново",
+            appointment_cancelled: "Эта запись отменена. Выберите время заново и подтвердите запись новым запросом."
+          };
+          setStatus(messages[error.code], true);
+        }
       } else {
         formError.textContent = error.status === 503
           ? "Сервис временно недоступен. Попробуйте позже."

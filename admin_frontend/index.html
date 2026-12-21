@@ -81,11 +81,11 @@
         <div class="admin-preview"><h3>Предварительный список</h3><ul data-slot-preview></ul></div>
       </div>
       <div data-edit-slot-fields hidden>
-        <div class="admin-form-row"><label>Дата<input type="date" name="edit_date" data-edit-date required></label></div>
-        <div class="admin-form-row admin-form-row--two"><label>Начало<input type="time" name="edit_start" data-edit-start required></label><label>Окончание<input type="time" name="edit_end" data-edit-end required></label></div>
-        <label class="admin-toggle"><input type="checkbox" data-edit-available> Интервал открыт для записи</label>
+        <div class="admin-form-row"><label>Дата<input type="date" name="edit_date" data-edit-date required disabled></label></div>
+        <div class="admin-form-row admin-form-row--two"><label>Начало<input type="time" name="edit_start" data-edit-start required disabled></label><label>Окончание<input type="time" name="edit_end" data-edit-end required disabled></label></div>
+        <label class="admin-toggle"><input type="checkbox" data-edit-available disabled> Интервал открыт для записи</label>
         <p class="admin-form-hint" data-edit-history></p>
-        <button type="button" class="admin-button admin-button--danger" data-delete-slot>Удалить интервал</button>
+        <button type="button" class="admin-button admin-button--danger" data-delete-slot disabled>Удалить интервал</button>
       </div>
       <p class="admin-form-error" data-slot-error role="alert"></p>
       <div class="admin-dialog__actions"><button type="button" class="admin-button admin-button--quiet" data-close-slot>Отмена</button><button type="submit" class="admin-button admin-button--primary" data-save-slot>Сохранить</button></div>

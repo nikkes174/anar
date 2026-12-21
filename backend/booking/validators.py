@@ -15,6 +15,13 @@ from backend.booking.time_utils import (
 PHONE_CHARS = re.compile(r"[^0-9+]")
 PHONE_INPUT = re.compile(r"^[0-9+()\s.-]+$")
 MAX_BULK_SLOT_COUNT = 1000
+SQLITE_INTEGER_MAX = (1 << 63) - 1
+
+
+def sqlite_identifier(value: object, name: str = "идентификатор") -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= SQLITE_INTEGER_MAX:
+        raise ValueError(f"Некорректный {name}")
+    return value
 
 
 def require_object(value: object) -> dict:
@@ -24,9 +31,10 @@ def require_object(value: object) -> dict:
 
 
 def validate_patient(data: dict) -> tuple[int, str, str]:
-    slot_id = data.get("slot_id")
-    if isinstance(slot_id, bool) or not isinstance(slot_id, int) or slot_id <= 0:
-        raise ValueError("Выберите доступное время")
+    try:
+        slot_id = sqlite_identifier(data.get("slot_id"), "идентификатор интервала")
+    except ValueError as error:
+        raise ValueError("Выберите доступное время") from error
     name = data.get("patient_name")
     if not isinstance(name, str):
         raise ValueError("Укажите имя")
@@ -54,6 +62,19 @@ def validate_patient(data: dict) -> tuple[int, str, str]:
     return slot_id, name, phone
 
 
+def validate_slot_snapshot(data: dict) -> tuple[int, int]:
+    starts_at = data.get("slot_starts_at")
+    ends_at = data.get("slot_ends_at")
+    if any(
+        isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= SQLITE_INTEGER_MAX
+        for value in (starts_at, ends_at)
+    ):
+        raise ValueError("Обновите расписание и выберите время заново")
+    if ends_at <= starts_at:
+        raise ValueError("Некорректные границы интервала")
+    return starts_at, ends_at
+
+
 def idempotency_key(data: dict) -> str:
     try:
         return str(uuid.UUID(str(data.get("idempotency_key", ""))))
@@ -72,7 +93,7 @@ def _dates(value: object) -> list:
 
 def generate_slot_candidates(data: dict, zone: ZoneInfo) -> list[dict[str, int | str]]:
     mode = data.get("mode", "single")
-    if mode not in {"single", "series"}:
+    if not isinstance(mode, str) or mode not in {"single", "series"}:
         raise ValueError("Выберите поддерживаемый режим создания времени")
     raw_dates = data.get("dates")
     if raw_dates is None:

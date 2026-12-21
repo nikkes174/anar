@@ -93,7 +93,15 @@ class BookingSystemTestCase(unittest.TestCase):
         name: str = "Тестовый пациент",
         client=None,
         policy_version: str = "test-v1",
+        slot_starts_at: int | None = None,
+        slot_ends_at: int | None = None,
     ):
+        if slot_starts_at is None or slot_ends_at is None:
+            with open_connection(self.database_path) as connection:
+                slot = connection.execute(
+                    "SELECT starts_at, ends_at FROM appointment_slots WHERE id = ?", (slot_id,)
+                ).fetchone()
+            slot_starts_at, slot_ends_at = (slot["starts_at"], slot["ends_at"]) if slot else (0, 1800)
         return (client or self.public).post(
             "/api/booking/appointments",
             json={
@@ -101,6 +109,8 @@ class BookingSystemTestCase(unittest.TestCase):
                 "patient_name": name,
                 "patient_phone": "+1 (202) 555-0144",
                 "consent": True,
+                "slot_starts_at": slot_starts_at,
+                "slot_ends_at": slot_ends_at,
                 "privacy_policy_version": policy_version,
                 "idempotency_key": key or str(uuid.uuid4()),
             },
@@ -214,6 +224,8 @@ class BookingSystemTestCase(unittest.TestCase):
                 "patient_name": "Тестовый пациент",
                 "patient_phone": "+12025550144",
                 "consent": True,
+                "slot_starts_at": self.slot_snapshot(slot_id)[0],
+                "slot_ends_at": self.slot_snapshot(slot_id)[1],
                 "idempotency_key": str(uuid.uuid4()),
             },
         )
@@ -237,6 +249,45 @@ class BookingSystemTestCase(unittest.TestCase):
         self.assertEqual(stale.json["code"], "policy_changed")
         current = self.book(next_slot_id, client=newer_policy, policy_version="test-v2")
         self.assertEqual(current.status_code, 201)
+
+    def slot_snapshot(self, slot_id: int) -> tuple[int, int]:
+        with open_connection(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT starts_at, ends_at FROM appointment_slots WHERE id = ?", (slot_id,)
+            ).fetchone()
+        if not row:
+            raise AssertionError("Тестовый интервал не найден")
+        return row["starts_at"], row["ends_at"]
+
+    def test_booking_rejects_stale_slot_snapshot_after_admin_changes_time(self) -> None:
+        slot_id = self.create_slot()
+        slot_response = self.public.get(f"/api/booking/slots?date={self.first_date}")
+        self.assertEqual(slot_response.status_code, 200)
+        selected = next(item for item in slot_response.json["slots"] if item["id"] == slot_id)
+        self.assertIsInstance(selected["starts_at"], int)
+        self.assertIsInstance(selected["ends_at"], int)
+
+        csrf = self.admin.get("/api/admin/auth/me").json["csrf_token"]
+        changed = self.admin.patch(
+            f"/api/admin/slots/{slot_id}",
+            json={"date": self.first_date, "start": "11:00", "end": "11:45"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(changed.status_code, 200, changed.get_json())
+        stale = self.book(
+            slot_id,
+            slot_starts_at=selected["starts_at"],
+            slot_ends_at=selected["ends_at"],
+        )
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json["code"], "slot_changed")
+        self.assertEqual(
+            stale.json["error"],
+            "Время консультации изменилось. Пожалуйста, выберите удобное время заново",
+        )
+        with open_connection(self.database_path) as connection:
+            count = connection.execute("SELECT COUNT(*) FROM appointments").fetchone()[0]
+        self.assertEqual(count, 0)
 
     def test_rate_limit_uses_only_configured_trusted_proxy_client_ip(self) -> None:
         with open_connection(self.database_path) as connection:
@@ -302,6 +353,12 @@ class BookingSystemTestCase(unittest.TestCase):
         self.assertEqual(conflict.status_code, 409)
         self.assertIn(self.first_date, str(conflict.json["error"]))
         self.assertIn("10:00", str(conflict.json["error"]))
+        invalid_mode = self.admin.post(
+            "/api/admin/slots/bulk",
+            json={"mode": [], "dates": [self.second_date], "start": "10:00", "end": "10:30"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        self.assertEqual(invalid_mode.status_code, 400)
         schedule = self.admin.get(f"/api/admin/schedule?from={self.first_date}&to={self.second_date}")
         self.assertEqual(schedule.status_code, 200)
         self.assertEqual(len(schedule.json["slots"]), 3)
@@ -352,6 +409,14 @@ class BookingSystemTestCase(unittest.TestCase):
         self.assertEqual(config.json["privacy_policy_version"], "test-v1")
         self.assertEqual(first.json["booking_id"], second.json["booking_id"])
         self.assertEqual(changed.status_code, 409)
+        starts_at, ends_at = self.slot_snapshot(slot_id)
+        changed_snapshot = self.book(
+            slot_id,
+            key=key,
+            slot_starts_at=starts_at + 60,
+            slot_ends_at=ends_at + 60,
+        )
+        self.assertEqual(changed_snapshot.status_code, 409)
         self.login()
         dashboard = self.admin.get("/api/admin/dashboard")
         self.assertEqual(dashboard.status_code, 200)
@@ -388,6 +453,12 @@ class BookingSystemTestCase(unittest.TestCase):
         second_page = self.admin.get("/api/admin/appointments?period=all&per_page=1&page=2")
         self.assertEqual(first_page.json["pages"], 2)
         self.assertNotEqual(first_page.json["items"][0]["id"], second_page.json["items"][0]["id"])
+        self.assertEqual(
+            self.admin.get("/api/admin/appointments?page=9223372036854775807&per_page=100").status_code,
+            400,
+        )
+        self.assertEqual(self.admin.get("/api/admin/appointments?per_page=101").status_code, 400)
+        self.assertEqual(self.admin.get(f"/api/admin/appointments/{1 << 63}").status_code, 400)
 
         past_start = utc_now() - 7200
         with open_connection(self.database_path) as connection:
@@ -415,6 +486,20 @@ class BookingSystemTestCase(unittest.TestCase):
         )
         self.assertEqual(self.book(slot_id).status_code, 409)
         self.assertEqual(self.book(999999).status_code, 409)
+        oversized_slot_id = self.public.post(
+            "/api/booking/appointments",
+            json={
+                "slot_id": 1 << 63,
+                "patient_name": "Тестовый пациент",
+                "patient_phone": "+12025550144",
+                "consent": True,
+                "slot_starts_at": 1,
+                "slot_ends_at": 1801,
+                "privacy_policy_version": "test-v1",
+                "idempotency_key": str(uuid.uuid4()),
+            },
+        )
+        self.assertEqual(oversized_slot_id.status_code, 400)
         invalid = self.public.post(
             "/api/booking/appointments",
             json={"slot_id": slot_id, "patient_name": "A", "patient_phone": "123", "consent": False, "idempotency_key": "bad"},
@@ -449,6 +534,8 @@ class BookingSystemTestCase(unittest.TestCase):
                         "patient_name": f"Пациент {index}",
                         "patient_phone": "+12025550144",
                         "consent": True,
+                        "slot_starts_at": self.slot_snapshot(slot_id)[0],
+                        "slot_ends_at": self.slot_snapshot(slot_id)[1],
                         "privacy_policy_version": "test-v1",
                         "idempotency_key": str(uuid.uuid4()),
                     },
@@ -557,6 +644,8 @@ class BookingSystemTestCase(unittest.TestCase):
                     patient_name="Проверка времени",
                     patient_phone="+12025550144",
                     idempotency=str(uuid.uuid4()),
+                    slot_starts_at=book_starts_at,
+                    slot_ends_at=book_starts_at + 1800,
                     consent_version="test-v1",
                     current_consent_version="test-v1",
                     secret=self.public_app.config["SECRET_KEY"],
@@ -574,7 +663,7 @@ class BookingSystemTestCase(unittest.TestCase):
             with self.public_app.test_client() as client:
                 return client.post(
                     "/api/booking/appointments",
-                    json={"slot_id": slot_id, "patient_name": "Гонка", "patient_phone": "+12025550144", "consent": True, "privacy_policy_version": "test-v1", "idempotency_key": str(uuid.uuid4())},
+                    json={"slot_id": slot_id, "patient_name": "Гонка", "patient_phone": "+12025550144", "consent": True, "slot_starts_at": self.slot_snapshot(slot_id)[0], "slot_ends_at": self.slot_snapshot(slot_id)[1], "privacy_policy_version": "test-v1", "idempotency_key": str(uuid.uuid4())},
                 ).status_code
 
         def close_now():
