@@ -11,8 +11,8 @@ export function initLiquidNav(nav, renderer = null) {
   const state = [0, 0, 0, 0];
   const target = [0, 0, 0, 0];
   const velocity = [0, 0, 0, 0];
-  const stiffness = 280;
-  const damping = 30;
+  const stiffness = 320;
+  const damping = 24;
 
   let currentLink = null;
   let visible = false;
@@ -76,8 +76,22 @@ export function initLiquidNav(nav, renderer = null) {
   function show(link) {
     currentLink = link;
     target.splice(0, 4, ...measure(link));
-    if (!visible || reduced.matches) {
+    if (reduced.matches) {
       state.splice(0, 4, ...target);
+      velocity.fill(0);
+      paint();
+    } else if (!visible) {
+      const [x, y, width, height] = target;
+      const initialWidth = width * 0.82;
+      const initialHeight = height * 0.82;
+      state.splice(
+        0,
+        4,
+        x + (width - initialWidth) / 2,
+        y + (height - initialHeight) / 2,
+        initialWidth,
+        initialHeight
+      );
       velocity.fill(0);
       paint();
     }

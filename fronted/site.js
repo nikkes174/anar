@@ -243,7 +243,7 @@
   if (liquidNav) {
     import("/assets/liquid-glass/nav-glass.js")
       .then(({ createLiquidNav }) => createLiquidNav(liquidNav))
-      .catch(() => liquidNav.classList.add("is-glass-fallback"));
+      .catch(() => liquidNav.classList.add("is-glass-fallback", "is-glass-static"));
   }
   initDnaBackground();
 

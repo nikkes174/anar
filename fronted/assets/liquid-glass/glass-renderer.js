@@ -219,7 +219,11 @@ void main() {
 
   // Outside the lens the backdrop under its shadow, inside it the glass, and the foreground over both
   col = ( fg + ( mix( vec4( ( base.xyz * vec3( keep ) ), ( base.w + ( ( 1.0 - base.w ) * ( 1.0 - keep ) ) ) ), vec4( clamp( glass, vec3( 0.0 ), vec3( 1.0 ) ), 1.0 ), mask ) * vec4( ( 1.0 - fg.w ) ) ) );
-  outColor = max( vec4( col.xyz, col.w ), 0.0 );
+  float shadowAlpha = clamp(1.0 - keep, 0.0, 1.0);
+  vec3 shadowColor = vec3(0.24, 0.12, 0.34);
+  vec4 shadowLayer = vec4(shadowColor * shadowAlpha, shadowAlpha);
+  vec4 glassLayer = vec4(clamp(glass, vec3(0.0), vec3(1.0)), 1.0);
+  outColor = mix(shadowLayer, glassLayer, clamp(mask, 0.0, 1.0));
 }`;
 
 
@@ -234,6 +238,7 @@ const UNIFORMS = [
   "uLightDir", "uLightMix", "uDevicePx", "uRim", "uCaustic", "uLight",
   "uLensOn", "uFgHide", "uShSoft", "uShOff", "uShOp"
 ];
+const OPTICAL_GUTTER = 24;
 
 function compileShader(gl, type, source) {
   const shader = gl.createShader(type);
@@ -361,8 +366,6 @@ export function createGlassRenderer(nav) {
   canvas.addEventListener("webglcontextlost", contextLost);
 
   function uploadLayers(width, height, dpr) {
-    const cssWidth = nav.clientWidth;
-    const cssHeight = nav.clientHeight;
     const nextSurface = opaqueSurface(nav);
     const changed = width !== layerWidth || height !== layerHeight ||
       dpr !== ratio || nextSurface.css !== surface.css;
@@ -376,8 +379,27 @@ export function createGlassRenderer(nav) {
     backLayer.height = frontLayer.height = height;
     backContext.setTransform(1, 0, 0, 1, 0, 0);
     backContext.clearRect(0, 0, width, height);
-    backContext.fillStyle = surface.css;
-    backContext.fillRect(0, 0, width, height);
+    const gutter = OPTICAL_GUTTER * dpr;
+    const contentWidth = nav.clientWidth * dpr;
+    const contentHeight = nav.clientHeight * dpr;
+    backContext.save();
+    backContext.translate(gutter, gutter);
+    const angle = 110 * Math.PI / 180;
+    const vx = Math.sin(angle);
+    const vy = -Math.cos(angle);
+    const extent = (Math.abs(contentWidth * vx) + Math.abs(contentHeight * vy)) / 2;
+    const gradient = backContext.createLinearGradient(
+      contentWidth / 2 - vx * extent,
+      contentHeight / 2 - vy * extent,
+      contentWidth / 2 + vx * extent,
+      contentHeight / 2 + vy * extent
+    );
+    gradient.addColorStop(0, "#FCFAFF");
+    gradient.addColorStop(0.48, "#EEE3F8");
+    gradient.addColorStop(1, "#FCFAFF");
+    backContext.fillStyle = gradient;
+    backContext.fillRect(0, 0, contentWidth, contentHeight);
+    backContext.restore();
     frontContext.setTransform(1, 0, 0, 1, 0, 0);
     frontContext.clearRect(0, 0, width, height);
 
@@ -391,8 +413,10 @@ export function createGlassRenderer(nav) {
     if (destroyed || lost || !rect) return;
     current = rect;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const cssWidth = Math.max(1, nav.clientWidth);
-    const cssHeight = Math.max(1, nav.clientHeight);
+    const navWidth = Math.max(1, nav.clientWidth);
+    const navHeight = Math.max(1, nav.clientHeight);
+    const cssWidth = navWidth + OPTICAL_GUTTER * 2;
+    const cssHeight = navHeight + OPTICAL_GUTTER * 2;
     const width = Math.max(2, Math.round(cssWidth * dpr));
     const height = Math.max(2, Math.round(cssHeight * dpr));
 
@@ -402,8 +426,8 @@ export function createGlassRenderer(nav) {
     }
     canvas.style.width = cssWidth + "px";
     canvas.style.height = cssHeight + "px";
-    canvas.style.left = -rect.x + "px";
-    canvas.style.top = -rect.y + "px";
+    canvas.style.left = -(rect.x + OPTICAL_GUTTER) + "px";
+    canvas.style.top = -(rect.y + OPTICAL_GUTTER) + "px";
     uploadLayers(width, height, dpr);
 
     gl.viewport(0, 0, width, height);
@@ -412,11 +436,12 @@ export function createGlassRenderer(nav) {
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, frontTexture);
 
-    const centerX = rect.x + rect.width / 2;
-    const centerY = rect.y + rect.height / 2;
+    const centerX = OPTICAL_GUTTER + rect.x + rect.width / 2;
+    const centerY = OPTICAL_GUTTER + rect.y + rect.height / 2;
     const radius = Math.min(rect.width, rect.height) / 2;
-    const dx = pointer ? pointer.x - nav.getBoundingClientRect().left - centerX : 0;
-    const dy = pointer ? pointer.y - nav.getBoundingClientRect().top - centerY : -1;
+    const navRect = nav.getBoundingClientRect();
+    const dx = pointer ? pointer.x - navRect.left - rect.x - rect.width / 2 : 0;
+    const dy = pointer ? pointer.y - navRect.top - rect.y - rect.height / 2 : -1;
     const distance = Math.hypot(dx, dy) || 1;
     const values = {
       uSize: [width, height],
@@ -425,31 +450,36 @@ export function createGlassRenderer(nav) {
       uStretch: [1, 1],
       uHalf: [rect.width / 2, rect.height / 2],
       uRadius: Math.max(0, radius - 0.5),
-      uBevel: Math.max(1, Math.min(9, radius * 0.72)),
-      uRefract: 8,
+      uBevel: Math.max(2, Math.min(13, radius * 0.8)),
+      uRefract: 15,
       uShift: [0, 0],
-      uMag: 0.035,
-      uDisp: 0.06,
-      uBlurC: 0.35,
-      uBlurE: 1.55,
+      uMag: 0.085,
+      uDisp: 0.035,
+      uBlurC: 0.12,
+      uBlurE: 0.65,
       uBlurShift: Math.log2(Math.max(dpr / 2.27, 1e-3)),
       uSurface: surface.rgb,
-      uTopRefl: 0.3,
-      uFrostCenter: [0.99, 0.98, 1],
-      uFrostEdge: [0.75, 0.62, 0.9],
-      uFrost: 0,
-      uInner: 0.1,
+      uTopRefl: 0.20,
+      uFrostCenter: [0.985, 0.965, 1.0],
+      uFrostEdge: [0.82, 0.72, 0.94],
+      uFrost: 0.035,
+      uInner: 0.14,
       uLightDir: [dx / distance, dy / distance],
       uLightMix: pointer ? 1 : 0,
       uDevicePx: 1 / dpr,
-      uRim: 0.55,
-      uCaustic: 0.025,
-      uLight: [0, 0, 1, 0],
+      uRim: 0.90,
+      uCaustic: 0.065,
+      uLight: [
+        dx,
+        dy,
+        Math.max(rect.width, rect.height) * 0.65,
+        pointer ? 0.08 : 0
+      ],
       uLensOn: 1,
       uFgHide: 0,
       uShSoft: 10,
-      uShOff: 2,
-      uShOp: 0.08
+      uShOff: 3,
+      uShOp: 0.10
     };
 
     for (const [name, value] of Object.entries(values)) {

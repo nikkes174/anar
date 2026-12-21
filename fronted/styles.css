@@ -151,7 +151,12 @@ video {
   position: relative;
   isolation: isolate;
   overflow: visible;
-  gap: 0;
+  gap: 6px;
+}
+
+.liquid-nav {
+  border-radius: 999px;
+  background: linear-gradient(110deg, #FCFAFF 0%, #EEE3F8 48%, #FCFAFF 100%);
 }
 
 .liquid-nav > a {
@@ -160,21 +165,25 @@ video {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 10px 7px;
+  min-height: 44px;
+  padding: 12px 23px;
   border-radius: 999px;
   background: transparent;
   color: #38204D;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
   text-decoration: none;
   transition: color 220ms ease;
 }
 
-.liquid-nav > a:hover,
-.liquid-nav > a[aria-current="page"] {
+.liquid-nav > a:hover {
   color: #63358B;
 }
 
 .liquid-nav > a[aria-current="page"] {
-  font-weight: 600;
+  color: #63358B;
+  font-weight: 500;
 }
 
 .liquid-nav > a:focus-visible {
@@ -189,19 +198,16 @@ video {
   z-index: 1;
   width: 0;
   height: 0;
+  box-sizing: border-box;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.65);
+  border: 0;
   border-radius: 999px;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.48), rgba(185, 154, 217, 0.10));
-  box-shadow:
-    inset 0 2px 2px rgba(255, 255, 255, 0.95),
-    inset 0 -2px 5px rgba(99, 53, 139, 0.12),
-    inset 2px 0 4px rgba(255, 255, 255, 0.65),
-    0 5px 18px rgba(99, 53, 139, 0.12);
+  background: transparent;
+  box-shadow: none;
   pointer-events: none;
   opacity: 0;
   will-change: transform, width, height, opacity;
-  transition: opacity 180ms ease;
+  transition: opacity 240ms ease;
 }
 
 .liquid-nav__lens.is-visible {
@@ -221,12 +227,52 @@ video {
 }
 
 .liquid-nav.is-glass-fallback .liquid-nav__lens {
-  -webkit-backdrop-filter: blur(6px) saturate(150%);
-  backdrop-filter: blur(6px) saturate(150%);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.65), rgba(185, 154, 217, 0.16));
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.95),
+    inset 0 -2px 4px rgba(99, 53, 139, 0.18),
+    0 5px 14px rgba(99, 53, 139, 0.12);
+  backdrop-filter: blur(3px) saturate(150%);
+  -webkit-backdrop-filter: blur(3px) saturate(150%);
 }
 
 .liquid-nav.is-glass-fallback .liquid-nav__canvas {
   display: none;
+}
+
+.liquid-nav:not(.is-glass-fallback) .liquid-nav__lens {
+  overflow: visible;
+  border-radius: 0;
+}
+
+.liquid-nav.is-glass-static > a {
+  transition: background 220ms ease, box-shadow 220ms ease, color 220ms ease;
+}
+
+.liquid-nav.is-glass-static > a:hover,
+.liquid-nav.is-glass-static > a:focus-visible {
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow:
+    inset 0 2px 2px rgba(255, 255, 255, 0.95),
+    inset 0 -2px 4px rgba(99, 53, 139, 0.12),
+    0 4px 12px rgba(99, 53, 139, 0.10);
+  color: #63358B;
+}
+
+.liquid-nav.is-glass-static .liquid-nav__lens {
+  display: none;
+}
+
+@media (min-width: 960px) and (max-width: 1199px) {
+  .desktop-nav.liquid-nav {
+    gap: 3px;
+  }
+
+  .liquid-nav > a {
+    padding: 10px 14px;
+    font-size: 13px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
