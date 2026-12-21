@@ -377,6 +377,16 @@ video {
   }
 }
 
+@media (min-width: 1320px) {
+  .site-header > .header-cta {
+    margin-right: clamp(
+      -150px,
+      calc(660px - 50vw),
+      0px
+    );
+  }
+}
+
 .menu-toggle {
   display: none;
   width: 48px;
