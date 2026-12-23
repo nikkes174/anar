@@ -1,0 +1,347 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from miniapp.auth import current_client
+from miniapp.db import get_session
+from miniapp.jobs import enqueue_job
+from miniapp.models import (
+    AccessGrant,
+    RateLimit,
+    AvailabilitySlot,
+    AppSetting,
+    BookingReservation,
+    ConsentAcceptance,
+    ConsentVersion,
+    Order,
+    Program,
+    Service,
+    ServiceVersion,
+    User,
+)
+
+
+router = APIRouter(prefix="/api/miniapp", tags=["miniapp-booking"])
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as error:
+        raise HTTPException(status_code=400, detail="Укажите корректный часовой пояс") from error
+
+
+def _local_bounds(day: date, zone: ZoneInfo) -> tuple[datetime, datetime]:
+    start = datetime.combine(day, time.min, tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
+    return start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+
+
+def _available_slots_query(start: datetime, end: datetime, now: datetime):
+    occupied = select(BookingReservation.id).where(
+        BookingReservation.status.in_(("reserved", "booked")),
+        BookingReservation.starts_at < AvailabilitySlot.ends_at,
+        BookingReservation.ends_at > AvailabilitySlot.starts_at,
+    ).exists()
+    return select(AvailabilitySlot).where(
+        AvailabilitySlot.status == "free",
+        AvailabilitySlot.starts_at >= start,
+        AvailabilitySlot.starts_at < end,
+        AvailabilitySlot.starts_at > now,
+        ~occupied,
+    ).order_by(AvailabilitySlot.starts_at)
+
+
+def _slot_payload(slot: AvailabilitySlot, zone: ZoneInfo) -> dict[str, object]:
+    return {
+        "id": slot.id,
+        "starts_at": slot.starts_at.isoformat(),
+        "ends_at": slot.ends_at.isoformat(),
+        "start": slot.starts_at.astimezone(zone).strftime("%H:%M"),
+        "end": slot.ends_at.astimezone(zone).strftime("%H:%M"),
+        "duration_minutes": int((slot.ends_at - slot.starts_at).total_seconds() // 60),
+        "timezone": zone.key,
+    }
+
+
+@router.get("/services")
+async def list_services(_user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    rows = (await session.execute(
+        select(Service, ServiceVersion)
+        .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
+        .where(Service.published.is_(True), ServiceVersion.published.is_(True))
+        .order_by(Service.id)
+    )).all()
+    return {"services": [
+        {
+            "id": service.id,
+            "slug": service.slug,
+            "type": service.service_type,
+            "title": version.title,
+            "description": version.description,
+            "price_cents": version.price_cents,
+            "currency": version.currency,
+            "terms_version": version.terms_version,
+            "duration_days": version.duration_days,
+            "consultation_minutes": version.consultation_minutes,
+            "capacity": version.capacity,
+        }
+        for service, version in rows
+    ]}
+
+
+@router.get("/documents")
+async def list_documents(_user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    rows = (await session.scalars(
+        select(ConsentVersion).where(ConsentVersion.published.is_(True)).order_by(ConsentVersion.document_key, ConsentVersion.version)
+    )).all()
+    return {"documents": [{"id": row.id, "key": row.document_key, "version": row.version, "title": row.title, "url": row.url} for row in rows]}
+
+
+@router.get("/availability")
+async def availability(
+    start_date: date = Query(alias="from"),
+    end_date: date = Query(alias="to"),
+    user: User = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, object]:
+    if end_date < start_date or (end_date - start_date).days > 62:
+        raise HTTPException(status_code=400, detail="Диапазон дат должен быть от 1 до 63 дней")
+    zone = _zone(user.timezone)
+    start, _ = _local_bounds(start_date, zone)
+    _, end = _local_bounds(end_date, zone)
+    slots = (await session.scalars(_available_slots_query(start, end, _utcnow()))).all()
+    counts: dict[str, int] = {}
+    for slot in slots:
+        local_day = slot.starts_at.astimezone(zone).date().isoformat()
+        counts[local_day] = counts.get(local_day, 0) + 1
+    return {"timezone": zone.key, "dates": [{"date": key, "available_count": counts[key]} for key in sorted(counts)]}
+
+
+@router.get("/slots")
+async def list_slots(day: date = Query(alias="date"), user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    zone = _zone(user.timezone)
+    start, end = _local_bounds(day, zone)
+    rows = (await session.scalars(_available_slots_query(start, end, _utcnow()))).all()
+    return {"date": day.isoformat(), "timezone": zone.key, "slots": [_slot_payload(slot, zone) for slot in rows]}
+
+
+class ConsentSelection(BaseModel):
+    document_id: int = Field(gt=0)
+    version: str = Field(min_length=1, max_length=100)
+
+
+class CreateOrderPayload(BaseModel):
+    service_id: int = Field(gt=0)
+    slot_id: int | None = Field(default=None, gt=0)
+    timezone: str = Field(min_length=1, max_length=100)
+    age_confirmed: bool
+    consents: list[ConsentSelection] = Field(default_factory=list, max_length=20)
+
+
+def _order_fingerprint(payload: CreateOrderPayload) -> str:
+    value = payload.model_dump(mode="json")
+    value["consents"] = sorted(value["consents"], key=lambda item: (item["document_id"], item["version"]))
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _order_payload(order: Order, reused: bool = False) -> dict[str, object]:
+    return {
+        "id": str(order.id),
+        "service_id": order.service_id,
+        "request_status": order.request_status,
+        "payment_status": order.payment_state,
+        "service_status": order.service_state,
+        "amount_cents": order.amount_cents,
+        "currency": order.currency,
+        "created_at": order.created_at.isoformat() if order.created_at else None,
+        "reused": reused,
+    }
+
+
+@router.post("/orders", status_code=201)
+async def create_order(
+    payload: CreateOrderPayload,
+    request: Request,
+    response: Response,
+    user: User = Depends(current_client),
+    session: AsyncSession = Depends(get_session),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+) -> dict[str, object]:
+    if not idempotency_key or len(idempotency_key) < 16 or len(idempotency_key) > 128:
+        raise HTTPException(status_code=400, detail="Требуется ключ идемпотентности заказа")
+    if not payload.age_confirmed:
+        raise HTTPException(status_code=400, detail="Подтвердите, что вам исполнилось 18 лет")
+    zone = _zone(payload.timezone)
+    fingerprint = _order_fingerprint(payload)
+    now = _utcnow()
+    await session.commit()
+    try:
+        async with session.begin():
+            user.timezone = zone.key
+            user.updated_at = now
+            rate_key = hashlib.sha256(f"miniapp-order:{user.id}".encode()).hexdigest()
+            rate_statement = insert(RateLimit).values(scope="miniapp-order", subject_hash=rate_key, window_start=now, attempts=1)
+            rate_statement = rate_statement.on_conflict_do_update(
+                index_elements=[RateLimit.scope, RateLimit.subject_hash],
+                set_={"attempts": case((RateLimit.window_start <= now - timedelta(minutes=15), 1), else_=RateLimit.attempts + 1),
+                      "window_start": case((RateLimit.window_start <= now - timedelta(minutes=15), now), else_=RateLimit.window_start)},
+            ).returning(RateLimit.attempts)
+            attempts = (await session.execute(rate_statement)).scalar_one()
+            if attempts > 8:
+                raise HTTPException(status_code=429, detail="Слишком много заказов. Попробуйте позже")
+            reservation_ttl_setting = await session.get(AppSetting, "booking.reservation_ttl_seconds")
+            reservation_ttl_seconds = request.app.state.settings.reservation_ttl_seconds
+            if reservation_ttl_setting is not None:
+                reservation_ttl_seconds = int(reservation_ttl_setting.setting_value.get("value", reservation_ttl_seconds))
+            existing = await session.scalar(
+                select(Order).where(Order.client_id == user.id, Order.idempotency_key == idempotency_key).with_for_update()
+            )
+            if existing is not None:
+                if not hmac.compare_digest(existing.request_fingerprint, fingerprint):
+                    raise HTTPException(status_code=409, detail="Ключ заказа уже использован с другими данными")
+                response.status_code = 200
+                return _order_payload(existing, reused=True)
+
+            selected_service = await session.execute(
+                select(Service, ServiceVersion)
+                .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
+                .where(Service.id == payload.service_id, Service.published.is_(True), ServiceVersion.published.is_(True))
+                .with_for_update(of=Service)
+            )
+            pair = selected_service.one_or_none()
+            if pair is None:
+                raise HTTPException(status_code=404, detail="Услуга недоступна")
+            service, version = pair
+
+            current_docs = (await session.scalars(
+                select(ConsentVersion).where(ConsentVersion.published.is_(True)).order_by(ConsentVersion.id)
+            )).all()
+            if not current_docs:
+                raise HTTPException(status_code=503, detail="Документы для оформления ещё не настроены")
+            supplied = {(item.document_id, item.version) for item in payload.consents}
+            required = {(item.id, item.version) for item in current_docs}
+            if supplied != required:
+                raise HTTPException(status_code=409, detail="Обновите и подтвердите актуальные документы")
+
+            slot: AvailabilitySlot | None = None
+            if service.service_type == "consultation":
+                if payload.slot_id is None:
+                    allow_without_slot = await session.get(AppSetting, "booking.allow_without_slot")
+                    if allow_without_slot is None or allow_without_slot.setting_value.get("enabled") is not True:
+                        raise HTTPException(status_code=409, detail="Выберите свободное время для консультации")
+                else:
+                    slot = await session.scalar(
+                        select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update()
+                    )
+                    if slot is None or slot.status != "free" or slot.starts_at <= now:
+                        raise HTTPException(status_code=409, detail="Это время больше недоступно. Обновите календарь")
+                    overlap = await session.scalar(
+                        select(BookingReservation.id).where(
+                            BookingReservation.specialist_id == slot.specialist_id,
+                            BookingReservation.status.in_(("reserved", "booked")),
+                            BookingReservation.starts_at < slot.ends_at,
+                            BookingReservation.ends_at > slot.starts_at,
+                        ).limit(1)
+                    )
+                    if overlap is not None:
+                        raise HTTPException(status_code=409, detail="Это время уже зарезервировано. Обновите календарь")
+            elif service.service_type == "accompaniment":
+                if payload.slot_id is not None:
+                    raise HTTPException(status_code=400, detail="Для сопровождения дата старта согласуется отдельно")
+                if version.capacity is not None:
+                    current_programs = await session.scalar(
+                        select(func.count(Program.id)).where(Program.status.in_(("awaiting_start", "active", "paused")))
+                    )
+                    recent_unpaid = await session.scalar(
+                        select(func.count(Order.id)).where(
+                            Order.service_id == service.id,
+                            Order.payment_state == "unpaid",
+                            Order.created_at > now - timedelta(seconds=reservation_ttl_seconds),
+                        )
+                    )
+                    if int(current_programs or 0) + int(recent_unpaid or 0) >= version.capacity:
+                        raise HTTPException(status_code=409, detail="Мест для сопровождения пока нет")
+            else:
+                raise HTTPException(status_code=500, detail="Услуга настроена некорректно")
+
+            order = Order(
+                id=uuid.uuid4(),
+                client_id=user.id,
+                service_id=service.id,
+                service_version=version.version,
+                source="telegram",
+                request_status="new",
+                payment_state="unpaid",
+                service_state="awaiting_booking" if service.service_type == "consultation" else "awaiting_start",
+                amount_cents=version.price_cents,
+                currency=version.currency,
+                terms_version=version.terms_version,
+                source_attribution=user.first_source,
+                idempotency_key=idempotency_key,
+                request_fingerprint=fingerprint,
+            )
+            session.add(order)
+            await session.flush()
+
+            for document in current_docs:
+                session.add(ConsentAcceptance(user_id=user.id, consent_version_id=document.id, order_id=order.id))
+
+            if slot is not None:
+                reservation = BookingReservation(
+                    id=uuid.uuid4(),
+                    slot_id=slot.id,
+                    order_id=order.id,
+                    client_id=user.id,
+                    specialist_id=slot.specialist_id,
+                    starts_at=slot.starts_at,
+                    ends_at=slot.ends_at,
+                    status="reserved",
+                    expires_at=now + timedelta(seconds=reservation_ttl_seconds),
+                    source="telegram",
+                )
+                session.add(reservation)
+                await session.flush()
+                await enqueue_job(
+                    session,
+                    job_type="reservation_expire",
+                    payload={"reservation_id": str(reservation.id), "order_id": str(order.id)},
+                    run_at=reservation.expires_at,
+                    idempotency_key=f"reservation-expire:{reservation.id}",
+                )
+            await session.flush()
+            result = _order_payload(order)
+        return result
+    except IntegrityError as error:
+        await session.rollback()
+        existing = await session.scalar(
+            select(Order).where(Order.client_id == user.id, Order.idempotency_key == idempotency_key)
+        )
+        if existing is not None and hmac.compare_digest(existing.request_fingerprint, fingerprint):
+            response.status_code = 200
+            return _order_payload(existing, reused=True)
+        raise HTTPException(status_code=409, detail="Заказ или время уже были оформлены. Обновите состояние") from error
+
+
+@router.get("/orders/{order_id}")
+async def get_order(order_id: uuid.UUID, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    order = await session.scalar(select(Order).where(Order.id == order_id, Order.client_id == user.id))
+    if order is None:
+        raise HTTPException(status_code=404, detail="Заказ не найден")
+    return _order_payload(order)

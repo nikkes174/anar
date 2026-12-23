@@ -1,0 +1,155 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [internal]
+
+  migrate:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "-m", "miniapp.migrate"]
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [internal]
+
+  import-legacy:
+    profiles: [migration]
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "-m", "miniapp.import_legacy", "--sqlite", "/data/anar.sqlite3"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ${LEGACY_DATABASE_DIR:?Set LEGACY_DATABASE_DIR in .env}:/data:ro
+    restart: "no"
+    networks: [internal]
+
+  api:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "uvicorn", "miniapp.api:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "uv", "run", "--no-sync", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - private_materials:/data/private-materials
+    networks: [internal]
+
+  bot:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "-m", "miniapp.bot"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [internal]
+
+  worker:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "-m", "miniapp.worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - private_materials:/data/private-materials
+    networks: [internal]
+
+  public:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "main.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      - ${LEGACY_DATABASE_DIR:?Set LEGACY_DATABASE_DIR in .env}:/data
+    networks: [internal]
+
+  admin:
+    build: .
+    env_file:
+      - path: .env
+        required: false
+    command: ["uv", "run", "--no-sync", "python", "admin_main.py"]
+    restart: unless-stopped
+    volumes:
+      - ${LEGACY_DATABASE_DIR:?Set LEGACY_DATABASE_DIR in .env}:/data
+    networks: [internal]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      PUBLIC_DOMAIN: ${PUBLIC_DOMAIN:?Set PUBLIC_DOMAIN in .env}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?Set ADMIN_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [public, admin]
+    networks: [internal]
+
+  backup:
+    image: postgres:16-alpine
+    env_file:
+      - path: .env
+        required: false
+    entrypoint: ["/bin/sh", "/backup-postgres.sh"]
+    volumes:
+      - ./scripts/backup-postgres.sh:/backup-postgres.sh:ro
+      - postgres_backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [internal]
+
+volumes:
+  postgres_data:
+  postgres_backups:
+  private_materials:
+  caddy_data:
+  caddy_config:
+
+networks:
+  internal:
+    driver: bridge

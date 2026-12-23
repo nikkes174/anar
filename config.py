@@ -48,6 +48,8 @@ class Settings:
     admin_session_ttl_seconds: int
     trusted_proxy_hops: int
     trusted_proxy_cidrs: tuple[str, ...]
+    miniapp_core_api_url: str
+    containerized: bool
 
     @classmethod
     def load(
@@ -101,6 +103,8 @@ class Settings:
             trusted_proxy_cidrs=_proxy_cidrs(
                 values.get("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128")
             ),
+            miniapp_core_api_url=values.get("MINIAPP_CORE_API_URL", "").strip().rstrip("/"),
+            containerized=values.get("CONTAINERIZED", "false").strip().lower() in {"1", "true", "yes"},
         )
 
     def timezone(self) -> ZoneInfo | None:
@@ -139,7 +143,8 @@ class Settings:
             errors.append("ADMIN_DOMAIN должен содержать домен без схемы и пути")
         if self.public_domain == self.admin_domain:
             errors.append("PUBLIC_DOMAIN и ADMIN_DOMAIN должны различаться")
-        if self.public_host not in {"127.0.0.1", "::1"} or self.admin_host not in {"127.0.0.1", "::1"}:
+        allowed_hosts = {"127.0.0.1", "::1", "0.0.0.0"} if self.containerized else {"127.0.0.1", "::1"}
+        if self.public_host not in allowed_hosts or self.admin_host not in allowed_hosts:
             errors.append("PUBLIC_HOST и ADMIN_HOST должны быть loopback-адресами за Caddy")
         if self.trusted_proxy_hops and not self.trusted_proxy_cidrs:
             errors.append("TRUSTED_PROXY_CIDRS обязателен при доверии к forwarded-заголовкам")
@@ -165,6 +170,8 @@ class Settings:
             "ADMIN_SESSION_TTL_SECONDS": self.admin_session_ttl_seconds,
             "TRUSTED_PROXY_HOPS": self.trusted_proxy_hops,
             "TRUSTED_PROXY_CIDRS": ",".join(self.trusted_proxy_cidrs),
+            "MINIAPP_CORE_API_URL": self.miniapp_core_api_url,
+            "CONTAINERIZED": self.containerized,
             "SESSION_COOKIE_SECURE": self.app_env == "production",
             "MAX_CONTENT_LENGTH": 64 * 1024,
         }

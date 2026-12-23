@@ -2,6 +2,10 @@
   const root = document.getElementById("site-root");
   const path = window.location.pathname.replace(/\/index\.html$/, "").replace(/\/+$/, "") || "/";
   const activePage = new Map([["/", "home"], ["/uslugi", "services"], ["/prajs", "price"], ["/obo-mne", "about"], ["/zapis", "booking"]]).get(path);
+  if (path === "/miniapp") {
+    initDnaBackground();
+    return;
+  }
 
   const services = [
     ["Консультация уролога-андролога", "Обсуждение симптомов, истории здоровья и вопросов, с которыми вы пришли. План дальнейших шагов формируется индивидуально.", "consultations", "На первый приём можно взять предыдущие заключения и список лекарств, которые вы принимаете."],

@@ -1,0 +1,9 @@
+{$PUBLIC_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy public:5000
+}
+
+{$ADMIN_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy admin:5001
+}

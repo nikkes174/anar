@@ -156,6 +156,11 @@ async function loadDashboard() {
     $("[data-today-count]").textContent = String(data.today_appointments);
     $("[data-upcoming-count]").textContent = String(data.upcoming_appointments);
     $("[data-free-count]").textContent = String(data.free_slots_today);
+    const deliveryNotice = $("[data-notification-errors]");
+    deliveryNotice.hidden = !(data.notification_errors > 0);
+    deliveryNotice.textContent = data.notification_errors > 0
+      ? `Есть ${data.notification_errors} ошибок доставки уведомлений Telegram. Проверьте журнал и состояние бота.`
+      : "";
     renderUpcoming(data.upcoming, $("[data-dashboard-list]"));
   } catch (error) {
     if (requestId !== state.dashboardRequestId) return;
