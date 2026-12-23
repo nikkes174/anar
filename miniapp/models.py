@@ -234,6 +234,24 @@ class ConsultationHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ConsultationChangeRequest(Base):
+    __tablename__ = "consultation_change_requests"
+    __table_args__ = (
+        Index("uq_consultation_change_requests_pending", "consultation_id", unique=True, postgresql_where=text("status = 'pending'")),
+        Index("idx_consultation_change_requests_status", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    consultation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("consultations.id", ondelete="RESTRICT"), nullable=False)
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False)
+    client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    request_type: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", server_default="pending")
+    reviewed_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"))
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class PaymentAttempt(Base):
     __tablename__ = "payment_attempts"
     __table_args__ = (Index("idx_payment_attempts_reconcile", "next_reconcile_at", postgresql_where="status IN ('pending', 'waiting_for_capture', 'reconciliation')"),)
@@ -384,6 +402,8 @@ class CheckIn(Base):
     program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
     client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     week_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    completion_status: Mapped[str] = mapped_column(Text, nullable=False, default="not_reported", server_default="not_reported")
+    obstacle_type: Mapped[str] = mapped_column(Text, nullable=False, default="not_reported", server_default="not_reported")
     completion_note: Mapped[str] = mapped_column(Text, default="", server_default="")
     obstacles: Mapped[str] = mapped_column(Text, default="", server_default="")
     needs_discussion: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

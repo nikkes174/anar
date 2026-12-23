@@ -4,10 +4,10 @@ import asyncio
 import os
 
 import asyncpg
-from werkzeug.security import generate_password_hash
 
 from miniapp.config import CoreSettings
 from miniapp.migrate import _dsn
+from miniapp.passwords import generate_password_hash
 
 
 async def main() -> int:

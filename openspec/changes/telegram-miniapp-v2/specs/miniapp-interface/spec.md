@@ -2,46 +2,60 @@
 
 ## Purpose
 
-Определяет клиентский Mini App для открытия из Telegram, записи и кабинета. Интерфейс продолжает визуальную идентичность сайта и получает разрешённые данные только из API.
+Определяет Telegram Mini App, его работу через FastAPI и сохранение фирменного интерфейса Anar.
 
 ## ADDED Requirements
 
-### Requirement: The Mini App guides clients through booking and payment
-The Mini App SHALL show public services, prices, free windows, order status and payment state before purchase, and SHALL not imply that an unconfirmed payment succeeded.
+### Requirement: Mini App загружается через FastAPI вместе с Telegram SDK
+FastAPI MUST раздавать Mini App и разрешать официальный Telegram WebApp SDK в Content Security Policy.
 
-#### Scenario: Client has no paid order
-- **WHEN** an authenticated client opens the Mini App without a confirmed paid order
-- **THEN** the interface shows the public service and booking flow but omits cabinet navigation and private history
+#### Scenario: Клиент открывает Mini App из Telegram
+- **WHEN** Telegram открывает /miniapp/
+- **THEN** SDK загружается, а приложение отправляет исходный initData для проверки backend
 
-#### Scenario: Payment is still pending
-- **WHEN** the client returns from the YooKassa page before confirmation
-- **THEN** the interface shows a waiting state and refreshes order status through the API
+### Requirement: Навигация кабинета соответствует подтверждённому доступу
+UI MUST скрывать приватную навигацию до оплаты и показывать все шесть разделов после подтверждения оплаты сервером.
 
-### Requirement: The cabinet navigation follows server access
-The Mini App SHALL render the full cabinet only when the server reports an active paid access grant.
+#### Scenario: У клиента нет оплаченного grant
+- **WHEN** авторизованный клиент смотрит опубликованные услуги и календарь
+- **THEN** он не видит и не может получить историю покупок, задачи или материалы
 
-#### Scenario: Paid client owns a consultation only
-- **WHEN** a client with a consultation grant opens the cabinet
-- **THEN** the tabs are available and accompaniment-only tabs show a correct empty state
+#### Scenario: Оплата подтверждена
+- **WHEN** API сообщает об активном cabinet grant
+- **THEN** навигация показывает Главная, Мои записи и услуги, Мои задачи, Материалы, Прогресс и Профиль
 
-### Requirement: Mini App preserves the existing DNA background
-The Mini App SHALL reuse the site's actual flying DNA animation on every screen as one continuous, non-interactive background layer.
+### Requirement: История покупок и действия с записью доступны клиенту
+Кабинет MUST показывать оплаченные заказы и консультации, предлагать повторную покупку опубликованных услуг и принимать запросы переноса/отмены.
 
-#### Scenario: Client navigates between screens
-- **WHEN** the Mini App changes its visible screen
-- **THEN** the DNA animation remains mounted and continues without intercepting touch or obscuring controls
+#### Scenario: Клиент повторно покупает услугу
+- **WHEN** клиент выбирает повторную покупку из истории заказов
+- **THEN** новый заказ использует актуальные опубликованные условия и обычный поток бронирования/оплаты
 
-#### Scenario: Reduced-motion or constrained mobile device
-- **WHEN** reduced motion is requested or the screen is a mobile Telegram WebView
-- **THEN** the existing DNA motif is rendered with reduced or bounded animation work while preserving the site's visual identity
+#### Scenario: Клиент просит перенести или отменить запись
+- **WHEN** клиент запрашивает действие для будущей подтверждённой записи
+- **THEN** сохраняется один pending запрос и уведомляется администратор, а сама запись автоматически не меняется
 
-### Requirement: The interface is responsive and handles operational states
-The Mini App SHALL support compact iOS/Android Telegram WebViews and desktop, respect safe areas and keyboard-driven viewport changes, and show loading, empty, unavailable, error and success states.
+### Requirement: Действия сопровождения структурированы и ограничены сроком
+UI MUST показывать организационные варианты чек-ина и отключать действия с задачами после конца оплаченной программы.
 
-#### Scenario: Calendar has no free windows
-- **WHEN** the API returns an empty or unavailable schedule
-- **THEN** the interface explains that no time is available and offers a safe refresh path
+#### Scenario: Клиент открывает задачи после окончания программы
+- **WHEN** срок программы завершился
+- **THEN** история задач остаётся видимой, но новые результаты и чек-ины недоступны
 
-#### Scenario: Network request fails
-- **WHEN** a request fails or the connection is lost
-- **THEN** the interface shows a retryable error and repeated submission does not create a duplicate order
+### Requirement: Исходная анимация ДНК сохраняется
+Mini App MUST использовать оригинальный canvas renderer ДНК единым фоновым слоем на каждом экране.
+
+#### Scenario: Клиент переключает вкладки
+- **WHEN** пользователь меняет раздел приложения
+- **THEN** анимация ДНК остаётся непрерывной и не перехватывает touch или клавиатурные действия
+
+#### Scenario: Включён reduced motion
+- **WHEN** устройство запрашивает уменьшение анимации
+- **THEN** renderer соблюдает существующее поведение reduced motion
+
+### Requirement: Интерфейс удобен на мобильном и настольном экране
+UI MUST учитывать safe areas Telegram WebView, touch управление и адаптивную раскладку, показывая loading, empty, error, pending и success states.
+
+#### Scenario: Свободного времени нет или запрос завершился ошибкой
+- **WHEN** свободных интервалов нет либо запрос не выполнен
+- **THEN** клиент видит понятное состояние и может обновить его без дублирования заказа

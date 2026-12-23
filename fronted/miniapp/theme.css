@@ -1,0 +1,91 @@
+@import url("https://fonts.googleapis.com/css2?family=Manrope:wght@200..800&family=Unbounded:wght@300;400&display=swap");
+
+:root {
+  color-scheme: light;
+  --ink: #281535;
+  --white: #FFFFFF;
+  --paper: #FCFAFF;
+  --muted: #695675;
+  --soft: #725F80;
+  --line: #DCCDE9;
+  --quiet: #6D597C;
+  --primary: #63358B;
+  --primary-hover: #512872;
+  --primary-active: #46225F;
+  --lavender-light: #F3ECFA;
+  --lavender: #E7D9F5;
+  --lavender-medium: #D2B9E9;
+  --lavender-accent: #B99AD9;
+  --field-border: #9A83AF;
+  --focus: #8254B0;
+  --shadow-soft: 0 8px 28px rgba(70, 34, 95, 0.08);
+  --font: "Manrope", Arial, sans-serif;
+  --display: "Manrope", Arial, sans-serif;
+  --headline: "Unbounded", var(--display);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  min-height: 100%;
+  background: var(--paper);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-width: 320px;
+  min-height: 100vh;
+  margin: 0;
+  overflow-x: clip;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 14px/1.5 var(--font);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+img,
+svg,
+video {
+  max-width: 100%;
+}
+
+#site-root {
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+}
+
+#dna-background-global {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+#dna-background-global canvas {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  max-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

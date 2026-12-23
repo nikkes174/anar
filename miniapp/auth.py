@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
 from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
+from miniapp.passwords import check_password_hash
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
 
 
@@ -233,8 +234,6 @@ async def login_admin(
     session: AsyncSession = Depends(get_session),
     csrf_header: str | None = Header(default=None, alias="X-CSRF-Token"),
 ) -> dict[str, object]:
-    from werkzeug.security import check_password_hash
-
     nonce = request.cookies.get("anar_admin_login_nonce", "")
     settings: CoreSettings = request.app.state.settings
     if not nonce or not csrf_header:

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -55,7 +55,10 @@ def _local_bounds(day: date, zone: ZoneInfo) -> tuple[datetime, datetime]:
 
 def _available_slots_query(start: datetime, end: datetime, now: datetime):
     occupied = select(BookingReservation.id).where(
-        BookingReservation.status.in_(("reserved", "booked")),
+        or_(
+            BookingReservation.status == "booked",
+            and_(BookingReservation.status == "reserved", BookingReservation.expires_at > now),
+        ),
         BookingReservation.starts_at < AvailabilitySlot.ends_at,
         BookingReservation.ends_at > AvailabilitySlot.starts_at,
     ).exists()
@@ -252,10 +255,20 @@ async def create_order(
                     )
                     if slot is None or slot.status != "free" or slot.starts_at <= now:
                         raise HTTPException(status_code=409, detail="Это время больше недоступно. Обновите календарь")
+                    await session.execute(update(BookingReservation).where(
+                        BookingReservation.specialist_id == slot.specialist_id,
+                        BookingReservation.status == "reserved",
+                        BookingReservation.expires_at <= now,
+                        BookingReservation.starts_at < slot.ends_at,
+                        BookingReservation.ends_at > slot.starts_at,
+                    ).values(status="released", expires_at=None))
                     overlap = await session.scalar(
                         select(BookingReservation.id).where(
                             BookingReservation.specialist_id == slot.specialist_id,
-                            BookingReservation.status.in_(("reserved", "booked")),
+                            or_(
+                                BookingReservation.status == "booked",
+                                and_(BookingReservation.status == "reserved", BookingReservation.expires_at > now),
+                            ),
                             BookingReservation.starts_at < slot.ends_at,
                             BookingReservation.ends_at > slot.starts_at,
                         ).limit(1)

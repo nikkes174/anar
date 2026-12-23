@@ -119,7 +119,7 @@
       } catch (_error) { data = null; }
     }
     if (response.status === 401) {
-      window.location.assign("/login");
+      window.location.assign("/admin/login");
       throw Object.assign(new Error("Сессия завершена. Войдите снова."), { status: 401 });
     }
     if (!response.ok) {
@@ -387,6 +387,7 @@
     try {
       const query = params.toString();
       const result = await api("/consultations" + (query ? "?" + query : ""));
+      await loadConsultationChangeRequests();
       const slots = await getAvailableSlots().catch(() => []);
       const rows = (result.consultations || []).map(item => {
         const actions = make("div", "admin-console-row-actions");
@@ -422,6 +423,26 @@
         return [item.id, item.client_name || "—", item.phone || "—", displayDateTime(item.starts_at), item.status, actions];
       });
       target.replaceChildren(table(["ID", "Клиент", "Телефон", "Время", "Статус", "Действия"], rows));
+    } catch (error) { errorBox(target, error); }
+  }
+
+  async function loadConsultationChangeRequests() {
+    const target = one("[data-consultation-change-requests]");
+    try {
+      const result = await api("/consultation-change-requests");
+      const rows = (result.requests || []).map(item => {
+        const reject = action("Отклонить", async () => {
+          try {
+            await api("/consultation-change-requests/" + encodeURIComponent(item.id), {
+              method: "PATCH", body: { status: "rejected" }
+            });
+            await loadConsultationChangeRequests();
+          } catch (error) { window.alert(error.message); }
+        });
+        return [item.client_name || ("Клиент " + item.client_id), item.consultation_id,
+          item.request_type === "reschedule" ? "Перенос" : "Отмена", displayDateTime(item.created_at), reject];
+      });
+      target.replaceChildren(rows.length ? table(["Клиент", "Запись", "Запрос", "Создан", "Действия"], rows) : make("p", "admin-form-hint", "Новых запросов нет."));
     } catch (error) { errorBox(target, error); }
   }
 

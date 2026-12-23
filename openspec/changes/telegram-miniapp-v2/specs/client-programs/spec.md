@@ -2,53 +2,60 @@
 
 ## Purpose
 
-Определяет персональное сопровождение после отдельного подтверждённого права на услугу. Система хранит организационные задачи и прогресс, не принимает клинические сведения.
+Определяет сопровождение как отдельный оплаченный период с личными задачами, прогрессом, материалами и организационным чек-ином.
 
 ## ADDED Requirements
 
-### Requirement: Program periods begin only by an administrator action
-The system SHALL start a paid accompaniment period only on an explicit administrator-selected date and SHALL preserve its start, end and pause history.
+### Requirement: Период программы принадлежит одному оплаченному заказу
+Каждая программа MUST быть доступна только через active accompaniment grant своего заказа.
 
-#### Scenario: Payment precedes program start
-- **WHEN** an accompaniment order is paid but an administrator has not started a period
-- **THEN** no program day is counted and the client sees the paid service awaiting a start date
+#### Scenario: Клиент покупает несколько услуг
+- **WHEN** у клиента есть действующий consultation grant и возвращённый заказ сопровождения
+- **THEN** доступ к консультации сохраняется, а возвращённая программа, задачи и чек-ины недоступны
 
-#### Scenario: Thirty-day period is paused
-- **WHEN** an administrator starts a 30-day period and later pauses it for three full calendar days
-- **THEN** day one is the selected start date, the inclusive end date moves by three days, and the pause interval is retained
+### Requirement: Срок сопровождения начинается по действию администратора
+Система MUST начинать оплаченный период сопровождения только с выбранной администратором даты и сохранять даты и паузы.
 
-### Requirement: Program task history is stable
-The system SHALL copy task templates into client-specific tasks and retain task changes and completion history.
+#### Scenario: Оплата раньше начала программы
+- **WHEN** заказ сопровождения оплачен, но администратор ещё не запустил программу
+- **THEN** оплаченный grant существует, но дни программы не считаются
 
-#### Scenario: Template is edited after assignment
-- **WHEN** an administrator changes a template already copied into an active program
-- **THEN** assigned tasks remain unchanged unless the administrator explicitly updates them
+#### Scenario: Пауза и возобновление
+- **WHEN** администратор приостанавливает, а позднее возобновляет программу
+- **THEN** задачи и напоминания о разборе ставятся на паузу, а даты пересчитываются с учётом сохранённых интервалов паузы
 
-#### Scenario: Client records a task result
-- **WHEN** a client marks a due task done, not done or skipped
-- **THEN** the result is stored for that client and appears in the authorized administrator view
+### Requirement: Задачи по шаблонам сохраняют историю и напоминания
+Система MUST копировать шаблон в задачу клиента и планировать одно напоминание для каждого будущего срока.
 
-### Requirement: Progress uses only due tasks
-The system SHALL compute progress from due, non-canceled tasks and SHALL exclude future tasks.
+#### Scenario: Шаблон создаёт повторяющиеся задачи
+- **WHEN** программа запускается с повторяющимися шаблонами
+- **THEN** у каждой созданной задачи есть собственный срок, снимок шаблона и дедуплицированное напоминание
 
-#### Scenario: No due tasks exist
-- **WHEN** a client opens progress before any task is due
-- **THEN** the system shows a no-data state and does not calculate a misleading percentage
+#### Scenario: Шаблон изменён позднее
+- **WHEN** шаблон редактируют после назначения задач
+- **THEN** сохранённые снимки существующих задач остаются неизменными
 
-### Requirement: Check-ins and materials are private and non-clinical
-The system SHALL restrict check-ins and assigned materials to their owners, serve only published materials, and SHALL not collect medical history or clinical questionnaires.
+### Requirement: После срока программы новые действия запрещены
+API MUST запрещать новые результаты задач и чек-ины после конца программы, сохраняя историю и разрешённые материалы.
 
-#### Scenario: Client opens an unpublished or foreign material
-- **WHEN** a client requests a material that is unpublished or assigned to another client
-- **THEN** the API denies access without exposing the content or a guessable public file URL
+#### Scenario: Срок программы истёк при остановленном worker
+- **WHEN** клиент отправляет результат задачи или чек-ин после окончания оплаты
+- **THEN** API отклоняет действие, даже если worker ещё не обновил сохранённый статус
 
-#### Scenario: Client submits a check-in
-- **WHEN** a client submits the weekly organizational check-in
-- **THEN** the API accepts only the approved non-clinical fields and rejects file uploads and clinical intake content
+#### Scenario: Worker запускается после окончания срока
+- **WHEN** worker обнаруживает активную программу с прошедшей датой окончания
+- **THEN** он завершает период и отменяет будущие напоминания программы и задач
 
-### Requirement: Ended periods preserve history but stop new work
-The system SHALL preserve completed program history and materials while preventing new tasks after the period ends.
+### Requirement: Чек-ины используют структурированные не клинические значения
+Клиент MUST выбирать фиксированные организационные варианты и MUST NOT отправлять свободный медицинский текст.
 
-#### Scenario: Client opens a completed program
-- **WHEN** the program end date has passed or an administrator has completed it
-- **THEN** history remains visible to the owner and no new active task can be created
+#### Scenario: Клиент отправляет еженедельный чек-ин
+- **WHEN** клиент отмечает выполнение плана, организационное препятствие и необходимость обсуждения или материалов
+- **THEN** сервер проверяет enum значения и сохраняет один чек-ин на неделю программы
+
+### Requirement: Для материалов сохраняется проверка точного владельца
+API MUST проверять владельца и active grant заказа каждого назначенного материала, в том числе после возврата другой услуги.
+
+#### Scenario: Запрошен чужой или неопубликованный материал
+- **WHEN** пользователь запрашивает чужой либо неопубликованный файл
+- **THEN** сервер запрещает доступ и не раскрывает содержимое или путь хранения

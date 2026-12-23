@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from miniapp.config import CoreSettings
@@ -12,7 +15,10 @@ from miniapp.booking import router as miniapp_booking_router
 from miniapp.payments import router as payment_router
 from miniapp.cabinet import router as cabinet_router
 from miniapp.admin import router as admin_console_router
-from miniapp.legacy_booking import router as legacy_booking_router
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+MINIAPP_FRONTEND = PROJECT_ROOT / "fronted" / "miniapp"
+ADMIN_FRONTEND = PROJECT_ROOT / "admin_frontend"
 
 
 def create_app(settings: CoreSettings | None = None) -> FastAPI:
@@ -36,7 +42,47 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     app.include_router(payment_router)
     app.include_router(cabinet_router)
     app.include_router(admin_console_router)
-    app.include_router(legacy_booking_router)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self' https://telegram.org; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
+            "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
+
+    @app.get("/", include_in_schema=False)
+    async def app_entry() -> RedirectResponse:
+        return RedirectResponse("/miniapp/", status_code=307)
+
+    @app.get("/miniapp", include_in_schema=False)
+    async def miniapp_entry_redirect() -> RedirectResponse:
+        return RedirectResponse("/miniapp/", status_code=307)
+
+    @app.get("/miniapp/", include_in_schema=False)
+    async def miniapp_entry() -> FileResponse:
+        return FileResponse(MINIAPP_FRONTEND / "index.html", media_type="text/html")
+
+    app.mount("/miniapp/assets", StaticFiles(directory=MINIAPP_FRONTEND), name="miniapp-assets")
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_entry_redirect() -> RedirectResponse:
+        return RedirectResponse("/admin/", status_code=307)
+
+    @app.get("/admin/", include_in_schema=False)
+    async def admin_entry() -> FileResponse:
+        return FileResponse(ADMIN_FRONTEND / "index.html", media_type="text/html")
+
+    @app.get("/admin/login", include_in_schema=False)
+    async def admin_login_page() -> FileResponse:
+        return FileResponse(ADMIN_FRONTEND / "login.html", media_type="text/html")
+
+    app.mount("/admin/assets", StaticFiles(directory=ADMIN_FRONTEND / "assets"), name="admin-assets")
 
     @app.get("/health/live", tags=["health"])
     async def health_live() -> dict[str, str]:

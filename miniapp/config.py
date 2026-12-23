@@ -6,7 +6,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from config import PROJECT_ROOT, _dotenv_values
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _dotenv_values(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, value = stripped.split("=", 1)
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        if key.strip():
+            values[key.strip()] = value
+    return values
 
 
 def _integer(values: Mapping[str, str], key: str, default: int, minimum: int, maximum: int) -> int:

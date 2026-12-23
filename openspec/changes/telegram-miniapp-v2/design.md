@@ -2,64 +2,63 @@
 
 ## Context
 
-Сейчас `main.py` и `admin_main.py` — отдельные Flask-приложения, `fronted/` и `admin_frontend/` — статические vanilla HTML/CSS/JS, а запись хранится в SQLite (`backend/booking`, `migrations/001_initial.sql`). Запись использует `BEGIN IMMEDIATE`, idempotency key, уникальный активный slot index и проверку пересечений. Анимация canvas-ДНК реализована в `fronted/site.js::initDnaBackground()` и глобальном слое `#dna-background-global`. ТЗ требует FastAPI/PostgreSQL core без потери существующего сайта и единого календаря.
+Текущий код имеет PostgreSQL/FastAPI ядро и vanilla HTML/CSS/JS Mini App и admin UI, однако ранее добавленные legacy-модули сайта, SQLite-тесты и Compose/Caddy документация делают структуру противоречивой. Платёжная сверка использует один Idempotence-Key, но повтор create после 24 часов опасен; резервы, уведомления и статусы сопровождения требуют более строгих переходов.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- Дать Mini App и существующим точкам входа один авторитетный источник услуг, доступности, резервов и оплаченных записей.
-- Обеспечить безопасные, тестируемые платежи и server-side права.
-- Сделать worker независимым процессом с восстановлением задач после перезапуска.
-- Сохранить существующие страницы и фирменную анимацию.
+- Оставить один API и один источник данных PostgreSQL; FastAPI раздаёт `/miniapp/` и `/admin/`.
+- Удержать бизнес-правила оплаты, доступа и бронирования на сервере и в PostgreSQL constraints.
+- Сделать повторные платежные/worker операции безопасными, включая 24-часовой предел идемпотентности.
+- Сохранить понятную историю заказов/записей и доступ к каждому сопровождению только по его заказу.
+- Работать и тестировать локально отдельными `uv run` процессами без production инфраструктуры.
 
 **Non-Goals:**
 
-- Не менять публичные тексты/дизайн существующего сайта вне подключения общего API.
-- Не использовать медицинскую карту, принимать клинические анкеты или вложения клиента.
-- Не запускать реальную ЮKassa, Telegram, миграцию production БД или резервное копирование без настроенных владельцем credentials и окружения.
-- Не добавлять Celery, Redis, Alembic или отдельный frontend framework.
+- Новая бизнес-функциональность за пределами Mini App ТЗ.
+- Docker/Compose, Caddy, server, DNS, HTTPS или production deployment в этом этапе.
+- Удаление или перестроение пользовательской PostgreSQL базы, data migration из старого сайта.
+- Новые frontend framework, брокер, ORM migration framework или runtime storage.
 
 ## Decisions
 
-1. **FastAPI/PostgreSQL становится core для новых пользовательских и денежных данных.** Это выполняет обязательный стек ТЗ. Flask-сервисы сохраняют роль хостинга существующих страниц и совместимых точек входа. Их booking/admin API будут делегировать в FastAPI core; SQLite перестанет быть источником расписания. Альтернатива — оставить две базы или зеркалировать записи; она отвергнута, поскольку не обеспечивает атомарность общего календаря.
+1. **FastAPI — единая точка выдачи API и статики.** Роуты Mini App и admin API остаются защищёнными; frontend отдается только из текущих каталогов. CSP явно разрешает `https://telegram.org` для официального SDK. Старые website routes и Flask gateway удаляются.
 
-2. **Core разделён на API, доменные сервисы, SQLAlchemy async models и отдельные процессы bot/worker.** FastAPI и worker вызывают общие доменные функции и транзакционные repository operations. Для бота используется aiogram 3; для внешнего HTTP — ограниченный по времени async client. Бизнес-логику не помещать в Flask proxy или frontend.
+2. **PostgreSQL и SQLAlchemy остаются авторитетными.** SQL migration 001 не меняется; новые поля и сущности добавляются новыми numbered migration файлами. Integration tests работают только с отдельной тестовой БД.
 
-3. **Миграции PostgreSQL — нумерованные SQL-файлы и отдельный runner.** Runner сверяет SHA-256, сериализует запуск advisory lock и применяет новые версии только один раз в транзакции. `Base.metadata.create_all()` не используется. Отдельный явный импортёр копирует legacy slots/appointments/admin из SQLite после backup и dry-run; production DB не читается автоматически.
+3. **Платёжная попытка никогда не меняет idempotence key.** До 24 часов без provider ID сверка повторяет исходный запрос с тем же ключом. После окна создание запрещено и ставится безопасный manual review, так как после истечения окна нельзя исключить уже созданный платеж. Pending/refund reconciliation создаёт следующий durable job даже при повторном provider status.
 
-4. **Пересечения защищаются в приложении и БД.** Резерв создаётся короткой транзакцией с row lock, а PostgreSQL exclusion constraint на активных timestamp ranges запрещает пересекающиеся интервалы даже при гонке. Expired reservation не снимается, пока платеж остаётся неопределённым. Поздний success фиксирует оплату и создаёт задачу согласования вместо второй записи.
+4. **Состояние резерва не делает pending платеж бессрочной блокировкой.** Доступность скрывает только неистёкшие `reserved` и `booked`. По истечении удержания worker проверяет provider; подтверждённый pending/canceled освобождает место. Неопределённая сеть оставляет возможность повторной проверки, но просроченный резерв не отображается как занятый. При late success транзакция либо бронирует доступный интервал, либо сохраняет заказ и создаёт admin review без overlapping booking.
 
-5. **Платёжные события неизменяемы, права выводятся из подтверждённых заказов.** Каждая попытка получает сохранённый idempotence key. Webhook сначала разрешает объект заказа по payment id, затем проверяет актуальное состояние через YooKassa API, магазин, сумму и валюту, и только потом одной транзакцией записывает event, order state, grant и outbox jobs. Return URL является только поводом для проверки статуса.
+5. **Возврат изменяет только права его заказа.** Полный возврат отзывает связанные grants, завершает/отмечает программу как refunded, останавливает её jobs и отменяет консультацию с историей; partial refund не отзывает доступ. Cabinet program/task/check-in queries используют exact `Program.order_id`.
 
-6. **Сессии Mini App — непрозрачные короткоживущие серверные tokens.** Исходный Telegram initData проверяется по официальному HMAC, возрасту и одноразовой защите от повторного обмена. Клиент передаёт только initData; identity, роль, цена, оплата и grant берутся из БД. Admin использует отдельную серверную сессию/роль.
+6. **Worker delivery имеет явный неопределённый исход.** Telegram RetryAfter сохраняет retryable delivery и backoff; окончательные Telegram ошибки записываются как failed; неизвестный outcome получает unknown и больше не отправляется, чтобы не дублировать потенциально доставленное сообщение. Lock и lease не удерживаются на сетевых вызовах.
 
-7. **Worker использует PostgreSQL как очередь.** Захват выполняется с `FOR UPDATE SKIP LOCKED`, запись lease коммитится до внешнего запроса, зависший job возвращается после timeout. Handler проверяет актуальность состояния и idempotency key, применяет bounded exponential backoff и хранит safe error summary. Telegram delivery остаётся at-least-once с дедупликацией на уровне приложения.
+7. **Сопровождение заканчивается и на backend, и в worker.** API проверяет оплаченный grant, статус периода, конец срока и часовую зону перед task/check-in действиями. Worker периодически переводит истёкшие active периоды в completed и останавливает связанные pending reminder jobs. История и разрешённые материалы сохраняются.
 
-8. **Frontend остаётся vanilla HTML/CSS/JS.** Mini App добавляется отдельной страницей под `fronted/miniapp`, использует существующие CSS tokens, шрифты, карточки и переходы. Renderer ДНК будет вынесен из `site.js` в переиспользуемый module и вызван сайтом и Mini App в одном постоянном background host; видимые screens заменяются внутри, не уничтожая слой.
+8. **Клиентское управление встречей — request workflow.** Клиент создаёт одну pending request `reschedule`/`cancel`; администратор отклоняет её либо исполняет через существующие move/cancel действия, которые закрывают запрос и сохраняют историю.
 
-9. **Существующая админка расширяется на той же visual system.** Текущие UI сценарии расписания и записей сохраняются; поверх core добавляются клиентские, платежные, program/material, settings, audit и аналитика. Все новые API проходят серверный admin authorization; legacy web gateway не принимает доверенные роли от browser.
-
-10. **Проверки используют синтетические данные и isolated PostgreSQL.** Unit tests мокают Telegram/YooKassa HTTP, а concurrency/SQL tests запускаются против отдельного PostgreSQL test service. Тесты не подключаются к рабочей SQLite или production базе.
+9. **Оригинальный визуальный мир сохраняется.** Mini App использует текущие бело-фиолетовые токены, typography и извлечённый без перерисовки original canvas DNA renderer на корневом контейнере для всех вкладок. Кабинет содержит шесть разделов после server-confirmed paid access.
 
 ## Risks / Trade-offs
 
-- [Нельзя сохранить единую атомарность, пока старый Flask booking пишет в SQLite] → перевести его endpoints на core proxy и предоставить явный миграционный импорт; не включать оба хранилища параллельно.
-- [ЮKassa/Telegram credentials и правовые документы отсутствуют] → проверять конфигурацию при запуске/публикации; fail closed, использовать тестовый магазин или mock; не добавлять фиктивные договоры.
-- [PostgreSQL локально может быть недоступен] → Compose и тестовый service являются обязательным воспроизводимым окружением; unit tests остаются доступными без внешнего сервиса.
-- [Обновление прежнего booking UI через proxy добавляет сетевой hop] → процессы связываются только по loopback/private Compose network с короткими timeouts, безопасными ошибками и health checks.
-- [Canvas-анимация может быть дорогой в Telegram WebView] → сохраняется оригинальная реализация с offscreen release, reduced-motion, частотой mobile frames и pointer-events disabled.
+- При неизвестном исходе Telegram доставка отмечается unknown и не повторяется: это предотвращает дубли, но может оставить сообщение недоставленным.
+- После 24 часов без provider ID безопаснее остановить повторный create и потребовать сверку; автоматический retry в этой ситуации мог бы создать второй платёж.
+- Поздняя успешная оплата после освобождения интервала сохраняет финансовую операцию, но требует ручного согласования времени.
+- Реальный Telegram WebApp и YooKassa checkout требуют тестовых credentials и HTTPS URL; локальный browser/API и provider transport tests не доказывают live интеграцию.
 
 ## Migration Plan
 
-1. Добавить schema v1, миграционный runner и сервисы, не переключая существующий Flask routing.
-2. Запустить PostgreSQL в локальном тестовом окружении; применить миграции, прогнать concurrency tests и создать/проверить backup/import dry-run.
-3. Настроить владельцем PostgreSQL и credentials, сделать backup старой SQLite базы и выполнить явный импорт с отчётом о перенесённых записях.
-4. Развернуть FastAPI и проверить health/auth/payment test mode; переключить совместимые Flask booking/admin routes на API и убедиться, что API не создаёт SQLite-записи.
-5. Развернуть bot/worker и Mini App, проверить YooKassa test store и приёмочные сценарии.
-6. Rollback до переключения: остановить новые процессы и восстановить предыдущую версию Flask routing/SQLite backup. После переключения сверять и экспортировать новые записи до возврата к legacy DB; не выполнять автоматическую обратную запись.
+1. Удалить legacy приложения, старые страницы, SQLite scripts/tests и Compose/Caddy инструкции из текущей ветки.
+2. Раздавать Mini App и admin UI напрямую через FastAPI и разрешить Telegram SDK CSP.
+3. Добавить отдельные SQL migrations для structured check-ins и consultation change requests.
+4. Исправить транзакции/повторы payments, booking expiry, worker delivery/reconciliation, точные grants и program expiry.
+5. Обновить Mini App и admin request views, затем локальные docs, AGENTS/OpenSpec.
+6. Применить миграции и проверить backend на отдельном PostgreSQL-кластере; выполнить frontend/static and backup/restore checks.
+7. Обновить Graphify и выполнить commit/push только в `mini_app`.
 
 ## Open Questions
 
-- Для production владелец должен предоставить проверенные legal document versions/URLs, Telegram token, YooKassa test/live credentials, owner Telegram IDs, домены и параметры fiscal receipts. Их отсутствие не меняет кодовый контракт и не разрешает включать платежи в live mode.
-- До production владелец должен подтвердить, какие услуги по фактическому формату продажи разрешено принимать через YooKassa внутри Telegram, либо выбрать Telegram Stars там, где это обязательно.
+- Live Telegram и ЮKassa acceptance будет доступен только при тестовых токенах/магазине и разрешённом HTTPS Mini App URL; отсутствие этих credentials фиксируется как ограничение.
+- Production routing/domains/HTTPS и место хранения production backups остаются вне текущего локального этапа.

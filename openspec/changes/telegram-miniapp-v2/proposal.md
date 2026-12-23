@@ -2,33 +2,29 @@
 
 ## Why
 
-Текущая запись сайта работает на Flask и SQLite и не поддерживает Telegram Mini App, безопасную оплату, клиентский кабинет и длительное сопровождение. Нужен единый защищённый контур услуг, расписания, заказов и фоновых процессов, который выполнит ТЗ v2 и сохранит публичный сайт и его фирменный frontend.
+Проект должен быть самостоятельным Telegram Mini App с безопасными оплатами, общим серверным расписанием, клиентским кабинетом и административной панелью. Текущие остатки старого сайта, Flask/WSGI и SQLite противоречат утверждённому стеку. В платёжном, бронирующем и фоновом жизненном циклах обнаружены ситуации с повторными запросами, просроченными резервами и окончанием сопровождения.
 
 ## What Changes
 
-- Добавить FastAPI API и PostgreSQL core с SQLAlchemy 2.x и собственными checksum-проверяемыми SQL-миграциями без Alembic.
-- Реализовать проверку Telegram `initData`, серверные сессии, права по оплаченным заказам, услуги, заказы, резервы, консультации и сопровождение.
-- Интегрировать ЮKassa через идемпотентные попытки платежа, проверенные webhook-события, сверку и возвраты; не открывать кабинет по возврату с платёжной страницы.
-- Добавить отдельные bot и worker процессы, PostgreSQL очередь с lease, повторными попытками и дедупликацией.
-- Добавить клиентский Mini App и административные сценарии из ТЗ; использовать существующие HTML/CSS/JS, палитру и фактическую анимацию генов ДНК.
-- Перевести точки входа действующего сайта и админки к общему календарю так, чтобы сайт не продолжал создавать независимые SQLite-записи.
-- Добавить тесты, Compose, `.env.example` и инструкции запуска, миграции/переноса данных и восстановления.
+- FastAPI обслуживает API, Mini App и административные статические файлы; сохраняется CSP-доступ к официальному Telegram WebApp SDK.
+- Удаляется старый сайт и его backend; PostgreSQL остаётся единственным хранилищем, миграции остаются собственными SQL-файлами.
+- Укрепляются транзакции и идемпотентность ЮKassa, постоянная сверка, корректный HTTP 200 webhook, возвраты и права по конкретному заказу.
+- Просроченный неоплаченный резерв освобождается, не блокируя календарь; поздняя оплата сохраняется как задача согласования времени.
+- Уточняется поведение worker для Telegram ошибок, периодических сверок, напоминаний и завершения оплаченного периода.
+- После оплаты доступны шесть вкладок кабинета; реализуются история услуг, повторная покупка, запросы переноса/отмены и структурированный чек-ин.
+- Локальные команды, архитектура, OpenSpec, Graphify и правила AGENTS.md отражают текущий проект. Docker/Caddy/production-развёртывание не входят в этот этап.
 
 ## Capabilities
 
-### New Capabilities
-
-- `telegram-client-access`: Telegram authentication, server sessions, client access grants and resource ownership.
-- `paid-booking`: service catalogue, common calendar, atomic reservations, orders, YooKassa payments and refunds.
-- `client-programs`: consultation history, accompaniment periods, tasks, check-ins and protected materials.
-- `background-processing`: durable queue, worker leases, retries, payment reconciliation and Telegram notifications.
-- `admin-console`: owner authentication, administration, audit log, CSV and financial reporting.
-- `miniapp-interface`: Mini App screens, access-aware navigation and visual continuity with the existing site.
-
 ### Modified Capabilities
 
-None. No OpenSpec capability specifications currently exist.
+- `telegram-client-access`: серверные сессии и права кабинета с точной привязкой к оплаченным заказам.
+- `paid-booking`: освобождение слота, поздняя оплата, повтор после отмены, переводы/отмены и платежные сверки.
+- `client-programs`: срок сопровождения, структурированные чекины и сохранённая история периодов.
+- `background-processing`: безопасные уведомления, постоянные сверки, завершение программ и восстановление очереди.
+- `admin-console`: доставка через FastAPI и финансовые показатели из подтверждённых событий.
+- `miniapp-interface`: шесть вкладок, сохранённый бренд и непрерывная оригинальная DNA-анимация.
 
 ## Impact
 
-Affected areas include `pyproject.toml`/`uv.lock`, new FastAPI/SQLAlchemy/PostgreSQL modules, versioned migrations, bot and worker entry points, the existing Flask booking/admin API integration, `fronted/`, `admin_frontend/`, tests, `.env.example`, Docker Compose and deployment documentation. The existing website's pages, visual identity and Flask serving process remain in place; booking data must have one PostgreSQL-backed source of truth. Production credentials, legal documents and the production database are not available in the repository, so code and tests must fail closed and use synthetic/test data until the owner configures them.
+Изменяются `miniapp/`, `fronted/miniapp/`, `admin_frontend/`, PostgreSQL SQL-миграции, `tests/`, `pyproject.toml`, `uv.lock`, `.env.example`, `AGENTS.md`, OpenSpec и документация. Удаляются только исходники старого сайта, SQLite-код и устаревшие runtime/deployment-файлы; существующие пользовательские записи PostgreSQL сохраняются. Проверки выполняются на отдельном локальном PostgreSQL-кластере и синтетических данных. Live ЮKassa и Telegram acceptance зависит от тестовых credentials и HTTPS URL.

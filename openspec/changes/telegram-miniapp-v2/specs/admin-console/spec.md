@@ -2,49 +2,52 @@
 
 ## Purpose
 
-Определяет защищённое административное управление клиентами, расписанием, услугами, платежами и сопровождением. Административные решения проверяются сервером и попадают в журнал аудита.
+Определяет защищённую административную панель, обслуживаемую FastAPI, и серверные операции владельца.
 
 ## ADDED Requirements
 
-### Requirement: Administrative operations require an owner role
-Every administrative endpoint SHALL require an active server-side administrator session and an authorized role.
+### Requirement: Административный API требует действующую авторизованную сессию
+Каждая административная операция MUST проверять серверную сессию, роль owner там, где она нужна, и CSRF token для изменения данных.
 
-#### Scenario: Ordinary client calls an administrative API
-- **WHEN** an authenticated client without an administrator role calls an administrative endpoint
-- **THEN** the API rejects the operation and changes no data
+#### Scenario: Клиент вызывает admin endpoint
+- **WHEN** клиент Mini App отправляет административную операцию
+- **THEN** API отклоняет её без записи изменений
 
-#### Scenario: Administrator session expires
-- **WHEN** an administrator uses an expired or revoked session
-- **THEN** the API rejects the request and requires a new authorized login
+#### Scenario: Административная сессия истекла или нет CSRF
+- **WHEN** запрос на изменение использует истёкшую сессию или некорректный CSRF token
+- **THEN** API отклоняет запрос без изменения данных
 
-### Requirement: Administrators can manage the operational lifecycle
-The administrative interface SHALL expose the overview, client, request, schedule, service, program, material, payment, settings and action-log functions specified by the technical assignment.
+### Requirement: Admin frontend напрямую обслуживается FastAPI
+FastAPI MUST раздавать HTML, CSS и JavaScript административной панели без Flask или промежуточного application proxy.
 
-#### Scenario: Administrator changes a service or slot
-- **WHEN** an authorized administrator publishes a service or creates, closes, moves or cancels a slot
-- **THEN** the server validates conflicts, saves the action and updates shared availability
+#### Scenario: Администратор открывает локальную панель
+- **WHEN** администратор открывает /admin/
+- **THEN** FastAPI отдаёт панель и её ресурсы, а admin API остаётся защищённым сессией
 
-#### Scenario: Administrator changes an accompaniment program
-- **WHEN** an administrator starts, pauses, resumes or completes a program
-- **THEN** the server applies period rules and preserves prior tasks, dates and pause history
+### Requirement: Администратор управляет предусмотренными областями
+Панель MUST предоставлять обзор, клиентов, заказы и заявки на запись, расписание, услуги, программы и задачи, материалы, платежи и возвраты, настройки и журнал действий.
 
-### Requirement: Payment status cannot be manually marked successful
-The administrative interface SHALL permit reconciliation and provider-backed full or partial refunds but SHALL not let an administrator fabricate a successful payment.
+#### Scenario: Клиент просит перенос или отмену записи
+- **WHEN** owner рассматривает запрос клиента
+- **THEN** owner может отклонить запрос или выполнить существующую операцию переноса/отмены, закрыв запрос и сохранив историю
 
-#### Scenario: Administrator requests a refund
-- **WHEN** an authorized administrator submits a refund within the confirmed refundable balance
-- **THEN** the provider-backed refund attempt and its result are stored as immutable financial events
+### Requirement: Статус платежа и возврата подтверждается провайдером
+Панель MUST сверять статус у провайдера и инициировать возвраты, но MUST NOT отмечать платёж успешным без подтверждения.
 
-### Requirement: Administrative actions are auditable
-The system SHALL record actor, action, target, time and safe before/after values for administrative changes to prices, schedule, payments, grants, program periods, consent versions and exports.
+#### Scenario: При ручной сверке найден завершённый платёж
+- **WHEN** администратор запускает сверку и ЮKassa подтверждает оплату
+- **THEN** применяется обычный идемпотентный переход, финансовое событие учитывается один раз
 
-#### Scenario: Administrator changes a client's access
-- **WHEN** an administrator makes an authorized access or schedule decision
-- **THEN** the action is recorded with the actor and target without storing medical information
+### Requirement: Финансовая аналитика учитывает подтверждённые события
+Финансовый отчёт MUST суммировать подтверждённые оплаты и возвраты независимо от webhook, worker, status request или ручной сверки.
 
-### Requirement: Analytics expose commercial data only
-The administrative dashboard SHALL report confirmed receipts, confirmed refunds, orders, bookings, programs, renewals and source attribution without labeling cash flow as profit.
+#### Scenario: Подтверждение платежа поступило разными путями
+- **WHEN** успешная оплата применена любым поддерживаемым способом сверки
+- **THEN** платёж учитывается один раз и не обозначается как прибыль
 
-#### Scenario: Owner exports financial data
-- **WHEN** an authorized owner requests a CSV export
-- **THEN** it contains only commercial identifiers, dates, statuses, sources, amounts and refunds, without medical or unnecessary patient details
+### Requirement: Административные действия попадают в аудит
+Изменения расписания, цены, grants, платежей и программ MUST сохранять администратора, объект и безопасное описание без чувствительных данных клиента.
+
+#### Scenario: Владелец меняет расписание или услугу
+- **WHEN** администратор сохраняет изменение через панель
+- **THEN** журнал фиксирует пользователя, действие и безопасные сведения об изменении без содержимого клиента

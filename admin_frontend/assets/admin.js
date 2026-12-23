@@ -108,7 +108,7 @@ async function api(path, options = {}) {
   let data = {};
   try { data = await response.json(); } catch (_error) { /* Service errors use a generic message below. */ }
   if (response.status === 401) {
-    window.location.assign("/login");
+    window.location.assign("/admin/login");
     throw new Error("Требуется повторный вход");
   }
   if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
@@ -788,7 +788,7 @@ $("[data-logout]").addEventListener("click", async event => {
   event.currentTarget.disabled = true;
   try {
     await api("/auth/logout", { method: "POST" });
-    window.location.assign("/login");
+    window.location.assign("/admin/login");
   } catch (error) {
     event.currentTarget.disabled = false;
     window.alert(error.message);

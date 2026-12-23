@@ -1,14 +1,11 @@
 #!/bin/sh
 set -eu
 
-while true; do
-    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-    file="/backups/anar-${stamp}.dump"
-    if pg_dump --format=custom --no-owner --no-acl --host=db --username="$POSTGRES_USER" --dbname="$POSTGRES_DB" --file="$file"; then
-        find /backups -type f -name 'anar-*.dump' -mtime +14 -delete
-    else
-        rm -f "$file"
-        echo "PostgreSQL backup failed" >&2
-    fi
-    sleep 86400
-done
+: "${MINIAPP_DATABASE_URL:?Set MINIAPP_DATABASE_URL to a local PostgreSQL connection string}"
+BACKUP_DIR="${BACKUP_DIR:-backups}"
+mkdir -p "$BACKUP_DIR"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+file="$BACKUP_DIR/anar-$stamp.dump"
+
+pg_dump --format=custom --no-owner --no-acl --dbname "$MINIAPP_DATABASE_URL" --file "$file"
+printf 'Created PostgreSQL backup: %s\n' "$file"

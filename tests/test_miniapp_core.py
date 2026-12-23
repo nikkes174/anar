@@ -5,7 +5,6 @@ import tempfile
 import hashlib
 import hmac
 import json
-import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +24,6 @@ from miniapp.booking import ConsentSelection, CreateOrderPayload, _order_fingerp
 from miniapp.config import CoreSettings
 from miniapp.migrate import _dsn, migration_files
 from miniapp.payments import YooKassaClient, YooKassaError, _amount_cents, create_payment as create_payment_endpoint
-from miniapp.import_legacy import import_legacy
 from miniapp.models import BookingReservation, Order
 from miniapp.security import verify_telegram_init_data
 from miniapp.worker import claim_job, finish_job
@@ -47,7 +45,7 @@ class MiniAppConfigurationTestCase(unittest.TestCase):
     def test_invalid_database_driver_fails_closed(self) -> None:
         settings = CoreSettings.load({
             "APP_ENV": "testing",
-            "MINIAPP_DATABASE_URL": "sqlite:///miniapp-test.sqlite3",
+            "MINIAPP_DATABASE_URL": "mysql://invalid/miniapp_test",
         })
 
         with self.assertRaisesRegex(ValueError, "PostgreSQL"):
@@ -84,6 +82,29 @@ class MiniAppHealthTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertEqual(response.json()["detail"], "PostgreSQL не настроен")
 
+    def test_fastapi_serves_both_frontends_and_allows_telegram_sdk(self) -> None:
+        miniapp = self.client.get("/miniapp/")
+        admin = self.client.get("/admin/")
+        login = self.client.get("/admin/login")
+        asset = self.client.get("/miniapp/assets/theme.css")
+        admin_script = self.client.get("/admin/assets/admin.js")
+        console_script = self.client.get("/admin/assets/admin-console.js")
+        login_script = self.client.get("/admin/assets/login.js")
+
+        self.assertEqual(miniapp.status_code, 200)
+        self.assertEqual(admin.status_code, 200)
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(asset.status_code, 200)
+        self.assertEqual(admin_script.status_code, 200)
+        self.assertEqual(console_script.status_code, 200)
+        self.assertEqual(login_script.status_code, 200)
+        self.assertIn("https://telegram.org", miniapp.headers["content-security-policy"])
+        self.assertIn("/miniapp/assets/dna-background.js", miniapp.text)
+        self.assertIn('window.location.assign("/admin/login")', admin_script.text)
+        self.assertIn('window.location.assign("/admin/login")', console_script.text)
+        self.assertNotIn('window.location.assign("/login")', console_script.text)
+        self.assertIn('window.location.assign("/admin/")', login_script.text)
+
 
 class MiniAppMigrationHelperTestCase(unittest.TestCase):
     def test_dsn_removes_sqlalchemy_async_driver_marker(self) -> None:
@@ -99,7 +120,7 @@ class MiniAppMigrationHelperTestCase(unittest.TestCase):
 
     def test_dsn_rejects_non_postgres_url(self) -> None:
         with self.assertRaisesRegex(ValueError, "PostgreSQL"):
-            _dsn("sqlite:///miniapp-test.sqlite3")
+            _dsn("mysql://invalid/miniapp_test")
 
     def test_migration_files_are_ordered_and_invalid_names_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory(prefix="miniapp-migrations-test-") as temp_dir:
@@ -122,74 +143,6 @@ class MiniAppMigrationHelperTestCase(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "повторяющиеся версии"):
                 migration_files(directory)
-
-
-class MiniAppLegacyImporterTestCase(unittest.IsolatedAsyncioTestCase):
-    def create_synthetic_sqlite(self, path: Path) -> None:
-        connection = sqlite3.connect(path)
-        try:
-            connection.executescript(
-                """
-                CREATE TABLE appointment_slots (
-                    id INTEGER PRIMARY KEY,
-                    starts_at INTEGER NOT NULL,
-                    ends_at INTEGER NOT NULL,
-                    is_available INTEGER NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE appointments (
-                    id INTEGER PRIMARY KEY,
-                    public_id TEXT NOT NULL,
-                    slot_id INTEGER NOT NULL,
-                    patient_name TEXT NOT NULL,
-                    patient_phone TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    request_fingerprint TEXT NOT NULL,
-                    consent_at INTEGER NOT NULL,
-                    consent_version TEXT NOT NULL,
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL,
-                    cancelled_at INTEGER
-                );
-                INSERT INTO appointment_slots VALUES (7, 1900000000, 1900001800, 0, 1890000000, 1890000001);
-                INSERT INTO appointments VALUES (
-                    12, '85c188a8-9068-47d5-a5a8-22c32d078756', 7, 'Synthetic Patient', '+70000000000',
-                    'booked', 'synthetic-idempotency-key', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-                    1890000000, 'synthetic-policy-v1', 1890000000, 1890000001, NULL
-                );
-                """
-            )
-        finally:
-            connection.close()
-
-    async def test_dry_run_counts_rows_without_opening_postgres_or_changing_source(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="miniapp-legacy-import-test-") as temp_dir:
-            source = Path(temp_dir) / "synthetic.sqlite3"
-            self.create_synthetic_sqlite(source)
-            before = source.read_bytes()
-
-            with patch("miniapp.import_legacy.asyncpg.connect", new_callable=AsyncMock) as connect:
-                counts = await import_legacy("", source, dry_run=True)
-
-            after = source.read_bytes()
-
-        self.assertEqual(counts, (1, 1))
-        self.assertEqual(after, before)
-        connect.assert_not_awaited()
-
-    async def test_dry_run_rejects_sqlite_without_expected_booking_tables(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="miniapp-legacy-import-test-") as temp_dir:
-            source = Path(temp_dir) / "wrong-schema.sqlite3"
-            connection = sqlite3.connect(source)
-            try:
-                connection.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
-            finally:
-                connection.close()
-
-            with self.assertRaisesRegex(RuntimeError, "ожидаемую схему"):
-                await import_legacy("", source, dry_run=True)
 
 
 class MiniAppSchemaInvariantTestCase(unittest.TestCase):
@@ -608,7 +561,7 @@ class MiniAppPaymentIdempotencyTestCase(unittest.IsolatedAsyncioTestCase):
         )
         service = SimpleNamespace(id=7)
         version = SimpleNamespace(title="Synthetic consultation")
-        session = self.make_session([order, attempt, service, version, attempt], transaction_count=2)
+        session = self.make_session([order, attempt, None, service, version, attempt], transaction_count=2)
         response = Response()
         provider = Mock()
         provider.create_payment = AsyncMock(return_value={
@@ -637,6 +590,47 @@ class MiniAppPaymentIdempotencyTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.create_payment.await_args.kwargs["idempotence_key"], saved_key)
         session.add.assert_not_called()
         queue_reconciliation.assert_awaited_once()
+
+    async def test_attempt_without_provider_id_after_idempotency_window_requires_review(self) -> None:
+        order_id = uuid.uuid4()
+        attempt = SimpleNamespace(
+            id=uuid.uuid4(),
+            order_id=order_id,
+            idempotence_key=uuid.uuid4(),
+            status="creating",
+            provider_payment_id=None,
+            created_at=datetime.now(timezone.utc) - timedelta(hours=25),
+            amount_cents=1250,
+            currency="RUB",
+        )
+        order = SimpleNamespace(
+            id=order_id,
+            client_id=self.user.id,
+            service_id=7,
+            payment_state="unpaid",
+            amount_cents=1250,
+            currency="RUB",
+        )
+        service = SimpleNamespace(id=7)
+        session = self.make_session([order, attempt, None, service], transaction_count=1)
+
+        with patch("miniapp.payments.enqueue_job", new_callable=AsyncMock) as enqueue, patch(
+            "miniapp.payments.YooKassaClient"
+        ) as provider:
+            with self.assertRaises(HTTPException) as raised:
+                await create_payment_endpoint(
+                    order_id,
+                    self.make_request(),
+                    Response(),
+                    self.user,
+                    session,
+                )
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertEqual(attempt.status, "reconciliation")
+        self.assertIsNone(attempt.next_reconcile_at)
+        self.assertEqual(enqueue.await_args.kwargs["job_type"], "admin_payment_review")
+        provider.assert_not_called()
 
 
 class YooKassaClientTestCase(unittest.IsolatedAsyncioTestCase):

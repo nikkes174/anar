@@ -30,7 +30,7 @@ form.addEventListener("submit", async event => {
       headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf.csrf_token },
       body: JSON.stringify({ username, password })
     });
-    window.location.assign("/");
+    window.location.assign("/admin/");
   } catch (error) {
     errorMessage.textContent = error.message;
   } finally {

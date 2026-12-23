@@ -2,75 +2,83 @@
 
 ## Purpose
 
-Описывает публикацию услуг, атомарную запись и оплату. Mini App, публичный сайт и админка используют единое расписание и не могут подтвердить пересекающиеся записи.
+Определяет каталог услуг, видимость свободных интервалов, резерв, оплату и возвраты через PostgreSQL и ЮKassa.
 
 ## ADDED Requirements
 
-### Requirement: Published service prices are authoritative
-The API SHALL return only published service terms and SHALL derive an order price from the current server-side service version.
+### Requirement: Опубликованная цена услуги является достоверной
+API MUST возвращать опубликованные условия услуги и вычислять сумму заказа только по текущей версии услуги на сервере.
 
-#### Scenario: Price is fixed at order creation
-- **WHEN** a client creates an order for a published service
-- **THEN** the order stores the current amount, currency and service terms version
+#### Scenario: Цена меняется после создания заказа
+- **WHEN** администратор публикует новую цену после создания заказа клиентом
+- **THEN** прежний заказ сохраняет изначальные сумму и версию условий
 
-#### Scenario: Service price changes later
-- **WHEN** an administrator changes a service price after an order exists
-- **THEN** the existing order retains its original amount and terms version
+### Requirement: Просмотр доступности не резервирует время
+API MUST показывать свободные будущие интервалы до оплаты и создавать временный резерв только при оформлении заказа.
 
-### Requirement: Shared availability contains only free windows
-The API SHALL return only future, published and unoccupied availability without exposing another client's identity or booking details.
+#### Scenario: Клиент просматривает календарь
+- **WHEN** авторизованный клиент запрашивает доступность или расписание
+- **THEN** заказ и резервирование не создаются
 
-#### Scenario: Unpaid visitor requests a calendar
-- **WHEN** an authenticated Mini App client or the existing site requests availability
-- **THEN** both entry points read the same calendar and receive the same free windows
+### Requirement: Активные резервы не пересекаются
+База данных MUST запрещать пересечение активных резервов одного специалиста.
 
-### Requirement: Reservations are atomic and expire safely
-The system SHALL reserve a selected interval for a bounded time and SHALL prevent concurrent reservations or confirmed bookings from overlapping.
+#### Scenario: Клиенты одновременно резервируют интервал
+- **WHEN** несколько транзакций запрашивают одно или пересекающееся время
+- **THEN** успешно завершается не более одной транзакции, остальные получают безопасный конфликт
 
-#### Scenario: Two clients reserve one interval concurrently
-- **WHEN** two transactions try to reserve the same or overlapping interval
-- **THEN** at most one reservation succeeds and the losing client is told to refresh availability
+### Requirement: Просроченный неоплаченный резерв освобождается
+Просроченный резерв MUST перестать считаться занятым и MUST освобождаться при создании конфликтующего резерва или обработке worker.
 
-#### Scenario: Reservation expires with uncertain payment
-- **WHEN** a reservation expires while its payment state is unknown
-- **THEN** the slot remains protected until provider reconciliation resolves the payment
+#### Scenario: Провайдер подтверждает pending после срока резерва
+- **WHEN** ЮKassa сообщает, что платёж ещё pending или отменён после срока резерва
+- **THEN** неоплаченный резерв освобождается и больше не блокирует интервал
 
-### Requirement: A paid order confirms a still-available booking
-The system SHALL confirm a reserved booking only after provider-confirmed payment and SHALL retain a paid order if the interval is no longer available.
+#### Scenario: Результат провайдера неизвестен
+- **WHEN** сеть или неопределённый результат не позволяют проверить платёж
+- **THEN** worker повторяет сверку, старый заказ сохраняется, а просроченный интервал не считается активным резервом
 
-#### Scenario: Payment succeeds for a valid reservation
-- **WHEN** a provider-confirmed successful payment belongs to an unexpired reservation
-- **THEN** the order and consultation are committed once and the client is granted access
+#### Scenario: Поздняя оплата после бронирования интервала другим клиентом
+- **WHEN** платёж проходит после того, как освобождённое время занял другой клиент
+- **THEN** платёж и доступ в кабинет записываются один раз, заказ отправляется администратору на согласование времени без двойной записи
 
-#### Scenario: Payment succeeds after the slot was occupied
-- **WHEN** provider confirmation arrives after the interval was released and booked by another client
-- **THEN** the paid order and access remain recorded, no second booking is created, and an administrator reconciliation task is queued
+### Requirement: Попытка оплаты идемпотентна в пределах окна повтора провайдера
+Система MUST переиспользовать сохранённый Idempotence-Key неопределённой попытки и MUST NOT создавать новую попытку, пока прежний платёж может быть активен.
 
-### Requirement: Payment attempts are idempotent and provider verified
-The system SHALL reuse an eligible payment attempt and SHALL accept success only after verifying the provider object, shop, amount, currency, order and external payment identifier.
+#### Scenario: Ответ создания потерян в пределах 24 часов
+- **WHEN** клиент или worker повторяет попытку без сохранённого provider ID до истечения окна идемпотентности
+- **THEN** повторяются тот же запрос и Idempotence-Key, а ответ провайдера сохраняется
 
-#### Scenario: Client repeats payment creation
-- **WHEN** a client retries an order with an eligible payment attempt
-- **THEN** the API returns that attempt instead of creating a duplicate provider payment
+#### Scenario: Ответ создания потерян после 24 часов
+- **WHEN** у попытки нет provider ID и срок идемпотентности истёк
+- **THEN** автоматическое создание останавливается, администратору ставится задача сверки
 
-#### Scenario: User returns from payment page
-- **WHEN** a client opens the configured return URL before the provider confirms success
-- **THEN** the order remains pending and cabinet access is not granted
+#### Scenario: Клиент повторяет оплату после отмены провайдером
+- **WHEN** прежняя попытка подтверждённо отменена, а интервал остаётся свободным
+- **THEN** сервер создаёт новую попытку с новым ключом и безопасно резервирует время повторно
 
-#### Scenario: Duplicate or forged webhook
-- **WHEN** a webhook is repeated, stale, forged or mismatched to the order
-- **THEN** it cannot grant access, confirm a booking or create duplicate financial effects
+#### Scenario: Клиент повторяет оплату после занятия интервала
+- **WHEN** прежний интервал уже занят или закрыт
+- **THEN** API отклоняет повтор оплаты старого заказа и не создаёт новый платёж провайдера
 
-### Requirement: Financial events and refunds preserve history
-The system SHALL retain payment and refund events independently of the current order state and SHALL not allow manual success without provider confirmation.
+### Requirement: Подтверждённый статус провайдера применяется один раз
+API MUST проверить платёж, metadata заказа, сумму и валюту до изменения статуса оплаты, grants, брони, финансовых событий или jobs.
 
-#### Scenario: Confirmed refund arrives more than once
-- **WHEN** the same refund notification is delivered repeatedly
-- **THEN** one refund event is recorded and totals and access are updated at most once
+#### Scenario: Повторный webhook или подтверждение worker
+- **WHEN** один успешный платёж проверяется webhook, worker, status request или администратором повторно
+- **THEN** транзакция создаёт одно платёжное событие и единственный набор grants, брони и jobs
 
-### Requirement: The legacy site uses the shared calendar
-The existing public booking and administrative entry points SHALL use the same source of availability and booking constraints as the Mini App.
+#### Scenario: Webhook обработан
+- **WHEN** принятый webhook сверен с данными провайдера
+- **THEN** API возвращает HTTP 200
 
-#### Scenario: Existing site books a window
-- **WHEN** a visitor creates or an administrator changes a booking through the existing site
-- **THEN** the change is applied to the shared calendar and is immediately reflected in the Mini App
+### Requirement: Возвраты надёжно сверяются и отзывают grants только своего заказа
+Система MUST повторно проверять pending возвраты и отзывать доступ только после полного подтверждённого возврата соответствующего заказа.
+
+#### Scenario: Полный возврат
+- **WHEN** сумма подтверждённых возвратов достигает суммы заказа
+- **THEN** отзываются только grants и активные действия, связанные с этим заказом
+
+#### Scenario: Частичный возврат
+- **WHEN** провайдер подтверждает возврат меньше полной суммы заказа
+- **THEN** обновляется финансовая сумма, активные grants остаются

@@ -2,53 +2,60 @@
 
 ## Purpose
 
-Определяет долговечную очередь для платежной сверки, сроков резервов и уведомлений. Фоновые операции продолжаются и безопасно восстанавливаются независимо от процесса API.
+Определяет PostgreSQL job queue, повторную сверку платежей/возвратов, напоминания и Telegram delivery.
 
 ## ADDED Requirements
 
-### Requirement: Critical jobs are durable and deduplicated
-The system SHALL persist critical background jobs with an idempotency key and SHALL create them atomically with their business event or through a transactional outbox.
+### Requirement: Важные задания сохраняются и дедуплицируются
+Worker MUST записывать важные задания с idempotency key и MUST восстанавливать их после перезапуска процесса.
 
-#### Scenario: API restarts after scheduling a job
-- **WHEN** the API commits an order event and then restarts before a worker handles its job
-- **THEN** the job remains available for processing after restart
+#### Scenario: Worker останавливается после получения задания
+- **WHEN** worker останавливается до завершения полученного задания
+- **THEN** другой worker получает его после истечения ограниченного lease
 
-### Requirement: Workers claim jobs with bounded leases
-The worker SHALL claim ready jobs transactionally, use a bounded lease, and reclaim abandoned jobs after a process stops.
+### Requirement: Задание фиксируется до сетевого вызова
+Worker MUST освободить блокировки базы до обращения к Telegram или ЮKassa.
 
-#### Scenario: Worker stops while holding a job
-- **WHEN** a worker stops before completing a claimed job
-- **THEN** another worker can claim the job after its lease expires
+#### Scenario: Внешний вызов работает долго
+- **WHEN** задание вызывает внешний сервис по сети
+- **THEN** блокировка строки БД не удерживается на протяжении вызова
 
-#### Scenario: Worker performs a network call
-- **WHEN** a job requires Telegram or payment-provider network access
-- **THEN** the database claim is committed before the network call and is not held open during that call
+### Requirement: Сверка платежей и возвратов повторяется
+Для pending или неизвестного статуса провайдера MUST планироваться следующая сверка, даже если такой статус уже был записан.
 
-### Requirement: Retries are bounded and safe
-The worker SHALL apply delayed backoff, maximum attempts and idempotent handlers for transient failures.
+#### Scenario: Статус ЮKassa остаётся pending
+- **WHEN** повторная проверка возвращает прежний pending статус
+- **THEN** ставится следующая сверка без дублирования финансовых эффектов
 
-#### Scenario: External service is temporarily unavailable
-- **WHEN** Telegram, YooKassa or the network returns a transient failure
-- **THEN** the job is retried later within its configured attempt limit and the error is recorded
+#### Scenario: Возврат остаётся pending
+- **WHEN** возврат не завершён или его состояние неизвестно
+- **THEN** он проверяется повторно с сохранённым refund idempotency key
 
-#### Scenario: Completed job is delivered again
-- **WHEN** a duplicate or late job with an already-completed idempotency key is claimed
-- **THEN** it does not repeat a completed business effect or confirmed delivery
+### Requirement: Ошибки Telegram имеют разные исходы
+Worker MUST различать временный отказ, окончательный отказ и неопределённый результат доставки.
 
-### Requirement: Stale reminders are not sent
-The worker SHALL recheck current appointment/program state and due time before sending a reminder, and SHALL record Telegram delivery failures for administrators.
+#### Scenario: Telegram просит повторить позднее
+- **WHEN** Telegram возвращает RetryAfter
+- **THEN** доставка может быть повторена с ограниченным backoff
 
-#### Scenario: Worker recovers after missed reminders
-- **WHEN** the process restarts after a reminder's appointment was canceled, moved or became too old to notify
-- **THEN** the stale reminder is canceled rather than sent
+#### Scenario: Telegram окончательно отклоняет сообщение
+- **WHEN** Telegram возвращает forbidden или bad-request
+- **THEN** доставка записывается как failed и больше не повторяется
 
-#### Scenario: Bot cannot deliver a message
-- **WHEN** a client blocks the bot or Telegram rejects a delivery
-- **THEN** the worker stores a neutral delivery error for the administrator without logging personal details
+#### Scenario: Результат доставки неизвестен
+- **WHEN** сетевая ошибка или перезапуск worker не позволяют узнать, было ли принято сообщение
+- **THEN** доставка помечается unknown и повторно не отправляется
 
-### Requirement: Notifications remain neutral and optional
-The system SHALL send only non-sensitive operational messages and SHALL respect a client's choice to disable optional organizational notifications.
+### Requirement: Устаревшие напоминания подавляются
+Перед отправкой worker MUST проверить актуальные права пользователя, статус записи/программы, срок и настройки уведомлений.
 
-#### Scenario: Optional notifications are disabled
-- **WHEN** a client disables optional notifications
-- **THEN** the worker suppresses those messages while preserving mandatory payment and booking state
+#### Scenario: Напоминание устарело
+- **WHEN** встречу переносят, программу приостанавливают или завершают либо клиент отключает уведомления
+- **THEN** неактуальное задание подавляется или отменяется
+
+### Requirement: Очередь не зависит от времени жизни API
+Очередь MUST храниться в PostgreSQL и MUST восстанавливать доступные задания после перезапуска API или worker.
+
+#### Scenario: Процесс перезапущен
+- **WHEN** перезапускается FastAPI или worker
+- **THEN** pending jobs, напоминания и состояние сверки остаются доступными в PostgreSQL

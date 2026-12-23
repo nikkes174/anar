@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#FCFAFF">
   <title>Административная панель — ANAR</title>
-  <link rel="stylesheet" href="/assets/admin.css">
-  <script src="/assets/admin.js" defer></script>
-  <script src="/assets/admin-console.js" defer></script>
+  <link rel="stylesheet" href="/admin/assets/admin.css">
+  <script src="/admin/assets/admin.js" defer></script>
+  <script src="/admin/assets/admin-console.js" defer></script>
 </head>
 <body class="admin-page">
   <div class="admin-shell">
@@ -114,6 +114,10 @@
               <button type="submit" class="admin-button admin-button--primary">Показать</button>
             </form>
             <div data-consultation-list></div>
+          </section>
+          <section class="admin-panel">
+            <div class="admin-panel__heading"><div><h2>Запросы клиентов</h2><p class="admin-form-hint">Перенос и отмена применяются из списка консультаций.</p></div></div>
+            <div data-consultation-change-requests></div>
           </section>
         </section>
         <section class="admin-view" data-view="services" hidden>

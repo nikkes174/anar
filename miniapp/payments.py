@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,8 +19,12 @@ from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
 from miniapp.models import (
     AccessGrant,
+    AppSetting,
+    BackgroundJob,
+    AvailabilitySlot,
     BookingReservation,
     Consultation,
+    ConsultationHistory,
     Order,
     PaymentAttempt,
     PaymentEvent,
@@ -29,6 +33,7 @@ from miniapp.models import (
     RefundEvent,
     Service,
     ServiceVersion,
+    TaskInstance,
     User,
 )
 
@@ -154,6 +159,23 @@ async def _queue_reconciliation(session: AsyncSession, attempt: PaymentAttempt, 
     )
 
 
+async def _queue_refund_reconciliation(session: AsyncSession, refund: Refund, run_at: datetime) -> None:
+    await enqueue_job(
+        session,
+        job_type="refund_reconcile",
+        payload={"refund_id": str(refund.id)},
+        run_at=run_at,
+        idempotency_key=f"refund-reconcile:{refund.id}:{int(run_at.timestamp() // 300)}",
+    )
+
+
+def _return_url(settings: CoreSettings, order_id: uuid.UUID) -> str:
+    base = settings.miniapp_url.strip().rstrip("/")
+    if not base or (settings.app_env == "production" and not base.startswith("https://")):
+        raise HTTPException(status_code=503, detail="Адрес возврата оплаты не настроен")
+    return base + "/?" + urlencode({"payment": "return", "order_id": str(order_id)})
+
+
 @router.post("/api/miniapp/orders/{order_id}/payments", status_code=201)
 async def create_payment(
     order_id: uuid.UUID,
@@ -163,9 +185,11 @@ async def create_payment(
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, object]:
     settings: CoreSettings = request.app.state.settings
-    if not settings.yookassa_shop_id or not settings.yookassa_secret_key or not settings.miniapp_url.startswith("https://"):
+    if not settings.yookassa_shop_id or not settings.yookassa_secret_key or not settings.miniapp_url:
         raise HTTPException(status_code=503, detail="Оплата временно недоступна")
+    return_url = _return_url(settings, order_id)
     await session.commit()
+    manual_review = False
     try:
         async with session.begin():
             order = await session.scalar(
@@ -182,11 +206,23 @@ async def create_payment(
                 .limit(1)
                 .with_for_update()
             )
-            if attempt and attempt.status in {"pending", "waiting_for_capture", "succeeded"}:
+            previous_attempt_canceled = attempt is not None and attempt.status == "canceled"
+            if attempt and attempt.provider_payment_id and attempt.status in {"pending", "waiting_for_capture", "succeeded", "reconciliation"}:
                 response.status_code = 200
                 return _attempt_payload(attempt)
             if attempt and attempt.status in {"creating", "reconciliation"} and not attempt.provider_payment_id:
-                attempt.status = "creating"
+                created_at = getattr(attempt, "created_at", None) or _utcnow()
+                if created_at <= _utcnow() - timedelta(hours=24):
+                    attempt.status = "reconciliation"
+                    attempt.next_reconcile_at = None
+                    await enqueue_job(
+                        session, job_type="admin_payment_review",
+                        payload={"order_id": str(order.id), "payment_attempt_id": str(attempt.id)},
+                        run_at=_utcnow(), idempotency_key=f"payment-manual-review:{attempt.id}",
+                    )
+                    manual_review = True
+                else:
+                    attempt.status = "creating"
             else:
                 attempt = PaymentAttempt(
                     id=uuid.uuid4(),
@@ -195,28 +231,66 @@ async def create_payment(
                     status="creating",
                     amount_cents=order.amount_cents,
                     currency=order.currency,
+                    created_at=_utcnow(),
                 )
                 session.add(attempt)
+            reservation = await session.scalar(select(BookingReservation).where(BookingReservation.order_id == order.id).with_for_update())
             service = await session.scalar(select(Service).where(Service.id == order.service_id))
-            version = await session.scalar(
-                select(ServiceVersion).where(ServiceVersion.service_id == order.service_id, ServiceVersion.version == order.service_version)
-            )
-            if service is None or version is None:
-                raise HTTPException(status_code=409, detail="Условия заказа недоступны")
-            await session.flush()
-            attempt_id = attempt.id
-            idempotence_key = attempt.idempotence_key
-            title = version.title
-            amount_cents = order.amount_cents
-            currency = order.currency
-            order_for_provider = order
-            await _queue_reconciliation(session, attempt, _utcnow() + timedelta(minutes=1))
+            retry_after_cancel = previous_attempt_canceled
+            if reservation is not None and reservation.status != "reserved":
+                if not (reservation.status == "released" and retry_after_cancel and reservation.slot_id is not None):
+                    raise HTTPException(status_code=409, detail="Резерв времени истёк. Выберите свободное время и оформите новый заказ")
+                slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == reservation.slot_id).with_for_update())
+                if slot is None or slot.status != "free" or slot.starts_at <= _utcnow():
+                    raise HTTPException(status_code=409, detail="Время записи уже недоступно. Выберите другой слот")
+                conflict = await session.scalar(select(BookingReservation.id).where(
+                    BookingReservation.id != reservation.id,
+                    BookingReservation.specialist_id == slot.specialist_id,
+                    or_(BookingReservation.status == "booked", and_(BookingReservation.status == "reserved", BookingReservation.expires_at > _utcnow())),
+                    BookingReservation.starts_at < slot.ends_at,
+                    BookingReservation.ends_at > slot.starts_at,
+                ).limit(1))
+                if conflict is not None:
+                    raise HTTPException(status_code=409, detail="Это время уже занято. Выберите другой слот")
+                ttl_setting = await session.get(AppSetting, "booking.reservation_ttl_seconds")
+                ttl_seconds = settings.reservation_ttl_seconds
+                if ttl_setting is not None:
+                    ttl_seconds = int(ttl_setting.setting_value.get("value", ttl_seconds))
+                reservation.status = "reserved"
+                reservation.expires_at = _utcnow() + timedelta(seconds=ttl_seconds)
+                reservation.updated_at = _utcnow()
+                await enqueue_job(
+                    session, job_type="reservation_expire", payload={"reservation_id": str(reservation.id), "order_id": str(order.id)},
+                    run_at=reservation.expires_at, idempotency_key=f"reservation-expire:{reservation.id}:retry:{attempt.id}",
+                )
+            if manual_review:
+                attempt_id = attempt.id
+                idempotence_key = attempt.idempotence_key
+                title = ""
+                amount_cents = order.amount_cents
+                currency = order.currency
+                order_for_provider = order
+            else:
+                version = await session.scalar(
+                    select(ServiceVersion).where(ServiceVersion.service_id == order.service_id, ServiceVersion.version == order.service_version)
+                )
+                if service is None or version is None:
+                    raise HTTPException(status_code=409, detail="Условия заказа недоступны")
+                await session.flush()
+                attempt_id = attempt.id
+                idempotence_key = attempt.idempotence_key
+                title = version.title
+                amount_cents = order.amount_cents
+                currency = order.currency
+                order_for_provider = order
+                await _queue_reconciliation(session, attempt, _utcnow() + timedelta(minutes=1))
         # The provider request is outside a database transaction; repeating it uses the same idempotence key.
     except IntegrityError as error:
         await session.rollback()
         raise HTTPException(status_code=409, detail="Платёж уже создаётся. Обновите состояние заказа") from error
 
-    return_url = settings.miniapp_url.rstrip("/") + "/?" + urlencode({"payment": "return", "order_id": str(order_id)})
+    if manual_review:
+        raise HTTPException(status_code=409, detail="Платёж требует сверки администратором")
     try:
         provider = YooKassaClient(settings)
         payment = await provider.create_payment(
@@ -392,8 +466,6 @@ async def verify_and_apply_payment(settings: CoreSettings, session: AsyncSession
     if metadata.get("order_id") != str(attempt.order_id):
         raise HTTPException(status_code=400, detail="Платёж не относится к заказу")
     status = _payment_state(str(payment.get("status", "")))
-    if status == "reconciliation":
-        raise HTTPException(status_code=400, detail="Неизвестный статус платежа")
 
     await session.commit()
     async with session.begin():
@@ -416,10 +488,14 @@ async def verify_and_apply_payment(settings: CoreSettings, session: AsyncSession
         ).on_conflict_do_nothing(index_elements=[PaymentEvent.provider_event_id]).returning(PaymentEvent.id)
         inserted = (await session.execute(event_statement)).scalar_one_or_none()
         if inserted is None:
+            if status in {"pending", "waiting_for_capture", "reconciliation"}:
+                locked_attempt.status = status
+                locked_attempt.next_reconcile_at = _utcnow() + timedelta(minutes=5)
+                await _queue_reconciliation(session, locked_attempt, locked_attempt.next_reconcile_at)
             return locked_attempt.status
         locked_attempt.status = status
         locked_attempt.updated_at = _utcnow()
-        if status in {"pending", "waiting_for_capture"}:
+        if status in {"pending", "waiting_for_capture", "reconciliation"}:
             locked_attempt.next_reconcile_at = _utcnow() + timedelta(minutes=5)
             await _queue_reconciliation(session, locked_attempt, locked_attempt.next_reconcile_at)
         elif status == "canceled":
@@ -440,20 +516,41 @@ async def verify_and_apply_refund(settings: CoreSettings, session: AsyncSession,
     refund = await session.scalar(select(Refund).where(Refund.id == refund_id))
     if refund is None:
         raise HTTPException(status_code=404, detail="Возврат не найден")
+    refund_created_at = refund.created_at or _utcnow()
+    if not refund.provider_refund_id and refund_created_at <= _utcnow() - timedelta(hours=24):
+        await session.commit()
+        async with session.begin():
+            locked = await session.scalar(select(Refund).where(Refund.id == refund_id).with_for_update())
+            if locked:
+                locked.status = "reconciliation"
+                locked.updated_at = _utcnow()
+                await enqueue_job(
+                    session, job_type="admin_refund_review",
+                    payload={"refund_id": str(locked.id), "order_id": str(locked.order_id)},
+                    run_at=_utcnow(), idempotency_key=f"refund-manual-review:{locked.id}",
+                )
+        return "manual_review"
     provider = YooKassaClient(settings)
+    payment_id: str | None = None
+    if not refund.provider_refund_id:
+        attempt = await session.get(PaymentAttempt, refund.payment_attempt_id)
+        if attempt is None or not attempt.provider_payment_id:
+            raise HTTPException(status_code=409, detail="Возврат не связан с подтверждённым платежом")
+        payment_id = attempt.provider_payment_id
+    await session.commit()
     try:
         if refund.provider_refund_id:
             result = await provider.get_refund(refund.provider_refund_id)
         else:
-            attempt = await session.get(PaymentAttempt, refund.payment_attempt_id)
-            if attempt is None or not attempt.provider_payment_id:
+            if payment_id is None:
                 raise YooKassaError("Нет исходной попытки оплаты")
-            result = await provider.create_refund(payment_id=attempt.provider_payment_id, amount_cents=refund.amount_cents,
+            result = await provider.create_refund(payment_id=payment_id, amount_cents=refund.amount_cents,
                                                  order_id=refund.order_id, idempotence_key=refund.idempotence_key)
-            if result.get("id"):
-                refund.provider_refund_id = str(result["id"])
-                await session.commit()
-                result = await provider.get_refund(refund.provider_refund_id)
+            if not result.get("id"):
+                raise YooKassaError("ЮKassa не вернула идентификатор возврата")
+            refund.provider_refund_id = str(result["id"])
+            await session.commit()
+            result = await provider.get_refund(refund.provider_refund_id)
     except YooKassaError as error:
         await session.commit()
         async with session.begin():
@@ -461,6 +558,7 @@ async def verify_and_apply_refund(settings: CoreSettings, session: AsyncSession,
             if locked:
                 locked.status = "reconciliation"
                 locked.updated_at = _utcnow()
+                await _queue_refund_reconciliation(session, locked, _utcnow() + timedelta(minutes=5))
         raise HTTPException(status_code=503, detail="Статус возврата проверяется повторно") from error
     try:
         amount_cents = _amount_cents(result.get("amount", {}).get("value"))
@@ -489,6 +587,8 @@ async def verify_and_apply_refund(settings: CoreSettings, session: AsyncSession,
         ).on_conflict_do_nothing(index_elements=[RefundEvent.provider_event_id]).returning(RefundEvent.id)
         inserted = (await session.execute(statement)).scalar_one_or_none()
         if inserted is None:
+            if locked.status in {"pending", "reconciliation"}:
+                await _queue_refund_reconciliation(session, locked, _utcnow() + timedelta(minutes=5))
             return locked.status
         locked.status = status
         locked.updated_at = _utcnow()
@@ -497,7 +597,38 @@ async def verify_and_apply_refund(settings: CoreSettings, session: AsyncSession,
             order.payment_state = "refunded" if int(total or 0) + locked.amount_cents >= order.amount_cents else "partial_refund"
             order.updated_at = _utcnow()
             if order.payment_state == "refunded":
+                service = await session.get(Service, order.service_id)
+                if order.service_state not in {"done", "completed"}:
+                    order.service_state = "terminated" if service and service.service_type == "accompaniment" else "canceled"
                 await session.execute(AccessGrant.__table__.update().where(AccessGrant.order_id == order.id, AccessGrant.status == "active").values(status="revoked", revoked_at=_utcnow()))
+                program = await session.scalar(select(Program).where(Program.order_id == order.id).with_for_update())
+                if program is not None:
+                    program.status = "refunded"
+                    program.updated_at = _utcnow()
+                    task_ids = (await session.scalars(select(TaskInstance.id).where(TaskInstance.program_id == program.id))).all()
+                    await session.execute(
+                        update(BackgroundJob).where(
+                            BackgroundJob.status.in_(("pending", "retry")),
+                            or_(
+                                BackgroundJob.payload["program_id"].astext == str(program.id),
+                                BackgroundJob.payload["task_id"].astext.in_([str(item) for item in task_ids]) if task_ids else False,
+                            ),
+                        ).values(status="canceled", updated_at=_utcnow(), last_error="Отменено после возврата заказа")
+                    )
+                consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
+                if consultation is not None and consultation.status not in {"done", "no_show", "canceled"}:
+                    old_reservation_id = consultation.reservation_id
+                    reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == old_reservation_id).with_for_update()) if old_reservation_id else None
+                    if reservation is not None and reservation.status in {"reserved", "booked"}:
+                        reservation.status = "released"
+                        reservation.expires_at = None
+                    consultation.status = "canceled"
+                    session.add(ConsultationHistory(
+                        consultation_id=consultation.id, action="canceled", old_reservation_id=old_reservation_id,
+                        detail={"reason": "order_refunded"},
+                    ))
+        elif status in {"pending", "reconciliation"}:
+            await _queue_refund_reconciliation(session, locked, _utcnow() + timedelta(minutes=5))
     return status
 
 
@@ -507,16 +638,28 @@ async def reconcile_payment_attempt(settings: CoreSettings, session: AsyncSessio
         raise HTTPException(status_code=404, detail="Попытка оплаты не найдена")
     if attempt.provider_payment_id:
         return await verify_and_apply_payment(settings, session, attempt.id, event_type)
-    if not settings.miniapp_url.startswith("https://"):
-        raise HTTPException(status_code=503, detail="Адрес возврата оплаты не настроен")
     order = await session.scalar(select(Order).where(Order.id == attempt.order_id))
     if order is None:
         raise HTTPException(status_code=404, detail="Заказ не найден")
     version = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == order.service_id, ServiceVersion.version == order.service_version))
     if version is None:
         raise HTTPException(status_code=409, detail="Условия заказа недоступны")
+    if (attempt.created_at or _utcnow()) <= _utcnow() - timedelta(hours=24):
+        await session.commit()
+        async with session.begin():
+            locked = await session.scalar(select(PaymentAttempt).where(PaymentAttempt.id == attempt.id).with_for_update())
+            if locked:
+                locked.status = "reconciliation"
+                locked.next_reconcile_at = None
+                await enqueue_job(
+                    session, job_type="admin_payment_review",
+                    payload={"order_id": str(order.id), "payment_attempt_id": str(locked.id)},
+                    run_at=_utcnow(), idempotency_key=f"payment-manual-review:{locked.id}",
+                )
+        return "manual_review"
     provider = YooKassaClient(settings)
-    return_url = settings.miniapp_url.rstrip("/") + "/?" + urlencode({"payment": "return", "order_id": str(order.id)})
+    return_url = _return_url(settings, order.id)
+    await session.commit()
     try:
         result = await provider.create_payment(order=order, title=version.title, return_url=return_url, idempotence_key=attempt.idempotence_key)
         if result.get("metadata", {}).get("order_id") != str(order.id):
@@ -582,7 +725,7 @@ async def payment_status(order_id: uuid.UUID, request: Request, user: User = Dep
     return {"order_id": str(order.id), "payment_status": order.payment_state, "attempt": _attempt_payload(attempt)}
 
 
-@router.post(WEBHOOK_PATH, status_code=202)
+@router.post(WEBHOOK_PATH, status_code=200)
 async def yookassa_webhook(payload: dict, request: Request, session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     event_type = payload.get("event")
     obj = payload.get("object")

@@ -1,18 +1,4 @@
-# Анар · Замена фоновой анимации ДНК
-
-Выполни изменения в существующем Flask-проекте. Ниже полная реализация. Сохрани локальные правки пользователя. Не меняй маршруты, текст, логику записи, админку, зависимости, README и fronted/example.html.
-
-## Как применить
-
-1. Из корня проекта проверь git status и git diff для fronted/site.js и fronted/styles.css. Если вместе с заданием есть anar-dna.patch, выполни `git apply --check -- путь/к/anar-dna.patch`. При успехе выполни `git apply -- путь/к/anar-dna.patch` и переходи к проверкам. Блоки ниже повторно не добавляй.
-2. При отсутствии патча или несовпадении с локальным кодом перенеси оба блока ниже. Удали старый рендер пузырьков, его обработчики и цикл анимации. Сохрани остальной код. Не используй reset, checkout, restore или принудительное применение патча.
-3. Должен остаться один вызов `initDnaBackground();` сразу после заполнения `root.innerHTML`. Один слой внутри #site-root покрывает весь документ. Сохрани координаты спиралей относительно контента. При прокрутке открываются новые спирали. Не добавляй fixed, sticky, поправки на scrollY или генерацию фигур при scroll.
-
-## fronted/site.js
-
-Замени всю прежнюю функцию initDnaBackground внутри существующей IIFE. Сохрани завершающее `})();` файла. Если локально имя изменилось, замени соответствующий инициализатор и его вызов.
-
-```js
+(() => {
   function initDnaBackground() {
     if (document.getElementById("dna-background-global")) return;
 
@@ -115,7 +101,7 @@
     }
 
     function render(dt) {
-      const follow = pointer.active && !reduced.matches && !document.body.classList.contains("is-locked");
+      const follow = pointer.active && !reduced.matches;
       const ease = 1 - Math.exp(-7 * dt);
       for (const m of visible) {
         let x = 0, y = 0, glow = 0;
@@ -212,13 +198,7 @@
       let start = 0;
       if (hero) {
         const top = hero.getBoundingClientRect().top - layer.getBoundingClientRect().top;
-        const h = hero.offsetHeight;
-        place(width * (mobile ? 0.81 : 0.79), top + h * 0.48,
-          mobile ? 182 : Math.min(350, width * 0.31), 0.48, mobile ? 0.35 : 0.49, 1);
-        place(width * (mobile ? 0.12 : 0.53), top + h * 0.77,
-          mobile ? 114 : 168, -0.56, 0.25, 2);
-        if (!mobile) place(width * 0.93, top + h * 0.18, 132, -0.4, 0.32, 3);
-        start = top + h;
+        start = top + hero.offsetHeight;
       }
       const step = mobile ? 228 : 345;
       for (let row = 0; start + step * (row + 0.35) < height; row++) {
@@ -263,68 +243,5 @@
     layout();
   }
 
-```
-
-## fronted/styles.css
-
-Замени правила старого слоя ДНК вместе с относящимися к нему правилами порядка слоёв. Удали прежний мобильный opacity для #dna-background-global. В версии main заменяемый участок начинается с #dna-background-global и заканчивается перед вторым правилом .hero__art с position: absolute. Сохрани это второе правило и стили самого баннера. Учитывай локальные изменения, не дублируй селекторы с теми же свойствами.
-
-```css
-#site-root {
-  position: relative;
-  isolation: isolate;
-}
-
-#dna-background-global {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  overflow: hidden;
-  pointer-events: none;
-  user-select: none;
-}
-
-#dna-background-global canvas {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  max-width: none;
-}
-
-/* Keep the motifs visible through large panels, including on narrow screens. */
-#site-root .service-card,
-#site-root .approach-card:not(:nth-child(2)),
-#site-root .principle {
-  background: linear-gradient(145deg, #fdfbffcc, #ede3f785);
-}
-
-.hero__art {
-  z-index: 0;
-}
-
-.hero__content,
-main > .content,
-main > section > .content,
-main > section.content,
-.footer-grid {
-  position: relative;
-  z-index: 2;
-}
-
-.page-main > div.content {
-  z-index: auto;
-}
-
-.page-main > div.content > :not(.section--black),
-.page-main > div.content > .section--black > .content {
-  position: relative;
-  z-index: 2;
-}
-```
-
-## Проверки перед сдачей
-
-- Выполни `node --check fronted/site.js` и `git diff --check`. Запусти `uv run main.py` и проверь в браузере /, /uslugi/, /prajs/, /obo-mne/ на ширинах 390 и 1440 px.
-- Вверху, в середине и внизу видны разные двойные спирали с поперечинами. При прокрутке на 500 px первая спираль уходит вверх вместе со своим участком документа. При возврате она на том же месте с учётом лёгкого плавания. Её положение можно проверить по неизменному значению style.top у первого canvas. По вертикали нет пустых экранов из-за непрозрачных секций.
-- Убедись, что возле мыши спираль плавно отклоняется и становится контрастнее. Проверь возврат при уходе курсора, неподвижный фон при prefers-reduced-motion и отсутствие горизонтальной прокрутки.
-- Раскрой FAQ и подробности услуги. Высота слоя должна соответствовать #site-root. Проверь открытие и закрытие записи без отправки данных. Спирали не перекрывают текст, меню и модальные окна.
-- Верни список изменённых файлов и результаты проверок. Приложи снимки верха, середины и низа страницы, если браузер доступен. Не коммить и не пушь.
+  initDnaBackground();
+})();

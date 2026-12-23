@@ -27,6 +27,7 @@ from miniapp.models import (
     BookingReservation,
     CheckIn,
     Consultation,
+    ConsultationChangeRequest,
     ConsultationHistory,
     ConsentVersion,
     NotificationDelivery,
@@ -145,6 +146,10 @@ class StartProgramPayload(BaseModel):
 
 class ProgramReviewPayload(BaseModel):
     next_review_at: datetime | None = None
+
+
+class ChangeRequestStatusPayload(BaseModel):
+    status: str = Field(pattern="^rejected$")
 
 
 class TaskPayload(BaseModel):
@@ -508,6 +513,43 @@ async def legacy_admin_appointment_detail(consultation_id: uuid.UUID, request: R
     return _legacy_appointment(item, reservation, _zone(request.app.state.settings.clinic_timezone))
 
 
+@router.get("/consultation-change-requests")
+async def consultation_change_requests(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    rows = (await session.execute(
+        select(ConsultationChangeRequest, Consultation, User)
+        .join(Consultation, Consultation.id == ConsultationChangeRequest.consultation_id)
+        .outerjoin(User, User.id == ConsultationChangeRequest.client_id)
+        .where(ConsultationChangeRequest.status == "pending")
+        .order_by(ConsultationChangeRequest.created_at)
+        .limit(200)
+    )).all()
+    return {"requests": [{
+        "id": str(change.id), "consultation_id": str(consultation.id), "client_id": change.client_id,
+        "client_name": " ".join(part for part in ((user.first_name if user else None), (user.last_name if user else None)) if part),
+        "request_type": change.request_type, "status": change.status,
+        "created_at": change.created_at.isoformat() if change.created_at else None,
+    } for change, consultation, user in rows]}
+
+
+@router.patch("/consultation-change-requests/{change_request_id}")
+async def reject_consultation_change_request(change_request_id: uuid.UUID, payload: ChangeRequestStatusPayload,
+                                             admin: AdminUser = Depends(require_admin_csrf),
+                                             session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    change = await session.scalar(select(ConsultationChangeRequest).where(
+        ConsultationChangeRequest.id == change_request_id,
+    ).with_for_update())
+    if change is None or change.status != "pending":
+        raise HTTPException(status_code=404, detail="Активный запрос не найден")
+    change.status = payload.status
+    change.reviewed_by_admin_id = admin.id
+    change.reviewed_at = _utcnow()
+    _audit(session, admin, "consultation.change_request.rejected", "consultation_change_request", str(change.id), {"request_type": change.request_type})
+    await session.commit()
+    return {"id": str(change.id), "status": change.status}
+
+
 @router.post("/appointments/{consultation_id}/cancel")
 async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: AdminUser = Depends(require_admin_csrf),
                               session: AsyncSession = Depends(get_session)) -> dict[str, object]:
@@ -535,6 +577,11 @@ async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: 
             order.service_state = "canceled"
             order.updated_at = _utcnow()
     session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action="canceled", old_reservation_id=item.reservation_id, detail={"reopen_slot": reopen}))
+    await session.execute(update(ConsultationChangeRequest).where(
+        ConsultationChangeRequest.consultation_id == item.id,
+        ConsultationChangeRequest.request_type == "cancel",
+        ConsultationChangeRequest.status == "pending",
+    ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
     await session.execute(update(BackgroundJob).where(BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id)).values(status="canceled", updated_at=_utcnow()))
     _audit(session, admin, "consultation.cancel", "consultation", str(item.id), {"reopen_slot": reopen})
     await session.commit()
@@ -554,6 +601,12 @@ async def update_consultation_status(consultation_id: uuid.UUID, payload: Consul
         if reservation and reservation.status in {"booked", "reserved"}:
             reservation.status = "canceled"
             reservation.expires_at = None
+    if payload.status == "canceled":
+        await session.execute(update(ConsultationChangeRequest).where(
+            ConsultationChangeRequest.consultation_id == item.id,
+            ConsultationChangeRequest.request_type == "cancel",
+            ConsultationChangeRequest.status == "pending",
+        ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
     item.status = payload.status
     item.updated_at = _utcnow()
     if item.order_id:
@@ -577,8 +630,16 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update())
     if slot is None or slot.status != "free" or slot.starts_at <= _utcnow():
         raise HTTPException(status_code=409, detail="Новое время недоступно")
+    await session.execute(update(BookingReservation).where(
+        BookingReservation.specialist_id == slot.specialist_id,
+        BookingReservation.status == "reserved",
+        BookingReservation.expires_at <= _utcnow(),
+        BookingReservation.starts_at < slot.ends_at,
+        BookingReservation.ends_at > slot.starts_at,
+    ).values(status="released", expires_at=None))
     overlap = await session.scalar(select(BookingReservation.id).where(BookingReservation.specialist_id == slot.specialist_id,
-        BookingReservation.status.in_(("reserved", "booked")), BookingReservation.starts_at < slot.ends_at, BookingReservation.ends_at > slot.starts_at).limit(1))
+        or_(BookingReservation.status == "booked", and_(BookingReservation.status == "reserved", BookingReservation.expires_at > _utcnow())),
+        BookingReservation.starts_at < slot.ends_at, BookingReservation.ends_at > slot.starts_at).limit(1))
     if overlap:
         raise HTTPException(status_code=409, detail="Новое время уже занято")
     old_id = item.reservation_id
@@ -597,6 +658,11 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
         item.meeting_instructions = payload.meeting_instructions.strip()
     item.updated_at = _utcnow()
     session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action="moved", old_reservation_id=old_id, new_reservation_id=new_reservation.id))
+    await session.execute(update(ConsultationChangeRequest).where(
+        ConsultationChangeRequest.consultation_id == item.id,
+        ConsultationChangeRequest.request_type == "reschedule",
+        ConsultationChangeRequest.status == "pending",
+    ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
     await session.execute(update(BackgroundJob).where(BackgroundJob.status.in_(("pending", "retry")),
         BackgroundJob.payload["consultation_id"].astext == str(item.id)).values(status="canceled", updated_at=_utcnow()))
     for hours in (24, 1):
@@ -834,12 +900,19 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload, adm
     program.ends_on = payload.starts_on + timedelta(days=program.duration_days - 1)
     program.status = "active"
     program.updated_at = _utcnow()
+    order = await session.get(Order, program.order_id)
+    if order is not None:
+        order.service_state = "active"
+        order.updated_at = _utcnow()
     templates = (await session.scalars(select(TaskTemplate).where(TaskTemplate.active.is_(True)).order_by(TaskTemplate.due_offset_days))).all()
     for template in templates:
         due = datetime.combine(payload.starts_on + timedelta(days=template.due_offset_days), time(hour=12), tzinfo=timezone.utc)
         recurrence = template.recurrence_days or 0
         while due.date() <= program.ends_on:
-            session.add(TaskInstance(program_id=program.id, template_id=template.id, title=template.title, description=template.description, due_at=due, status="pending"))
+            task = TaskInstance(id=uuid.uuid4(), program_id=program.id, template_id=template.id, title=template.title,
+                                description=template.description, due_at=due, status="pending")
+            session.add(task)
+            await _enqueue_task_reminder(session, task, suffix=f"template:{template.version}")
             if recurrence <= 0:
                 break
             due += timedelta(days=recurrence)
@@ -877,6 +950,10 @@ async def pause_program(program_id: uuid.UUID, admin: AdminUser = Depends(requir
     session.add(PauseInterval(program_id=program.id, starts_on=today, created_by_admin_id=admin.id))
     program.status = "paused"
     program.updated_at = _utcnow()
+    order = await session.get(Order, program.order_id)
+    if order is not None:
+        order.service_state = "paused"
+        order.updated_at = _utcnow()
     await _cancel_program_reminders(session, program.id)
     _audit(session, admin, "program.pause", "program", str(program.id), {"starts_on": today.isoformat()})
     await session.commit()
@@ -910,6 +987,10 @@ async def resume_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
             program.next_review_at += timedelta(days=paused_days)
     program.status = "active"
     program.updated_at = _utcnow()
+    order = await session.get(Order, program.order_id)
+    if order is not None:
+        order.service_state = "active"
+        order.updated_at = _utcnow()
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id == program.id, TaskInstance.status == "pending"))).all()
     for task in tasks:
         await _enqueue_task_reminder(session, task, suffix=f"resume:{pause.id}")
@@ -946,6 +1027,10 @@ async def finish_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
     await _cancel_program_reminders(session, program.id)
     program.status = "completed"
     program.updated_at = _utcnow()
+    order = await session.get(Order, program.order_id)
+    if order is not None:
+        order.service_state = "completed"
+        order.updated_at = _utcnow()
     _audit(session, admin, "program.finish", "program", str(program.id))
     await session.commit()
     return {"id": str(program.id), "status": program.status}
@@ -1009,10 +1094,12 @@ async def update_task_template(template_id: uuid.UUID, payload: TaskTemplatePayl
 
 
 @router.post("/programs/{program_id}/tasks", status_code=201)
-async def create_program_task(program_id: uuid.UUID, payload: TaskPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def create_program_task(program_id: uuid.UUID, payload: TaskPayload, request: Request,
+                              admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     program = await session.get(Program, program_id)
-    if not program or program.status in {"completed", "stopped"}:
+    today = _utcnow().astimezone(_zone(request.app.state.settings.clinic_timezone)).date()
+    if not program or program.status != "active" or (program.ends_on is not None and program.ends_on < today):
         raise HTTPException(status_code=404, detail="Активная программа не найдена")
     if payload.due_at.tzinfo is None:
         raise HTTPException(status_code=400, detail="Срок задачи должен содержать часовой пояс")
@@ -1028,7 +1115,7 @@ async def create_program_task(program_id: uuid.UUID, payload: TaskPayload, admin
 async def program_checkins(program_id: uuid.UUID, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     rows = (await session.scalars(select(CheckIn).where(CheckIn.program_id == program_id).order_by(CheckIn.week_number))).all()
-    return {"check_ins": [{"id": str(row.id), "week_number": row.week_number, "completion_note": row.completion_note, "obstacles": row.obstacles,
+    return {"check_ins": [{"id": str(row.id), "week_number": row.week_number, "completion_status": row.completion_status, "obstacle_type": row.obstacle_type,
                            "needs_discussion": row.needs_discussion, "needs_materials": row.needs_materials, "created_at": row.created_at.isoformat()} for row in rows]}
 
 
@@ -1043,7 +1130,8 @@ async def program_tasks(program_id: uuid.UUID, admin: AdminUser = Depends(curren
 
 
 @router.patch("/tasks/{task_id}")
-async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayload, request: Request,
+                              admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     values = payload.model_dump(exclude_unset=True)
     if not values:
@@ -1051,6 +1139,10 @@ async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayloa
     task = await session.scalar(select(TaskInstance).where(TaskInstance.id == task_id).with_for_update())
     if task is None:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+    program = await session.get(Program, task.program_id)
+    today = _utcnow().astimezone(_zone(request.app.state.settings.clinic_timezone)).date()
+    if program is None or program.status != "active" or (program.ends_on is not None and program.ends_on < today):
+        raise HTTPException(status_code=409, detail="Задача относится к завершённому сопровождению")
     before = {"title": task.title, "due_at": task.due_at.isoformat(), "status": task.status}
     changed_status = False
     if "title" in values and values["title"] is not None:
