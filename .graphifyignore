@@ -1,0 +1,49 @@
+# Local and generated environments
+.git
+.venv
+.uv-tools
+.uv-cache
+.npm-cache
+.npm-tools
+__pycache__
+node_modules
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.tox
+dist
+build
+graphify-out
+.agents
+.codex
+openspec
+
+# Secrets and local configuration
+.env
+.env.*
+*.env
+**/*secret*
+**/*credential*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Databases, exports, and patient data
+*.db
+*.db-*
+*.sqlite*
+*.csv
+*.jsonl
+*.bak
+*.backup
+backups
+uploads
+instance
+
+# Temporary and log files
+*.tmp
+*.temp
+*.log
+*.swp
+*.swo

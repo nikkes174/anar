@@ -1,0 +1,42 @@
+schema: spec-driven
+
+context: |
+  Language: Russian
+  All artifacts must be written in Russian.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+  Проект: anar — персональный медицинский сайт врача.
+  Фактическая архитектура на момент настройки:
+  - Python + Flask; зависимости приложения описаны в pyproject.toml и uv.lock.
+  - Публичное приложение создаётся в main.py, использует API записи из backend/booking и отдаёт страницы и ресурсы из fronted/.
+  - Административное приложение создаётся в admin_main.py, использует backend/admin и отдаёт интерфейс из admin_frontend/.
+  - Бизнес-логика записи и администрирования отделена от Flask-маршрутов в backend/booking/service.py и backend/admin/service.py.
+  - SQLite подключается через database.py; версионированные SQL-миграции находятся в migrations/ и запускаются через scripts/migrate.py.
+  - Тесты находятся в tests/.
+  Правила разработки:
+  - Сохранять Flask, SQLite, uv и текущие интерфейсы; не вводить другой стек или runtime-зависимости без прямого указания пользователя.
+  - До значимых изменений использовать Graphify для исследования связей, затем оформить proposal.md, spec.md, design.md и tasks.md на русском языке.
+  - Не менять API, схему БД, бизнес-правила, безопасность и пользовательские сценарии без запроса и согласованной спецификации.
+  - Реализовывать только согласованные задачи, проверять затронутые сценарии и синхронизировать спецификации после завершения.
+skillsScope: project
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing
