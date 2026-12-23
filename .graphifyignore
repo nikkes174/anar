@@ -16,6 +16,7 @@ build
 graphify-out
 .agents
 .codex
+.impeccable
 openspec
 
 # Secrets and local configuration
