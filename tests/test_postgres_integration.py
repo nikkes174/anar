@@ -5,6 +5,7 @@ import json
 import os
 import unittest
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -18,7 +19,7 @@ from miniapp.db import create_engine, create_session_factory
 from miniapp.migrate import _dsn, apply_migrations
 from miniapp.payments import verify_and_apply_payment, verify_and_apply_refund
 from miniapp.cabinet import ConsultationChangePayload, request_consultation_change
-from miniapp.passwords import generate_password_hash
+from tests.test_miniapp_core import signed_init_data
 from miniapp.worker import expire_due_programs
 
 
@@ -51,22 +52,17 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         finally:
             await connection.close()
 
-    async def test_admin_login_and_protected_console_route_use_postgresql(self) -> None:
-        username = f"integration-owner-{uuid.uuid4()}"
-        password = f"synthetic-{uuid.uuid4()}"
-        connection = await asyncpg.connect(_dsn(self.database_url))
-        try:
-            admin_id = await connection.fetchval(
-                "INSERT INTO admin_users(username,password_hash,role,is_active) VALUES($1,$2,'owner',TRUE) RETURNING id",
-                username, generate_password_hash(password),
-            )
-        finally:
-            await connection.close()
+    async def test_telegram_admin_session_and_revocation_use_postgresql(self) -> None:
+        admin_id = uuid.uuid4().int % (2**52) + 1
+        client_id = uuid.uuid4().int % (2**52) + 1
+        bot_token = "123456:synthetic-test-token"
 
         settings = CoreSettings.load({
             "APP_ENV": "testing",
             "SECRET_KEY": "synthetic-admin-test-secret-that-is-long-enough",
             "MINIAPP_DATABASE_URL": self.database_url,
+            "TELEGRAM_BOT_TOKEN": bot_token,
+            "ADM_IDS": str(admin_id),
         })
         app = create_app(settings)
         try:
@@ -74,26 +70,37 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                 denied = await client.get("/api/admin/consultation-change-requests")
                 self.assertEqual(denied.status_code, 401)
 
-                csrf_response = await client.get("/api/admin/auth/csrf")
-                self.assertEqual(csrf_response.status_code, 200)
-                login_response = await client.post(
-                    "/api/admin/auth/login",
-                    json={"username": username, "password": password},
-                    headers={"X-CSRF-Token": csrf_response.json()["csrf_token"]},
-                )
-                self.assertEqual(login_response.status_code, 200)
-                self.assertEqual(login_response.json()["admin"]["id"], admin_id)
+                now = int(datetime.now(timezone.utc).timestamp())
+                async def login(telegram_id: int) -> None:
+                    response = await client.post("/api/miniapp/auth/telegram", json={
+                        "init_data": signed_init_data(bot_token, auth_date=now, user_id=telegram_id)
+                    })
+                    self.assertEqual(response.status_code, 200)
+
+                await login(client_id)
+                self.assertFalse((await client.get("/api/miniapp/bootstrap")).json()["is_admin"])
+                self.assertEqual((await client.get("/api/admin/auth/me")).status_code, 401)
+                client.cookies.clear()
+                await login(admin_id)
+                bootstrap = await client.get("/api/miniapp/bootstrap")
+                self.assertTrue(bootstrap.json()["is_admin"])
+                self.assertIn("anar_core_admin_session", client.cookies)
+                self.assertEqual((await client.get("/api/admin/auth/me")).status_code, 200)
 
                 admin_response = await client.get("/api/admin/consultation-change-requests")
                 self.assertEqual(admin_response.status_code, 200)
                 requests = admin_response.json()["requests"]
                 self.assertIsInstance(requests, list)
                 self.assertTrue(all(item["status"] == "pending" for item in requests))
+                app.state.settings = replace(settings, admin_telegram_ids=())
+                self.assertFalse((await client.get("/api/miniapp/bootstrap")).json()["is_admin"])
+                self.assertEqual((await client.get("/api/admin/auth/me")).status_code, 403)
         finally:
             await app.state.engine.dispose()
             connection = await asyncpg.connect(_dsn(self.database_url))
             try:
-                await connection.execute("DELETE FROM admin_users WHERE id=$1", admin_id)
+                await connection.execute("DELETE FROM admin_users WHERE telegram_user_id=$1", admin_id)
+                await connection.execute("DELETE FROM users WHERE telegram_user_id = ANY($1::bigint[])", [admin_id, client_id])
             finally:
                 await connection.close()
 

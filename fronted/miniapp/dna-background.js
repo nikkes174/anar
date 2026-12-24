@@ -66,9 +66,9 @@
             const a = point(u, side);
             const b = point(stop, side);
             const gradient = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-            gradient.addColorStop(0, front ? "#8952b6" : "#b79ad9");
-            gradient.addColorStop(0.5, front ? "#54257e" : "#c3a1e1");
-            gradient.addColorStop(1, front ? "#905cba" : "#a786cb");
+            gradient.addColorStop(0, front ? "#F7F1FF" : "#D7C2F1");
+            gradient.addColorStop(0.5, front ? "#FFFFFF" : "#E5D6FA");
+            gradient.addColorStop(1, front ? "#E9D9FF" : "#C9AFE9");
             ctx.beginPath();
             ctx.moveTo(a.x, a.y);
             const n = Math.ceil((stop - u) * samples);
@@ -86,7 +86,7 @@
       rails(false);
       const pairs = Math.round(turns * 11);
       ctx.lineWidth = 1.65 * weight;
-      ctx.strokeStyle = "#8954b4";
+      ctx.strokeStyle = "#E3D2FA";
       ctx.beginPath();
       for (let i = 0; i < pairs; i++) {
         const u = (i + 0.5) / pairs;
@@ -205,7 +205,7 @@
           const x = width * (col + 0.5 + 0.19 * Math.sin(seed * 2.4)) / columns;
           const y = height * (row + 0.5 + 0.19 * Math.cos(seed * 1.7)) / rows;
           place(x, y, (mobile ? 76 : 110) + (seed % 4) * (mobile ? 12 : 22),
-            Math.sin(seed * 2.1) * 0.85, 0.13 + (seed % 4) * 0.035, seed);
+          Math.sin(seed * 2.1) * 0.85, 0.18 + (seed % 4) * 0.04, seed);
         }
       }
 
