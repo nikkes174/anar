@@ -6,10 +6,13 @@
   <meta name="theme-color" content="#28133D">
   <title>Административная панель — ANAR</title>
   <link rel="stylesheet" href="/admin/assets/admin.css">
+  <link rel="stylesheet" href="/admin/assets/telegram-shell.css">
   <link rel="stylesheet" href="/admin/assets/dna-loader.css">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="/admin/assets/telegram-shell.js" defer></script>
   <script src="/admin/assets/dna-loader.js" defer></script>
+  <script src="/admin/assets/admin-controls.js" defer></script>
+  <script src="/admin/assets/admin-schedule.js" defer></script>
   <script src="/admin/assets/admin.js" defer></script>
   <script src="/admin/assets/admin-console.js" defer></script>
 </head>
@@ -58,7 +61,7 @@
           <section class="admin-panel">
             <div class="schedule-toolbar">
               <div class="schedule-mode" role="group" aria-label="Режим календаря"><button type="button" data-mode="day">День</button><button type="button" data-mode="week" class="is-active">Неделя</button><button type="button" data-mode="month">Месяц</button></div>
-              <div class="schedule-period"><button type="button" class="admin-button admin-button--quiet" data-period-prev aria-label="Предыдущий период">‹</button><button type="button" class="admin-button admin-button--quiet" data-period-today>Сегодня</button><button type="button" class="admin-button admin-button--quiet" data-period-next aria-label="Следующий период">›</button><input type="date" data-date-picker aria-label="Выбрать дату"></div>
+              <div class="schedule-period"><button type="button" class="admin-button admin-button--quiet" data-period-prev aria-label="Предыдущий период">‹</button><button type="button" class="admin-button admin-button--quiet" data-period-today>Сегодня</button><button type="button" class="admin-button admin-button--quiet" data-period-next aria-label="Следующий период">›</button><button type="button" class="admin-button admin-date-trigger" data-date-picker aria-label="Выбрать дату"></button></div>
               <button type="button" class="admin-button admin-button--primary" data-open-add>Добавить время</button>
             </div>
             <p class="schedule-period-label" data-schedule-period-label></p>
@@ -198,38 +201,61 @@
   <dialog class="admin-dialog" data-slot-dialog aria-labelledby="slot-dialog-title">
     <form class="admin-dialog__card" data-slot-form>
       <div class="admin-dialog__heading"><div><p class="admin-eyebrow" data-slot-eyebrow>РАСПИСАНИЕ</p><h2 id="slot-dialog-title" data-slot-title>Добавить время</h2></div><button class="admin-icon-close" type="button" data-close-slot aria-label="Закрыть">×</button></div>
+      <div class="admin-dialog__body" data-dialog-body>
       <div data-add-slot-fields>
         <div class="admin-form-row"><label>Режим<select name="mode" data-slot-mode><option value="single">Один интервал на дату</option><option value="series">Последовательные интервалы</option></select></label></div>
-        <div class="admin-form-row admin-date-add"><label>Дата<input type="date" data-add-date-input aria-describedby="selected-dates-label"></label></div>
+        <div class="admin-form-row admin-date-add"><span class="admin-field-label">Дата</span><button type="button" class="admin-button admin-date-trigger" data-add-date-input aria-describedby="selected-dates-label">Выбрать даты</button></div>
         <div class="admin-date-chip-heading" id="selected-dates-label">Выбранные даты</div>
         <div class="admin-date-chips" data-date-chips></div>
-        <div class="admin-form-row admin-form-row--two"><label>Начало рабочего времени<input type="time" name="start" required></label><label>Окончание рабочего времени<input type="time" name="end" required></label></div>
+        <div class="admin-form-row admin-form-row--two"><div class="admin-time-field" data-time-picker="start"><span class="admin-field-label">Начало рабочего времени</span><div class="admin-time-selects"><select data-time-hour aria-label="Часы начала"></select><span aria-hidden="true">:</span><select data-time-minute aria-label="Минуты начала"></select></div></div><div class="admin-time-field" data-time-picker="end"><span class="admin-field-label">Окончание рабочего времени</span><div class="admin-time-selects"><select data-time-hour aria-label="Часы окончания"></select><span aria-hidden="true">:</span><select data-time-minute aria-label="Минуты окончания"></select></div></div></div>
         <label class="admin-duration" data-duration-field>Продолжительность интервала, минут<input type="number" name="duration_minutes" min="1" max="1440" step="1"></label>
         <div class="admin-preview"><h3>Предварительный список</h3><ul data-slot-preview></ul></div>
       </div>
       <div data-edit-slot-fields hidden>
-        <div class="admin-form-row"><label>Дата<input type="date" name="edit_date" data-edit-date required disabled></label></div>
-        <div class="admin-form-row admin-form-row--two"><label>Начало<input type="time" name="edit_start" data-edit-start required disabled></label><label>Окончание<input type="time" name="edit_end" data-edit-end required disabled></label></div>
+        <div class="admin-form-row admin-date-add"><span class="admin-field-label">Дата</span><button type="button" class="admin-button admin-date-trigger" data-edit-date>Выбрать дату</button></div>
+        <div class="admin-form-row admin-form-row--two"><div class="admin-time-field" data-time-picker="start"><span class="admin-field-label">Начало</span><div class="admin-time-selects"><select data-time-hour aria-label="Часы начала"></select><span aria-hidden="true">:</span><select data-time-minute aria-label="Минуты начала"></select></div></div><div class="admin-time-field" data-time-picker="end"><span class="admin-field-label">Окончание</span><div class="admin-time-selects"><select data-time-hour aria-label="Часы окончания"></select><span aria-hidden="true">:</span><select data-time-minute aria-label="Минуты окончания"></select></div></div></div>
         <label class="admin-toggle"><input type="checkbox" data-edit-available disabled> Интервал открыт для записи</label>
         <p class="admin-form-hint" data-edit-history></p>
         <button type="button" class="admin-button admin-button--danger" data-delete-slot disabled>Удалить интервал</button>
       </div>
       <p class="admin-form-error" data-slot-error role="alert"></p>
-      <div class="admin-dialog__actions"><button type="button" class="admin-button admin-button--quiet" data-close-slot>Отмена</button><button type="submit" class="admin-button admin-button--primary" data-save-slot>Сохранить</button></div>
+      <p class="admin-form-hint" data-slot-validation aria-live="polite"></p>
+      </div>
+      <div class="admin-dialog__actions" data-dialog-actions><button type="button" class="admin-button admin-button--quiet" data-close-slot>Отмена</button><button type="submit" class="admin-button admin-button--primary" data-save-slot>Сохранить</button></div>
     </form>
   </dialog>
 
   <dialog class="admin-dialog" data-appointment-dialog aria-labelledby="appointment-dialog-title">
     <section class="admin-dialog__card">
       <div class="admin-dialog__heading"><div><p class="admin-eyebrow">КАРТОЧКА ЗАПИСИ</p><h2 id="appointment-dialog-title">Данные пациента</h2></div><button class="admin-icon-close" type="button" data-close-appointment aria-label="Закрыть">×</button></div>
+      <div class="admin-dialog__body" data-dialog-body>
       <dl class="appointment-detail"><div><dt>Номер</dt><dd data-detail-id></dd></div><div><dt>Пациент</dt><dd data-detail-name></dd></div><div><dt>Телефон</dt><dd data-detail-phone></dd></div><div><dt>Дата и время</dt><dd data-detail-time></dd></div><div><dt>Создана</dt><dd data-detail-created></dd></div><div><dt>Продолжительность</dt><dd data-detail-duration></dd></div><div><dt>Статус</dt><dd data-detail-status></dd></div></dl>
+      <div class="admin-related-actions" data-appointment-related></div>
       <div class="admin-cancel-panel" data-cancel-panel hidden>
         <p>Отменить эту запись? История сохранится.</p>
         <label><input type="checkbox" data-reopen-slot> Снова открыть время для записи, если оно ещё не прошло</label>
         <div><button type="button" class="admin-button admin-button--quiet" data-cancel-back>Назад</button><button type="button" class="admin-button admin-button--danger" data-confirm-cancel>Подтвердить отмену</button></div>
       </div>
       <p class="admin-form-error" data-appointment-error role="alert"></p>
-      <div class="admin-dialog__actions"><button type="button" class="admin-button admin-button--quiet" data-close-appointment>Закрыть</button><button type="button" class="admin-button admin-button--danger" data-start-cancel>Отменить запись</button></div>
+      </div>
+      <div class="admin-dialog__actions" data-dialog-actions><button type="button" class="admin-button admin-button--quiet" data-close-appointment>Закрыть</button><button type="button" class="admin-button admin-button--danger" data-start-cancel>Отменить запись</button></div>
+    </section>
+  </dialog>
+  <dialog class="admin-dialog admin-calendar-dialog" data-calendar-dialog aria-labelledby="calendar-dialog-title">
+    <section class="admin-dialog__card">
+      <div class="admin-dialog__heading"><h2 id="calendar-dialog-title" data-calendar-title>Выбор даты</h2><button class="admin-icon-close" type="button" data-calendar-close aria-label="Закрыть">×</button></div>
+      <div class="admin-dialog__body" data-dialog-body>
+        <div class="admin-calendar-nav"><button type="button" class="admin-button" data-calendar-prev aria-label="Предыдущий месяц">‹</button><strong data-calendar-month aria-live="polite"></strong><button type="button" class="admin-button" data-calendar-next aria-label="Следующий месяц">›</button></div>
+        <div class="admin-calendar-grid" data-calendar-grid></div>
+      </div>
+    <div class="admin-dialog__actions" data-dialog-actions><button type="button" class="admin-button admin-button--primary" data-calendar-done>Готово</button></div>
+    </section>
+  </dialog>
+  <dialog class="admin-dialog admin-confirm-dialog" data-confirm-dialog role="alertdialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <section class="admin-dialog__card">
+      <div class="admin-dialog__heading"><h2 id="confirm-dialog-title" data-confirm-title>Подтверждение</h2><button class="admin-icon-close" type="button" data-confirm-close aria-label="Закрыть">×</button></div>
+      <div class="admin-dialog__body" data-dialog-body><p id="confirm-dialog-message" data-confirm-message></p></div>
+      <div class="admin-dialog__actions" data-dialog-actions><button type="button" class="admin-button admin-button--quiet" data-confirm-cancel>Отмена</button><button type="button" class="admin-button admin-button--primary" data-confirm-accept>Подтвердить</button></div>
     </section>
   </dialog>
 </body>

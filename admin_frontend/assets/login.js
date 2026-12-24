@@ -6,14 +6,8 @@ async function jsonRequest(url, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Проверка доступа" });
   try {
-    let response;
-    try {
-      response = await fetch(url, { credentials: "same-origin", cache: "no-store", ...options });
-    } catch (_error) {
-      throw new Error("Не удалось подключиться к административной панели.");
-    }
-    let data = {};
-    try { data = await response.json(); } catch (_error) { /* Report a generic service error below. */ }
+    const { response, data: result } = await window.DNALoader.requestJSON(url, { credentials: "same-origin", cache: "no-store", ...options });
+    const data = result || {};
     if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Сервис временно недоступен.");
     return data;
   } finally {

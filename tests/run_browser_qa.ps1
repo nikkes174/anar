@@ -78,8 +78,8 @@ miniapp.bot.run_bot = offline_bot
     & (Join-Path $PgBin 'psql.exe') -h 127.0.0.1 -p 55439 -U anar_test_user -d anar_test_browser -v ON_ERROR_STOP=1 -f (Join-Path $root 'tests/browser_fixture.sql') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Browser fixture failed' }
     $env:BROWSER_TEST_URL = 'http://127.0.0.1:18488'
-    $env:BROWSER_TEST_OUTPUT = Join-Path $root 'docs/qa/telegram-admin'
-    & node tests/browser_smoke.cjs
+    $env:BROWSER_TEST_OUTPUT = Join-Path $root 'docs/qa/mobile-shell'
+    & uv run --no-sync python -m tests.browser_playwright
     if ($LASTEXITCODE -ne 0) { throw 'Browser smoke failed' }
 } catch {
     $primaryError = $_

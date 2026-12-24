@@ -134,6 +134,9 @@
     return labels[value] || "Статус уточняется";
   }
 
+  const timezoneLabel = value => value === "Europe/Moscow" ? "Московское время" : value;
+  const timezoneValue = value => value === "Московское время" ? "Europe/Moscow" : value;
+
   function showNotice(message, kind = "info") {
     state.notice = { message, kind };
     render();
@@ -153,22 +156,13 @@
       label: "Загрузка"
     });
     try {
-      let response;
-      try {
-        response = await fetch(path, {
+      const { response, data } = await window.DNALoader.requestJSON(path, {
           method,
           credentials: "same-origin",
           cache: "no-store",
           headers,
           body
         });
-      } catch (_error) {
-        throw Object.assign(new Error("Нет соединения. Проверьте интернет и повторите запрос."), { status: 0 });
-      }
-      let data = null;
-      if (response.status !== 204) {
-        try { data = await response.json(); } catch (_error) { data = null; }
-      }
       if (!response.ok) {
         const message = data && (data.detail || data.error) || "Не удалось выполнить запрос.";
         const error = new Error(typeof message === "string" ? message : "Не удалось выполнить запрос.");
@@ -361,7 +355,8 @@
     }
     const { year, monthIndex } = monthParts();
     const firstWeekday = (new Date(Date.UTC(year, monthIndex, 1)).getUTCDay() + 6) % 7;
-    for (let blank = 0; blank < firstWeekday; blank += 1) calendar.append(node("span", { attrs: { "aria-hidden": "true" } }));
+    const weekdayFormat = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" });
+    for (let blank = 0; blank < firstWeekday; blank += 1) calendar.append(node("span", { className: "miniapp-calendar__empty", attrs: { "aria-hidden": "true" } }));
     const count = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
     for (let day = 1; day <= count; day += 1) {
       const date = dateValue(year, monthIndex, day);
@@ -378,6 +373,8 @@
         },
         onClick: () => void selectDate(date)
       });
+      const weekday = weekdayFormat.format(new Date(date + "T12:00:00Z"));
+      dayButton.append(node("span", { className: "miniapp-date__weekday", text: weekday, attrs: { "aria-hidden": "true" } }));
       calendar.append(dayButton);
     }
     return node("section", { className: "miniapp-card" }, [toolbar, calendar]);
@@ -395,7 +392,7 @@
       if (!state.slotsLoading && !state.slots.length) {
         section.append(node("div", { className: "miniapp-empty", text: "Свободного времени нет. Выберите другую дату." }));
       } else if (!state.slotsLoading) {
-        section.append(node("p", { className: "miniapp-caption", text: "Время: " + state.timezone }));
+        section.append(node("p", { className: "miniapp-caption", text: "Время: " + timezoneLabel(state.timezone) }));
         const slots = node("div", { className: "miniapp-slots" });
         for (const slot of state.slots) {
           slots.append(node("button", {
@@ -433,7 +430,7 @@
     const timezoneField = node("label", { className: "miniapp-field" }, [
       node("span", { text: "Часовой пояс" }),
       node("input", {
-        className: "miniapp-input", name: "timezone", value: state.timezone, type: "text",
+        className: "miniapp-input", name: "timezone", value: timezoneLabel(state.timezone), type: "text",
         attrs: { autocomplete: "off", maxlength: "100", required: "required" }
       })
     ]);
@@ -484,7 +481,7 @@
       const payload = {
         service_id: state.service.id,
         slot_id: state.selectedSlot ? state.selectedSlot.id : null,
-        timezone: String(data.get("timezone") || state.timezone).trim(),
+        timezone: timezoneValue(String(data.get("timezone") || state.timezone).trim()),
         age_confirmed: data.get("age_confirmed") === "on",
         consents
       };
@@ -522,7 +519,7 @@
       orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
     }
     if (state.selectedSlot) {
-      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start + " · " + state.timezone }));
+      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start + " · " + timezoneLabel(state.timezone) }));
     } else if (state.service && state.service.type === "consultation") {
       orderCard.append(node("p", { text: "Время консультации будет согласовано отдельно." }));
     } else if (state.service && state.service.type === "accompaniment") {
@@ -892,7 +889,7 @@
     const form = node("form", { className: "miniapp-form" });
     form.append(node("label", { className: "miniapp-field" }, [
       node("span", { text: "Часовой пояс" }),
-      node("input", { className: "miniapp-input", type: "text", name: "timezone", value: profile.timezone || state.timezone, attrs: { maxlength: "100", required: "required" } })
+      node("input", { className: "miniapp-input", type: "text", name: "timezone", value: timezoneLabel(profile.timezone || state.timezone), attrs: { maxlength: "100", required: "required" } })
     ]));
     form.append(node("label", { className: "miniapp-checkbox" }, [
       node("input", { className: "miniapp-check", type: "checkbox", name: "notifications_enabled", checked: profile.notifications_enabled !== false }),
@@ -907,9 +904,9 @@
       try {
         await request("/api/miniapp/cabinet/profile", {
           method: "PATCH",
-          body: { timezone: String(data.get("timezone") || "").trim(), notifications_enabled: data.has("notifications_enabled") }
+          body: { timezone: timezoneValue(String(data.get("timezone") || "").trim()), notifications_enabled: data.has("notifications_enabled") }
         });
-        state.timezone = String(data.get("timezone") || state.timezone).trim();
+        state.timezone = timezoneValue(String(data.get("timezone") || state.timezone).trim());
         state.cabinetData = Object.create(null);
         showNotice("Профиль обновлён.", "success");
         await loadCabinetTab("profile");

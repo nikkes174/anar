@@ -1,5 +1,6 @@
 (() => {
   const loading = new Set();
+  const overlayCounts = new WeakMap();
   const buttonStates = new WeakMap();
   let announcementTimer;
 
@@ -80,20 +81,28 @@
       return () => end(token, button, shouldRestoreButton);
     }
     loading.add(token);
-    let overlay = document.querySelector("dna-loader[data-request-overlay]");
+    const openDialogs = document.querySelectorAll("dialog[open]");
+    const target = openDialogs[openDialogs.length - 1] || document.body;
+    let overlay = [...target.children].find(child => child.matches("dna-loader[data-request-overlay]"));
     if (!overlay) {
       overlay = create(size, label);
       overlay.dataset.requestOverlay = "";
       overlay.dataset.surface = surface;
-      document.body.append(overlay);
+      if (target !== document.body) overlay.dataset.dialogLoader = "";
+      target.append(overlay);
     }
-    return () => end(token);
+    overlayCounts.set(overlay, (overlayCounts.get(overlay) || 0) + 1);
+    return () => end(token, null, false, overlay);
   }
 
-  function end(token, button, shouldRestoreButton = true) {
+  function end(token, button, shouldRestoreButton = true, overlay = null) {
     loading.delete(token);
     if (button && shouldRestoreButton) restoreButton(button);
-    if (!loading.size) document.querySelector("dna-loader[data-request-overlay]")?.remove();
+    if (overlay) {
+      const remaining = (overlayCounts.get(overlay) || 1) - 1;
+      if (remaining) overlayCounts.set(overlay, remaining);
+      else { overlayCounts.delete(overlay); overlay.remove(); }
+    }
   }
 
   function announce(message, { error = false } = {}) {
@@ -112,5 +121,31 @@
     announcementTimer = setTimeout(() => { notice.hidden = true; }, 6000);
   }
 
-  window.DNALoader = { begin, create, setButton, restoreButton, announce };
+  async function requestJSON(url, options = {}) {
+    const controller = new AbortController();
+    const external = options.signal;
+    let timedOut = false;
+    const abort = () => controller.abort();
+    if (external?.aborted) abort();
+    else external?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 20000);
+    try {
+      const response = await fetch(url, { ...options, signal: controller.signal });
+      let data = null;
+      if (response.status !== 204) {
+        try { data = await response.json(); }
+        catch (error) { if (controller.signal.aborted) throw error; }
+      }
+      return { response, data };
+    } catch (error) {
+      if (timedOut) throw Object.assign(new Error("Время ожидания истекло. Проверьте соединение и повторите попытку."), { status: 0 });
+      if (external?.aborted) throw Object.assign(new Error("Запрос отменён."), { status: 0 });
+      throw Object.assign(new Error("Нет соединения. Проверьте интернет и повторите попытку."), { status: 0 });
+    } finally {
+      clearTimeout(timer);
+      external?.removeEventListener("abort", abort);
+    }
+  }
+
+  window.DNALoader = { begin, create, setButton, restoreButton, announce, requestJSON };
 })();

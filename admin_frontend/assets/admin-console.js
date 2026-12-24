@@ -30,6 +30,8 @@
     refund: { creating: "Создаётся", pending: "Ожидает", succeeded: "Возврат выполнен", canceled: "Отменён", reconciliation: "На сверке" }
   };
   const statusLabel = (value, type) => statusLabels[type]?.[value] || "Неизвестный статус";
+  const timezoneLabel = value => value === "Europe/Moscow" ? "Московское время" : value;
+  const timezoneValue = value => value === "Московское время" ? "Europe/Moscow" : value;
   let notificationTimer;
 
   function notify(message, error = false) {
@@ -136,18 +138,7 @@
     }
     const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
     try {
-      let response;
-      try {
-        response = await fetch(API + path, { method, credentials: "same-origin", cache: "no-store", headers, body });
-      } catch (_error) {
-        throw Object.assign(new Error("Нет соединения с панелью. Повторите запрос."), { status: 0 });
-      }
-      let data = null;
-      if (response.status !== 204) {
-        try {
-          if ((response.headers.get("content-type") || "").includes("json")) data = await response.json();
-        } catch (_error) { data = null; }
-      }
+      const { response, data } = await window.DNALoader.requestJSON(API + path, { method, credentials: "same-origin", cache: "no-store", headers, body });
       if (response.status === 401) {
         window.location.assign("/miniapp/");
         throw Object.assign(new Error("Сессия завершена. Войдите снова."), { status: 401 });
@@ -302,7 +293,7 @@
             const data = await api("/clients/" + encodeURIComponent(client.id));
             detail.hidden = false;
             detail.replaceChildren(make("h3", "", "Карточка клиента"));
-            detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + data.client.timezone));
+            detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + timezoneLabel(data.client.timezone)));
             detail.append(make("h3", "", "Заказы"));
             detail.append(table(["ID", "Услуга", "Сумма", "Заявка", "Оплата", "Услуга"], (data.orders || []).map(order => [
               order.id, order.service_id, money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.payment_status, "payment"), statusLabel(order.service_status, "service")
@@ -534,7 +525,7 @@
       for (const task of result.tasks || []) {
         const form = make("form", "admin-console-inline");
         formField(form, "Задача", "title", "text", task.title, { required: true, maxlength: 200 });
-        formField(form, "Срок (" + timezone + ")", "due_at", "datetime-local", task.due_at ? dateTimeInput(task.due_at) : "");
+        formField(form, "Срок (" + timezoneLabel(timezone) + ")", "due_at", "datetime-local", task.due_at ? dateTimeInput(task.due_at) : "");
         formField(form, "Статус", "status", "select", task.status, { choices: [["pending", "Ожидает"], ["done", "Выполнена"], ["not_done", "Не выполнена"], ["skipped", "Пропущена"], ["canceled", "Отменена"]] });
         form.append(action("Сохранить задачу", async () => {
           const data = new FormData(form);
@@ -553,7 +544,7 @@
       create.append(make("h3", "", "Добавить индивидуальную задачу"));
       formField(create, "Название", "title", "text", "", { required: true, maxlength: 200 });
       formField(create, "Описание", "description", "textarea", "", { wide: true, maxlength: 3000 });
-      formField(create, "Срок (" + timezone + ")", "due_at", "datetime-local", "", { required: true });
+      formField(create, "Срок (" + timezoneLabel(timezone) + ")", "due_at", "datetime-local", "", { required: true });
       submitButton(create, "Добавить задачу");
       create.addEventListener("submit", async event => {
         event.preventDefault();
@@ -653,7 +644,7 @@
           const review = make("input");
           review.type = "datetime-local";
           review.value = program.next_review_at ? dateTimeInput(program.next_review_at) : "";
-          review.setAttribute("aria-label", "Следующий разбор, " + timezone);
+          review.setAttribute("aria-label", "Следующий разбор, " + timezoneLabel(timezone));
           controls.append(review, action("Отметить разбор", async () => {
             try {
               await api("/programs/" + encodeURIComponent(program.id) + "/review", {
@@ -677,7 +668,7 @@
         }
         if (program.status === "active") {
           controls.append(action("Поставить на паузу", async () => {
-            if (!window.confirm("Приостановить сопровождение?")) return;
+            if (!await window.AdminUI.confirmAction("Приостановить сопровождение?", { accept: "Приостановить" })) return;
             try { await api("/programs/" + encodeURIComponent(program.id) + "/pause", { method: "POST" }); await loadPrograms(); }
             catch (error) { notify(error.message, true); }
           }));
@@ -690,7 +681,7 @@
         }
         if (["active", "paused", "awaiting_start"].includes(program.status)) {
           controls.append(action("Завершить", async () => {
-            if (!window.confirm("Завершить период сопровождения?")) return;
+            if (!await window.AdminUI.confirmAction("Завершить период сопровождения?", { accept: "Завершить" })) return;
             try { await api("/programs/" + encodeURIComponent(program.id) + "/finish", { method: "POST" }); await loadPrograms(); }
             catch (error) { notify(error.message, true); }
           }));
@@ -815,7 +806,9 @@
           amount.placeholder = "Сумма возврата, ₽";
           const refund = action("Оформить возврат", async () => {
             const cents = Math.round(Number(amount.value) * 100);
-            if (!cents || !window.confirm("Создать возврат " + money(cents, payment.currency) + " через ЮKassa?")) return;
+            if (!cents || !await window.AdminUI.confirmAction("Создать возврат " + money(cents, payment.currency) + " через ЮKassa?", {
+              title: "Возврат платежа", accept: "Оформить возврат", danger: true
+            })) return;
             try {
               await api("/orders/" + encodeURIComponent(payment.order.id) + "/refunds", { method: "POST", body: { amount_cents: cents } });
               await loadPayments();
@@ -839,7 +832,7 @@
     try {
       const result = await api("/settings");
       form.replaceChildren();
-      formField(form, "Часовой пояс клиники", "clinic_timezone", "text", result.clinic_timezone, { required: true, maxlength: 100 });
+      formField(form, "Часовой пояс клиники", "clinic_timezone", "text", timezoneLabel(result.clinic_timezone), { required: true, maxlength: 100 });
       formField(form, "Время резерва, секунд", "reservation_ttl_seconds", "number", result.reservation_ttl_seconds, { min: 60, max: 3600, required: true });
       checkField(form, "Разрешить заявку на консультацию без выбранного слота", "booking_allow_without_slot", result.booking_allow_without_slot);
       formField(form, "Контактный телефон", "contact_phone", "tel", result.clinic_contacts?.phone || "", { maxlength: 100 });
@@ -857,7 +850,7 @@
           await api("/settings", {
             method: "PATCH",
             body: {
-              clinic_timezone: data.get("clinic_timezone"),
+              clinic_timezone: timezoneValue(String(data.get("clinic_timezone") || "").trim()),
               reservation_ttl_seconds: Number(data.get("reservation_ttl_seconds")),
               booking_allow_without_slot: data.has("booking_allow_without_slot"),
               clinic_contacts: { phone: data.get("contact_phone"), email: data.get("contact_email"), website: data.get("contact_website") },

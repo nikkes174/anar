@@ -1,0 +1,15 @@
+/* Device insets and Telegram's additional content insets are consecutive. */
+:root {
+  --app-device-top: max(env(safe-area-inset-top, 0px), var(--app-safe-top, 0px), var(--app-device-fallback-top, 0px));
+  --app-device-right: max(env(safe-area-inset-right, 0px), var(--app-safe-right, 0px));
+  --app-device-bottom: max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px));
+  --app-device-left: max(env(safe-area-inset-left, 0px), var(--app-safe-left, 0px));
+  --app-effective-top: calc(var(--app-device-top) + max(var(--app-content-top, 0px), var(--app-content-fallback-top, 0px)));
+  --app-effective-right: calc(var(--app-device-right) + var(--app-content-right, 0px));
+  --app-effective-bottom: calc(var(--app-device-bottom) + var(--app-content-bottom, 0px));
+  --app-effective-left: calc(var(--app-device-left) + var(--app-content-left, 0px));
+  --inset-top: var(--app-effective-top);
+  --inset-right: var(--app-effective-right);
+  --inset-bottom: var(--app-effective-bottom);
+  --inset-left: var(--app-effective-left);
+}

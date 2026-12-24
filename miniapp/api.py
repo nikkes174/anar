@@ -27,11 +27,12 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     selected.validate_for_runtime()
     engine = create_engine(selected)
     shell = (MINIAPP_FRONTEND / "telegram-shell.js").read_bytes()
+    shell_style = (MINIAPP_FRONTEND / "telegram-shell.css").read_bytes()
     mini_assets = AssetBundle(MINIAPP_FRONTEND, MINIAPP_FRONTEND, "/miniapp/assets")
     loader_script = (MINIAPP_FRONTEND / "dna-loader.js").read_bytes()
     loader_style = (MINIAPP_FRONTEND / "dna-loader.css").read_bytes()
     admin_assets = AssetBundle(ADMIN_FRONTEND, ADMIN_FRONTEND / "assets", "/admin/assets", {
-        "telegram-shell.js": shell, "dna-loader.js": loader_script, "dna-loader.css": loader_style,
+        "telegram-shell.js": shell, "telegram-shell.css": shell_style, "dna-loader.js": loader_script, "dna-loader.css": loader_style,
     })
 
     @asynccontextmanager

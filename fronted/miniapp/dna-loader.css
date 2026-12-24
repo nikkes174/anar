@@ -57,7 +57,10 @@ dna-loader[size="fullscreen"] .dna-loader__helix {
 dna-loader[data-request-overlay] {
   position: fixed;
   z-index: 1000;
-  inset: calc(var(--app-visible-top, 0px) + max(env(safe-area-inset-top, 0px), var(--app-safe-top, 0px), var(--app-content-top, 0px), var(--app-content-fallback-top, 0px))) 0 max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px), var(--app-content-bottom, 0px)) 0;
+  top: calc(var(--app-visible-top, 0px) + var(--app-effective-top, 0px));
+  left: var(--app-effective-left, 0px);
+  right: var(--app-effective-right, 0px);
+  height: max(0px, calc(var(--app-visible-height, 100dvh) - var(--app-effective-top, 0px) - var(--app-effective-bottom, 0px)));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -72,6 +75,13 @@ dna-loader[data-request-overlay][data-surface="admin"] {
   background: color-mix(in srgb, var(--admin-white, #fff) 78%, transparent);
 }
 
+dna-loader[data-request-overlay][data-dialog-loader] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
 dna-loader[data-request-overlay][data-surface="miniapp"] {
   --dna-loader-primary: #ffffff;
   --dna-loader-secondary: #d8c2f4;
@@ -82,7 +92,10 @@ dna-loader[data-request-overlay][data-surface="miniapp"] {
 dna-loader[data-initial-loader] {
   position: fixed;
   z-index: 1000;
-  inset: calc(var(--app-visible-top, 0px) + max(env(safe-area-inset-top, 0px), var(--app-safe-top, 0px), var(--app-content-top, 0px), var(--app-content-fallback-top, 0px))) 0 max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px), var(--app-content-bottom, 0px)) 0;
+  top: calc(var(--app-visible-top, 0px) + var(--app-effective-top, 0px));
+  left: var(--app-effective-left, 0px);
+  right: var(--app-effective-right, 0px);
+  height: max(0px, calc(var(--app-visible-height, 100dvh) - var(--app-effective-top, 0px) - var(--app-effective-bottom, 0px)));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -113,7 +126,7 @@ button dna-loader {
   position: fixed;
   z-index: 1100;
   right: 12px;
-  bottom: calc(max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px), var(--app-content-bottom, 0px)) + 12px);
+  bottom: calc(max(0px, 100% - var(--app-visible-top, 0px) - var(--app-visible-height, 100dvh)) + var(--app-effective-bottom, 0px) + 12px);
   left: 12px;
   width: fit-content;
   max-width: min(440px, calc(100% - 24px));

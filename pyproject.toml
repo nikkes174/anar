@@ -11,3 +11,8 @@ dependencies = [
     "tzdata>=2025.2",
     "uvicorn>=0.30,<1",
 ]
+
+[dependency-groups]
+dev = [
+    "playwright>=1.66.1",
+]
