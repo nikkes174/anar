@@ -16,7 +16,7 @@ def _open_app_keyboard(settings: CoreSettings) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть приложение", web_app=WebAppInfo(url=settings.miniapp_url))]])
 
 
-async def run_bot(settings: CoreSettings | None = None) -> None:
+async def run_bot(settings: CoreSettings | None = None, *, handle_signals: bool = True) -> None:
     configured = settings or CoreSettings.load()
     configured.validate_for_runtime()
     if not configured.telegram_bot_token:
@@ -38,7 +38,7 @@ async def run_bot(settings: CoreSettings | None = None) -> None:
 
     await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть приложение", web_app=WebAppInfo(url=configured.miniapp_url)))
     try:
-        await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types())
+        await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(), handle_signals=handle_signals)
     finally:
         await bot.session.close()
 

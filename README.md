@@ -17,12 +17,11 @@
     createdb anar
     Copy-Item .env.example .env
 
-Укажите в .env локальный MINIAPP_DATABASE_URL и SECRET_KEY. Для запуска бота задайте TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_USERNAME и HTTPS MINIAPP_URL. Для оплаты используйте только тестовый магазин ЮKassa.
+Укажите в `.env` локальный `MINIAPP_DATABASE_URL`, постоянный `SECRET_KEY`, `TELEGRAM_BOT_TOKEN` и доступный Telegram адрес `MINIAPP_URL` с HTTPS. При необходимости укажите `TELEGRAM_BOT_USERNAME`. Для оплаты используйте только тестовый магазин ЮKassa. Единый запуск проверяет подключение к PostgreSQL и применяет новые SQL-миграции автоматически.
 
-Установите зафиксированные зависимости и примените миграции:
+Установите зафиксированные зависимости:
 
     uv sync
-    uv run python -m miniapp.migrate
 
 Создайте первого администратора. PowerShell пример:
 
@@ -35,13 +34,11 @@
 
 ## Локальный запуск
 
-Запускайте каждый процесс в отдельном терминале из корня проекта:
+Запустите API, бота и worker в одном терминале из корня проекта:
 
-    uv run uvicorn miniapp.api:app --reload
-    uv run python -m miniapp.bot
-    uv run python -m miniapp.worker
+    uv run main.py
 
-FastAPI API и Mini App доступны на http://127.0.0.1:8000/miniapp/, административная панель — на http://127.0.0.1:8000/admin/. Бот требует HTTPS URL, настроенный в Telegram; обычный локальный HTTP URL не запускает Mini App из Telegram WebView. Административные API проверяют сессию и CSRF на сервере.
+Команда читает `.env`, проверяет PostgreSQL, применяет миграции и выводит состояние компонентов. Остановить всё можно через Ctrl+C. Mini App доступен на http://127.0.0.1:8000/miniapp/, административная панель — на http://127.0.0.1:8000/admin/. Для запуска Mini App из Telegram `MINIAPP_URL` должен быть HTTPS адресом, который открывается из Telegram; локальный HTTP адрес подходит только для просмотра в браузере. При временном разрыве с PostgreSQL worker повторяет подключение.
 
 ## Проверки
 

@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import uuid
+import asyncpg
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from sqlalchemy import and_, or_, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from miniapp.config import CoreSettings
@@ -507,22 +509,29 @@ async def run_worker(settings: CoreSettings | None = None) -> None:
     bot = Bot(configured.telegram_bot_token)
     poll_seconds = float(os.getenv("WORKER_POLL_SECONDS", "1.0"))
     last_program_expiry_check = datetime.min.replace(tzinfo=timezone.utc)
+    retry_delay = 1
     try:
         while True:
-            if _utcnow() - last_program_expiry_check >= timedelta(seconds=60):
-                await expire_due_programs(factory, configured.clinic_timezone)
-                last_program_expiry_check = _utcnow()
-            job = await claim_job(factory)
-            if job is None:
-                await asyncio.sleep(poll_seconds)
-                continue
             try:
-                await execute_job(factory, bot, configured, job)
-            except Exception as error:
-                logger.exception("Фоновое задание завершилось ошибкой", extra={"job_id": str(job["id"]), "job_type": job["job_type"]})
-                await finish_job(factory, job["id"], job["lock_token"], error=type(error).__name__)
-            else:
-                await finish_job(factory, job["id"], job["lock_token"])
+                if _utcnow() - last_program_expiry_check >= timedelta(seconds=60):
+                    await expire_due_programs(factory, configured.clinic_timezone)
+                    last_program_expiry_check = _utcnow()
+                job = await claim_job(factory)
+                retry_delay = 1
+                if job is None:
+                    await asyncio.sleep(poll_seconds)
+                    continue
+                try:
+                    await execute_job(factory, bot, configured, job)
+                except Exception as error:
+                    logger.exception("Фоновое задание завершилось ошибкой", extra={"job_id": str(job["id"]), "job_type": job["job_type"]})
+                    await finish_job(factory, job["id"], job["lock_token"], error=type(error).__name__)
+                else:
+                    await finish_job(factory, job["id"], job["lock_token"])
+            except (DBAPIError, asyncpg.PostgresError, OSError):
+                logger.warning("PostgreSQL недоступен; повторное подключение через %s с", retry_delay)
+                await asyncio.sleep(retry_delay)
+                retry_delay = min(retry_delay * 2, 30)
     finally:
         await bot.session.close()
         await engine.dispose()
