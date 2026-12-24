@@ -462,11 +462,23 @@ class BackgroundJob(Base):
 
 class NotificationDelivery(Base):
     __tablename__ = "notification_deliveries"
-    __table_args__ = (UniqueConstraint("job_id", "channel"),)
+    __table_args__ = (
+        Index(
+            "uq_notification_deliveries_without_admin",
+            "job_id", "channel", unique=True,
+            postgresql_where=text("admin_telegram_id IS NULL"),
+        ),
+        Index(
+            "uq_notification_deliveries_per_admin",
+            "job_id", "channel", "admin_telegram_id", unique=True,
+            postgresql_where=text("admin_telegram_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("background_jobs.id", ondelete="RESTRICT"), nullable=False)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+    admin_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
     channel: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     provider_message_id: Mapped[str | None] = mapped_column(Text)

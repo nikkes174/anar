@@ -603,7 +603,7 @@ async def verify_and_apply_refund(settings: CoreSettings, session: AsyncSession,
                 await session.execute(AccessGrant.__table__.update().where(AccessGrant.order_id == order.id, AccessGrant.status == "active").values(status="revoked", revoked_at=_utcnow()))
                 program = await session.scalar(select(Program).where(Program.order_id == order.id).with_for_update())
                 if program is not None:
-                    program.status = "refunded"
+                    program.status = "terminated"
                     program.updated_at = _utcnow()
                     task_ids = (await session.scalars(select(TaskInstance.id).where(TaskInstance.program_id == program.id))).all()
                     await session.execute(

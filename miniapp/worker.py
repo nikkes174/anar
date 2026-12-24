@@ -119,7 +119,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         user = await session.scalar(select(User).where(User.id == user_id))
         if user is None or user.telegram_user_id is None or not user.notifications_enabled:
             return
-        delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram").with_for_update())
+        delivery = await session.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+            NotificationDelivery.admin_telegram_id.is_(None),
+        ).with_for_update())
         if delivery and delivery.status in {"sent", "unknown"}:
             return
         if delivery is None:
@@ -142,7 +145,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         message = await bot.send_message(telegram_id, text, disable_web_page_preview=True)
     except TelegramRetryAfter as error:
         async with factory() as session:
-            delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram"))
+            delivery = await session.scalar(select(NotificationDelivery).where(
+                NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+                NotificationDelivery.admin_telegram_id.is_(None),
+            ))
             if delivery:
                 delivery.status = "failed"
                 delivery.safe_error = f"retryable:{type(error).__name__}"[:100]
@@ -150,7 +156,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         raise RuntimeError("Ошибка отправки Telegram уведомления") from error
     except (TelegramForbiddenError, TelegramBadRequest) as error:
         async with factory() as session:
-            delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram"))
+            delivery = await session.scalar(select(NotificationDelivery).where(
+                NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+                NotificationDelivery.admin_telegram_id.is_(None),
+            ))
             if delivery:
                 delivery.status = "failed"
                 delivery.safe_error = f"final:{type(error).__name__}"[:100]
@@ -159,7 +168,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         return
     except (TelegramNetworkError, TelegramServerError) as error:
         async with factory() as session:
-            delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram"))
+            delivery = await session.scalar(select(NotificationDelivery).where(
+                NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+                NotificationDelivery.admin_telegram_id.is_(None),
+            ))
             if delivery:
                 delivery.status = "unknown"
                 delivery.safe_error = f"unknown:{type(error).__name__}"[:100]
@@ -168,7 +180,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         return
     except Exception as error:
         async with factory() as session:
-            delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram"))
+            delivery = await session.scalar(select(NotificationDelivery).where(
+                NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+                NotificationDelivery.admin_telegram_id.is_(None),
+            ))
             if delivery:
                 delivery.status = "unknown"
                 delivery.safe_error = f"unknown:{type(error).__name__}"[:100]
@@ -176,7 +191,10 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         logger.warning("Неопределённый результат Telegram доставки; повтора не будет", extra={"job_id": str(job["id"]), "error_type": type(error).__name__})
         return
     async with factory() as session:
-        delivery = await session.scalar(select(NotificationDelivery).where(NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram"))
+        delivery = await session.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+            NotificationDelivery.admin_telegram_id.is_(None),
+        ))
         if delivery:
             delivery.status = "sent"
             delivery.provider_message_id = str(message.message_id)
@@ -203,9 +221,9 @@ async def _reservation_expire(factory: async_sessionmaker[AsyncSession], setting
         await session.commit()
         try:
             status = await reconcile_payment_attempt(settings, session, attempt_id, "worker.reservation_expiry")
-        except Exception:
+        except Exception as error:
             logger.info("Сверка платежа перенесена на повтор", extra={"payment_attempt_id": str(attempt_id)})
-            return
+            raise RuntimeError("Сверка истёкшего резерва не завершена") from error
     if status in {"pending", "waiting_for_capture", "canceled", "manual_review"}:
         async with factory() as session:
             reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == reservation_id).with_for_update())
@@ -248,11 +266,12 @@ async def expire_due_programs(factory: async_sessionmaker[AsyncSession], clinic_
             return len(programs)
 
 
-async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any], admin_id: int, text: str) -> None:
-    channel = f"telegram-admin:{admin_id}"
+async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any], admin_telegram_id: int, text: str) -> None:
+    channel = "telegram"
     async with factory() as session:
         delivery = await session.scalar(select(NotificationDelivery).where(
             NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
+            NotificationDelivery.admin_telegram_id == admin_telegram_id,
         ).with_for_update())
         if delivery and delivery.status in {"sent", "unknown"}:
             return
@@ -264,17 +283,21 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
         if delivery and delivery.status == "failed" and not (delivery.safe_error or "").startswith("retryable:"):
             return
         if delivery is None:
-            delivery = NotificationDelivery(id=uuid.uuid4(), job_id=job["id"], client_id=None, channel=channel, status="pending")
+            delivery = NotificationDelivery(
+                id=uuid.uuid4(), job_id=job["id"], client_id=None, admin_telegram_id=admin_telegram_id,
+                channel=channel, status="pending",
+            )
             session.add(delivery)
         else:
             delivery.status = "pending"
         await session.commit()
     try:
-        message = await bot.send_message(admin_id, text, disable_web_page_preview=True)
+        message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True)
     except TelegramRetryAfter as error:
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
                 NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
+                NotificationDelivery.admin_telegram_id == admin_telegram_id,
             ))
             if delivery:
                 delivery.status = "failed"
@@ -285,6 +308,7 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
                 NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
+                NotificationDelivery.admin_telegram_id == admin_telegram_id,
             ))
             if delivery:
                 delivery.status = "failed"
@@ -295,6 +319,7 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
                 NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
+                NotificationDelivery.admin_telegram_id == admin_telegram_id,
             ))
             if delivery:
                 delivery.status = "unknown"
@@ -304,6 +329,7 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
     async with factory() as session:
         delivery = await session.scalar(select(NotificationDelivery).where(
             NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
+            NotificationDelivery.admin_telegram_id == admin_telegram_id,
         ))
         if delivery:
             delivery.status = "sent"

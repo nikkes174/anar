@@ -179,8 +179,8 @@
 
   function renderServices(main) {
     const services = state.serviceTypeFilter ? state.services.filter(service => service.type === state.serviceTypeFilter) : state.services;
-    main.append(...title(state.serviceTypeFilter === "program" ? "Продление сопровождения" : "Выберите услугу",
-      state.serviceTypeFilter === "program" ? "Выберите новое сопровождение. Оплаченный период начнётся после согласования с администратором." : "Стоимость и условия можно посмотреть до оформления заказа."));
+    main.append(...title(state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения" : "Выберите услугу",
+      state.serviceTypeFilter === "accompaniment" ? "Выберите новое сопровождение. Оплаченный период начнётся после согласования с администратором." : "Стоимость и условия можно посмотреть до оформления заказа."));
     if (state.serviceTypeFilter) main.append(node("div", { className: "miniapp-actions" }, [
       button("Все услуги", () => { state.serviceTypeFilter = null; render(); }, true)
     ]));
@@ -665,7 +665,7 @@
     if (["active", "paused", "completed"].includes(program.status)) {
       card.append(node("div", { className: "miniapp-actions" }, [
         button("Посмотреть продление сопровождения", () => {
-          state.serviceTypeFilter = "program";
+          state.serviceTypeFilter = "accompaniment";
           state.page = "services";
           state.notice = null;
           render();

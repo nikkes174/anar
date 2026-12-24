@@ -414,11 +414,33 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update())
     if slot is None or slot.status != "free" or slot.starts_at <= _utcnow():
         raise HTTPException(status_code=409, detail="Свободное время не найдено")
-    overlap = await session.scalar(select(BookingReservation.id).where(BookingReservation.specialist_id == slot.specialist_id,
-        BookingReservation.status.in_(("reserved", "booked")), BookingReservation.starts_at < slot.ends_at, BookingReservation.ends_at > slot.starts_at).limit(1))
+    consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
+    old_reservation_id = consultation.reservation_id if consultation is not None else None
+    overlap_query = select(BookingReservation.id).where(
+        BookingReservation.specialist_id == slot.specialist_id,
+        BookingReservation.status.in_(("reserved", "booked")),
+        BookingReservation.starts_at < slot.ends_at,
+        BookingReservation.ends_at > slot.starts_at,
+    )
+    if old_reservation_id is not None:
+        overlap_query = overlap_query.where(BookingReservation.id != old_reservation_id)
+    overlap = await session.scalar(overlap_query.limit(1))
     if overlap:
         raise HTTPException(status_code=409, detail="Это время уже занято")
-    consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
+    if consultation is not None:
+        if old_reservation_id is not None:
+            old_reservation = await session.scalar(
+                select(BookingReservation).where(BookingReservation.id == old_reservation_id).with_for_update()
+            )
+            if old_reservation is not None and old_reservation.status in {"reserved", "booked"}:
+                old_reservation.status = "canceled"
+                old_reservation.expires_at = None
+        await session.execute(update(BackgroundJob).where(
+            BackgroundJob.job_type == "consultation_reminder",
+            BackgroundJob.status.in_(("pending", "retry")),
+            BackgroundJob.payload["consultation_id"].astext == str(consultation.id),
+        ).values(status="canceled", updated_at=_utcnow(), last_error="Время консультации изменено"))
+        await session.flush()
     reservation = BookingReservation(id=uuid.uuid4(), slot_id=slot.id, order_id=order.id, client_id=order.client_id,
         specialist_id=slot.specialist_id, starts_at=slot.starts_at, ends_at=slot.ends_at, status="booked", source="telegram")
     session.add(reservation)
@@ -429,7 +451,6 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
         session.add(consultation)
         session.add(ConsultationHistory(consultation_id=consultation.id, actor_admin_id=admin.id, action="scheduled", new_reservation_id=reservation.id))
     else:
-        old_reservation_id = consultation.reservation_id
         consultation.reservation_id = reservation.id
         consultation.status = "scheduled"
         consultation.meeting_instructions = payload.meeting_instructions.strip()
@@ -438,6 +459,15 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     order.service_state = "scheduled"
     order.request_status = "accepted"
     order.updated_at = _utcnow()
+    for hours_before in (24, 1):
+        run_at = reservation.starts_at - timedelta(hours=hours_before)
+        if run_at > _utcnow():
+            await enqueue_job(
+                session, job_type="consultation_reminder",
+                payload={"consultation_id": str(consultation.id), "hours_before": hours_before},
+                run_at=run_at,
+                idempotency_key=f"consultation-reminder:{consultation.id}:{reservation.id}:{hours_before}",
+            )
     _audit(session, admin, "consultation.schedule", "order", str(order.id), {"slot_id": slot.id})
     await session.commit()
     return {"order_id": str(order.id), "consultation_id": str(consultation.id), "reservation_id": str(reservation.id), "status": "scheduled"}
@@ -970,7 +1000,7 @@ async def resume_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
     if pause is None:
         raise HTTPException(status_code=409, detail="Период паузы не найден")
     today = _utcnow().date()
-    pause.ends_on = today - timedelta(days=1)
+    pause.ends_on = max(pause.starts_on, today - timedelta(days=1))
     paused_days = max(0, (pause.ends_on - pause.starts_on).days + 1)
     await _cancel_program_reminders(session, program.id)
     if program.ends_on:
@@ -1423,7 +1453,7 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
     start_at = datetime.combine(start, time.min, tzinfo=timezone.utc)
     end_at = datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc)
     payment_window = func.coalesce(PaymentEvent.occurred_at, PaymentEvent.received_at)
-    successful_events = (PaymentEvent.provider_status == "succeeded", PaymentEvent.event_type.like("payment.%"),
+    successful_events = (PaymentEvent.provider_status == "succeeded",
                          payment_window >= start_at, payment_window < end_at)
     receipts = await session.scalar(select(func.coalesce(func.sum(PaymentEvent.amount_cents), 0)).where(*successful_events))
     refunds = await session.scalar(select(func.coalesce(func.sum(Refund.amount_cents), 0)).where(Refund.status == "succeeded", Refund.updated_at >= start_at, Refund.updated_at < end_at))
@@ -1450,12 +1480,13 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
     renewal_count = int(await session.scalar(select(func.count(Program.id)).where(
         Program.client_id.is_not(None), Program.created_at >= start_at, Program.created_at < end_at, renewal_exists,
     )) or 0)
+    attribution_source = func.coalesce(Order.source_attribution, User.first_source, Order.source, "unknown")
     attribution_rows = (await session.execute(select(
-        func.coalesce(Order.source_attribution, User.first_source, Order.source, "unknown"),
+        attribution_source,
         func.count(func.distinct(Order.id)), func.coalesce(func.sum(Order.amount_cents), 0),
     ).join(User, User.id == Order.client_id, isouter=True).where(
         Order.created_at >= start_at, Order.created_at < end_at,
-    ).group_by(func.coalesce(Order.source_attribution, User.first_source, Order.source, "unknown")).order_by(func.count(Order.id).desc()))).all()
+    ).group_by(attribution_source).order_by(func.count(Order.id).desc()))).all()
     service_rows = (await session.execute(select(
         Service.service_type, func.coalesce(func.sum(PaymentEvent.amount_cents), 0),
     ).select_from(PaymentEvent).join(PaymentAttempt, PaymentAttempt.id == PaymentEvent.payment_attempt_id)
