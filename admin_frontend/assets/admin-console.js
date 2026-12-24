@@ -119,7 +119,7 @@
       } catch (_error) { data = null; }
     }
     if (response.status === 401) {
-      window.location.assign("/admin/login");
+      window.location.assign("/miniapp/");
       throw Object.assign(new Error("Сессия завершена. Войдите снова."), { status: 401 });
     }
     if (!response.ok) {

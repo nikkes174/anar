@@ -5,6 +5,7 @@
     page: "services",
     tab: "home",
     client: null,
+    isAdmin: false,
     access: { cabinet: false, accompaniment: false },
     booking: { allow_without_slot: false },
     contacts: {},
@@ -174,6 +175,7 @@
   async function refreshBootstrap() {
     const data = await request("/api/miniapp/bootstrap");
     state.client = data.client;
+    state.isAdmin = data.is_admin === true;
     state.access = data.access || { cabinet: false, accompaniment: false };
     state.booking = data.booking || { allow_without_slot: false };
     state.contacts = data.contacts || {};
@@ -186,7 +188,9 @@
       node("strong", { text: "Сулейманов" }),
       node("small", { text: "уролог · андролог" })
     ]);
-    return node("header", { className: "miniapp-header" }, [brand]);
+    const items = [brand];
+    if (state.isAdmin) items.push(node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" }));
+    return node("header", { className: "miniapp-header" }, items);
   }
 
   function statusRegion() {
@@ -1010,7 +1014,19 @@
   async function initialize() {
     if (telegram) {
       telegram.ready();
-      if (typeof telegram.expand === "function") telegram.expand();
+      const expand = () => { if (typeof telegram.expand === "function") telegram.expand(); };
+      if (typeof telegram.requestFullscreen === "function" && (!telegram.isVersionAtLeast || telegram.isVersionAtLeast("8.0"))) {
+        try { telegram.requestFullscreen(); } catch (_error) { expand(); }
+        if (typeof telegram.onEvent === "function") telegram.onEvent("fullscreenFailed", expand);
+      } else expand();
+      const updateInsets = () => {
+        for (const [key, value] of Object.entries(telegram.contentSafeAreaInset || {})) {
+          if (["top", "bottom", "left", "right"].includes(key) && Number.isFinite(value))
+            document.documentElement.style.setProperty("--tg-content-inset-" + key, value + "px");
+        }
+      };
+      updateInsets();
+      if (typeof telegram.onEvent === "function") telegram.onEvent("contentSafeAreaChanged", updateInsets);
     }
     const initData = telegram && telegram.initData;
     try {

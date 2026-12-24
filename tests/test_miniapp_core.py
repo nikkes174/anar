@@ -123,7 +123,8 @@ class MiniAppHealthTestCase(unittest.TestCase):
         self.assertIn("https://telegram.org", miniapp.headers["content-security-policy"])
         self.assertIn("/miniapp/assets/dna-background.js", miniapp.text)
         self.assertIn('window.location.assign("/admin/login")', admin_script.text)
-        self.assertIn('window.location.assign("/admin/login")', console_script.text)
+        self.assertIn('window.location.assign("/miniapp/")', console_script.text)
+        self.assertEqual(self.client.get("/admin/login", follow_redirects=False).headers["location"], "/miniapp/")
         self.assertNotIn('window.location.assign("/login")', console_script.text)
         self.assertIn('window.location.assign("/admin/")', login_script.text)
 

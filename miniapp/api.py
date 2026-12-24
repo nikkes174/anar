@@ -79,8 +79,8 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         return FileResponse(ADMIN_FRONTEND / "index.html", media_type="text/html")
 
     @app.get("/admin/login", include_in_schema=False)
-    async def admin_login_page() -> FileResponse:
-        return FileResponse(ADMIN_FRONTEND / "login.html", media_type="text/html")
+    async def admin_login_page() -> RedirectResponse:
+        return RedirectResponse("/miniapp/", status_code=307)
 
     app.mount("/admin/assets", StaticFiles(directory=ADMIN_FRONTEND / "assets"), name="admin-assets")
 

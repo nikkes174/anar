@@ -20,7 +20,7 @@
     // The normal to the curved axis keeps the rungs perpendicular to it.
     function paint(m) {
       const { ctx, size, length: L, phase, turns } = m;
-      const pixels = Math.round(size * Math.min(devicePixelRatio || 1, 2));
+      const pixels = Math.round(size * Math.min(devicePixelRatio || 1, 1.5));
       if (m.canvas.width !== pixels || m.canvas.height !== pixels) {
         m.canvas.width = m.canvas.height = pixels;
         ctx.setTransform(pixels / size, 0, 0, pixels / size, 0, 0);
@@ -125,7 +125,7 @@
     function tick(now) {
       frame = 0;
       if (!visible.size || document.hidden || reduced.matches) return;
-      if (!last || now - last >= (mobile ? 32 : 23)) {
+      if (!last || now - last >= (mobile ? 50 : 33)) {
         const dt = last ? Math.min((now - last) / 1000, 0.06) : 0;
         time += dt;
         last = now;
@@ -168,7 +168,7 @@
       const previous = [...motifs.values()];
       let count = 0;
 
-      // Coordinates remain attached to the document when the viewport moves.
+      // Distribute motifs across the viewport, independently of document scroll.
       function place(x, y, length, angle, alpha, seed) {
         let m = previous[count++];
         if (!m) {
@@ -184,7 +184,7 @@
         const size = Math.ceil(length * 1.12 + 54);
         Object.assign(m, {
           length, angle, size, alpha, phase: seed * 2.39996,
-          speed: 0.30 + 0.035 * (seed % 5),
+          speed: 0.22 + 0.045 * (seed % 7),
           turns: length >= 205 ? 2.25 : 1.75
         });
         const canvas = m.canvas;
@@ -192,27 +192,20 @@
           left: x + "px", top: y + "px", width: size + "px",
           height: size + "px", opacity: String(alpha)
         });
+        canvas.style.setProperty("--drift-x", (seed % 2 ? 18 : -18) + "px");
+        canvas.style.setProperty("--drift-y", (seed % 3 ? -14 : 14) + "px");
+        canvas.style.setProperty("--drift-duration", (9 + seed % 8) + "s");
       }
 
-      const hero = host.querySelector(".hero");
-      let start = 0;
-      if (hero) {
-        const top = hero.getBoundingClientRect().top - layer.getBoundingClientRect().top;
-        start = top + hero.offsetHeight;
-      }
-      const step = mobile ? 228 : 345;
-      for (let row = 0; start + step * (row + 0.35) < height; row++) {
-        const y = start + step * (row + 0.44);
-        const side = row % 2;
-        const edge = mobile ? width * 0.125 : Math.max(74, (width - 1160) * 0.25);
-        place(side ? width - edge : edge, y,
-          mobile ? 130 + row % 3 * 12 : 196 + row % 3 * 20,
-          side ? 0.30 : -0.33, mobile ? 0.25 : 0.36, row * 3 + 4);
-        if (!mobile && y + 100 < height) {
-          place(side ? edge * 1.28 : width - edge * 1.28, y + 100,
-            136 + row % 3 * 13, side ? 0.49 : -0.54, 0.26, row * 3 + 5);
-          if (width > 990) place(width * [0.39, 0.64, 0.25, 0.55][row % 4],
-            y - 30, 148, side ? -0.68 : 0.56, 0.16, row * 3 + 6);
+      const columns = mobile ? 3 : Math.min(7, Math.ceil(width / 220));
+      const rows = Math.min(mobile ? 5 : 5, Math.max(3, Math.ceil(height / 190)));
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < columns; col++) {
+          const seed = row * columns + col + 1;
+          const x = width * (col + 0.5 + 0.19 * Math.sin(seed * 2.4)) / columns;
+          const y = height * (row + 0.5 + 0.19 * Math.cos(seed * 1.7)) / rows;
+          place(x, y, (mobile ? 76 : 110) + (seed % 4) * (mobile ? 12 : 22),
+            Math.sin(seed * 2.1) * 0.85, 0.13 + (seed % 4) * 0.035, seed);
         }
       }
 

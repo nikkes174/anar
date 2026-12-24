@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
 from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
-from miniapp.passwords import check_password_hash
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
 
 
@@ -83,9 +82,11 @@ async def current_client(request: Request, session: AsyncSession = Depends(get_s
 
 
 async def current_admin(request: Request, session: AsyncSession = Depends(get_session)) -> AdminUser:
+    settings: CoreSettings = request.app.state.settings
     token = request.cookies.get("anar_core_admin_session")
-    if not token:
+    if not token or not token.startswith("tg."):
         raise HTTPException(status_code=401, detail="Требуется административный вход")
+    client = await current_client(request, session)
     now = _utcnow()
     admin = await session.scalar(
         select(AdminUser)
@@ -99,6 +100,8 @@ async def current_admin(request: Request, session: AsyncSession = Depends(get_se
     )
     if admin is None:
         raise HTTPException(status_code=401, detail="Сессия администратора истекла")
+    if admin.telegram_user_id != client.telegram_user_id or admin.telegram_user_id not in settings.admin_telegram_ids:
+        raise HTTPException(status_code=403, detail="Административный доступ отозван")
     return admin
 
 
@@ -191,11 +194,39 @@ async def authenticate_telegram(
 
 
 @router.get("/bootstrap")
-async def miniapp_bootstrap(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def miniapp_bootstrap(request: Request, response: Response, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    settings: CoreSettings = request.app.state.settings
+    is_admin = user.telegram_user_id is not None and user.telegram_user_id in settings.admin_telegram_ids
+    if is_admin:
+        # Only a client session obtained through verified Telegram initData reaches here.
+        await session.execute(insert(AdminUser).values(
+            username=f"telegram:{user.telegram_user_id}", password_hash="!", role="owner",
+            telegram_user_id=user.telegram_user_id, is_active=True,
+        ).on_conflict_do_nothing(index_elements=[AdminUser.telegram_user_id]))
+        admin = await session.scalar(select(AdminUser).where(AdminUser.telegram_user_id == user.telegram_user_id))
+        if admin is None or not admin.is_active:
+            raise HTTPException(status_code=403, detail="Административный доступ отключён")
+        token = request.cookies.get("anar_core_admin_session", "")
+        existing = await session.scalar(select(AdminSession).where(
+            AdminSession.admin_id == admin.id, AdminSession.token_hash == token_hash(token),
+            AdminSession.expires_at > _utcnow(), AdminSession.revoked_at.is_(None),
+        )) if token.startswith("tg.") else None
+        if existing is None:
+            token = "tg." + secrets.token_urlsafe(48)
+            csrf = hmac.new(settings.secret_key.encode("utf-8"), f"admin-session:{token}".encode("utf-8"), hashlib.sha256).hexdigest()
+            session.add(AdminSession(id=uuid.uuid4(), admin_id=admin.id, token_hash=token_hash(token),
+                                     csrf_token_hash=_admin_csrf_hash(csrf),
+                                     expires_at=_utcnow() + timedelta(seconds=settings.admin_session_ttl_seconds)))
+            await session.commit()
+            response.set_cookie("anar_core_admin_session", token, max_age=settings.admin_session_ttl_seconds,
+                                httponly=True, secure=settings.session_cookie_secure, samesite="strict", path="/")
+        else:
+            await session.commit()
     setting = await session.get(AppSetting, "booking.allow_without_slot")
     contacts_setting = await session.get(AppSetting, "clinic.contacts")
     return {
         "client": _profile(user),
+        "is_admin": is_admin,
         "access": await _access_state(session, user.id),
         "booking": {"allow_without_slot": bool(setting and setting.setting_value.get("enabled") is True)},
         "contacts": contacts_setting.setting_value if contacts_setting else {},
@@ -234,44 +265,7 @@ async def login_admin(
     session: AsyncSession = Depends(get_session),
     csrf_header: str | None = Header(default=None, alias="X-CSRF-Token"),
 ) -> dict[str, object]:
-    nonce = request.cookies.get("anar_admin_login_nonce", "")
-    settings: CoreSettings = request.app.state.settings
-    if not nonce or not csrf_header:
-        raise HTTPException(status_code=403, detail="Проверка запроса не пройдена")
-    expected_csrf = hmac.new(settings.secret_key.encode("utf-8"), f"admin-login:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(expected_csrf, csrf_header):
-        raise HTTPException(status_code=403, detail="Проверка запроса не пройдена")
-    address = (request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
-               or (request.client.host if request.client else "unknown"))
-    subject = hmac.new(settings.secret_key.encode("utf-8"), address.encode("utf-8"), hashlib.sha256).hexdigest()
-    now = _utcnow()
-    rate_statement = insert(RateLimit).values(scope="admin-login", subject_hash=subject, window_start=now, attempts=1)
-    rate_statement = rate_statement.on_conflict_do_update(
-        index_elements=[RateLimit.scope, RateLimit.subject_hash],
-        set_={"attempts": case((RateLimit.window_start <= now - timedelta(minutes=15), 1), else_=RateLimit.attempts + 1),
-              "window_start": case((RateLimit.window_start <= now - timedelta(minutes=15), now), else_=RateLimit.window_start)},
-    ).returning(RateLimit.attempts)
-    attempts = (await session.execute(rate_statement)).scalar_one()
-    await session.commit()
-    if attempts > 5:
-        raise HTTPException(status_code=429, detail="Слишком много попыток входа. Попробуйте позже")
-    admin = await session.scalar(select(AdminUser).where(func.lower(AdminUser.username) == payload.username.lower(), AdminUser.is_active.is_(True)))
-    if admin is None or not check_password_hash(admin.password_hash, payload.password):
-        raise HTTPException(status_code=401, detail="Неверный логин или пароль")
-    token = secrets.token_urlsafe(48)
-    csrf = hmac.new(settings.secret_key.encode("utf-8"), f"admin-session:{token}".encode("utf-8"), hashlib.sha256).hexdigest()
-    expires_at = _utcnow() + timedelta(seconds=settings.admin_session_ttl_seconds)
-    session.add(AdminSession(
-        id=uuid.uuid4(),
-        admin_id=admin.id,
-        token_hash=token_hash(token),
-        csrf_token_hash=_admin_csrf_hash(csrf),
-        expires_at=expires_at,
-    ))
-    await session.commit()
-    response.set_cookie("anar_core_admin_session", token, max_age=settings.admin_session_ttl_seconds, httponly=True,
-                        secure=settings.session_cookie_secure, samesite="strict", path="/")
-    return {"admin": {"id": admin.id, "username": admin.username, "role": admin.role}, "csrf_token": csrf}
+    raise HTTPException(status_code=403, detail="Войдите через Telegram Mini App")
 
 
 @admin_router.get("/csrf")

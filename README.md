@@ -23,14 +23,7 @@
 
     uv sync
 
-Создайте первого администратора. PowerShell пример:
-
-    $env:MINIAPP_ADMIN_USERNAME = "owner"
-    $env:MINIAPP_ADMIN_PASSWORD = "replace-with-a-long-random-password"
-    uv run python -m miniapp.bootstrap_admin
-    Remove-Item Env:MINIAPP_ADMIN_PASSWORD
-
-Команда создания администратора не меняет существующую учётную запись.
+Укажите Telegram ID администраторов в `ADM_IDS` через запятую. Войдите через Mini App в Telegram: для этих пользователей появится кнопка «Админка». Сессия создаётся автоматически; после изменения `ADM_IDS` перезапустите приложение. Логин и пароль не нужны.
 
 ## Локальный запуск
 

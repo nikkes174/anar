@@ -70,7 +70,7 @@ video {
 }
 
 #dna-background-global {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 1;
   overflow: hidden;
@@ -82,9 +82,16 @@ video {
   position: absolute;
   transform: translate(-50%, -50%);
   max-width: none;
+  animation: dna-drift var(--drift-duration, 12s) ease-in-out infinite alternate;
+}
+
+@keyframes dna-drift {
+  from { transform: translate(-50%, -50%); }
+  to { transform: translate(calc(-50% + var(--drift-x, 0px)), calc(-50% + var(--drift-y, 0px))); }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  #dna-background-global canvas { animation: none; }
   html {
     scroll-behavior: auto;
   }
