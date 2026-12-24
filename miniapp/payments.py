@@ -430,6 +430,14 @@ async def _grant_paid_order(session: AsyncSession, order: Order, attempt: Paymen
                     run_at=reminder_at,
                     idempotency_key=f"consultation-reminder:{consultation.id}:{hours}",
                 )
+        if consultation is not None and consultation.status == "scheduled":
+            await enqueue_job(
+                session,
+                job_type="admin_consultation_booked",
+                payload={"order_id": str(order.id)},
+                run_at=_utcnow(),
+                idempotency_key=f"admin-consultation-booked:{order.id}",
+            )
     await enqueue_job(
         session,
         job_type="payment_confirmation",

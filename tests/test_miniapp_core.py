@@ -30,6 +30,28 @@ from miniapp.worker import claim_job, finish_job
 
 
 class MiniAppConfigurationTestCase(unittest.TestCase):
+    def test_admin_ids_are_parsed_from_optional_comma_separated_adm_ids(self) -> None:
+        settings = CoreSettings.load({
+            "APP_ENV": "testing",
+            "ADM_IDS": "123456789, 987654321",
+        })
+        self.assertEqual(settings.admin_telegram_ids, (123456789, 987654321))
+
+        no_admins = CoreSettings.load({"APP_ENV": "testing", "ADM_IDS": ""})
+        self.assertEqual(no_admins.admin_telegram_ids, ())
+        no_admins.validate_for_runtime()
+
+        production_without_admin_ids = CoreSettings.load({
+            "APP_ENV": "production",
+            "MINIAPP_DATABASE_URL": "postgresql+asyncpg://synthetic:synthetic@127.0.0.1:5432/anar_test_config",
+            "SECRET_KEY": "synthetic-production-secret-with-more-than-32-bytes",
+            "TELEGRAM_BOT_TOKEN": "synthetic-token",
+            "MINIAPP_URL": "https://miniapp.example.test",
+            "MINIAPP_SESSION_COOKIE_SECURE": "true",
+            "ADM_IDS": "",
+        })
+        production_without_admin_ids.validate_for_runtime()
+
     def test_postgres_url_is_normalized_for_async_driver(self) -> None:
         settings = CoreSettings.load({
             "APP_ENV": "testing",

@@ -102,7 +102,7 @@ class CoreSettings:
             privacy_policy_url=values.get("PRIVACY_POLICY_URL", "").strip(),
             privacy_policy_version=values.get("PRIVACY_POLICY_VERSION", "").strip(),
             clinic_timezone=values.get("CLINIC_TIMEZONE", "Europe/Moscow").strip(),
-            admin_telegram_ids=tuple(int(value.strip()) for value in values.get("ADMIN_TELEGRAM_IDS", "").split(",") if value.strip().isdigit()),
+            admin_telegram_ids=tuple(int(value.strip()) for value in values.get("ADM_IDS", "").split(",") if value.strip().isdigit()),
         )
 
     def validate_for_runtime(self) -> None:
@@ -115,8 +115,6 @@ class CoreSettings:
                 raise ValueError("SECRET_KEY должен содержать не менее 32 байт")
             if not self.telegram_bot_token:
                 raise ValueError("TELEGRAM_BOT_TOKEN обязателен в production")
-            if not self.admin_telegram_ids:
-                raise ValueError("ADMIN_TELEGRAM_IDS обязателен в production")
             if not self.miniapp_url.startswith("https://"):
                 raise ValueError("MINIAPP_URL должен использовать HTTPS в production")
             if not self.session_cookie_secure:

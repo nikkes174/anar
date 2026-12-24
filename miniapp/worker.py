@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 import uuid
+from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from miniapp.models import (
     Order,
     PaymentAttempt,
     Program,
+    ServiceVersion,
     TaskInstance,
     User,
 )
@@ -293,7 +295,7 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
         await session.commit()
     try:
         message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True)
-    except TelegramRetryAfter as error:
+    except (TelegramRetryAfter, TelegramServerError) as error:
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
                 NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == channel,
@@ -354,6 +356,50 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
         return
     if job_type == "reservation_expire":
         await _reservation_expire(factory, settings, job)
+        return
+    if job_type == "admin_consultation_booked":
+        if not settings.admin_telegram_ids:
+            logger.warning("Нет Telegram ID администратора для уведомления о записи")
+            return
+        order_id = uuid.UUID(job["payload"]["order_id"])
+        async with factory() as session:
+            order = await session.scalar(select(Order).where(Order.id == order_id))
+            consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order_id))
+            reservation = await session.scalar(
+                select(BookingReservation).where(BookingReservation.id == consultation.reservation_id)
+            ) if consultation and consultation.reservation_id else None
+            user = await session.scalar(select(User).where(User.id == order.client_id)) if order and order.client_id else None
+            service_version = await session.scalar(select(ServiceVersion).where(
+                ServiceVersion.service_id == order.service_id,
+                ServiceVersion.version == order.service_version,
+            )) if order else None
+            if (not order or order.payment_state != "paid" or not consultation
+                    or consultation.status != "scheduled" or not reservation
+                    or reservation.status != "booked" or not user):
+                return
+            local_start = reservation.starts_at.astimezone(ZoneInfo(settings.clinic_timezone))
+            client_name = " ".join(part for part in (user.first_name.strip(), user.last_name.strip()) if part) or "не указано"
+            username = f"@{user.username.lstrip('@')}" if user.username and user.username.strip("@") else "не указан"
+            amount = Decimal(order.amount_cents) / Decimal(100)
+            formatted_amount = f"{amount:,.2f}".replace(",", " ").replace(".", ",")
+            text = (
+                "📅 Новая запись на консультацию\n\n"
+                f"Клиент: {client_name}\n"
+                f"Telegram: {username}\n"
+                f"Услуга: {service_version.title if service_version else 'Консультация'}\n"
+                f"Дата: {local_start:%d.%m.%Y}\n"
+                f"Время: {local_start:%H:%M}\n"
+                f"Стоимость: {formatted_amount} ₽\n"
+                "Оплата: ✅ Подтверждена"
+            )
+        retry_required = False
+        for admin_id in settings.admin_telegram_ids:
+            try:
+                await _send_admin_alert(factory, bot, job, admin_id, text)
+            except RuntimeError:
+                retry_required = True
+        if retry_required:
+            raise RuntimeError("Временная ошибка Telegram при уведомлении администраторов")
         return
     if job_type in {"admin_payment_review", "admin_refund_review", "admin_late_payment", "admin_consultation_change_request", "website_new_booking"}:
         if not settings.admin_telegram_ids:
