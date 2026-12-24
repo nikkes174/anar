@@ -61,10 +61,10 @@
           <section class="admin-panel">
             <div class="schedule-toolbar">
               <div class="schedule-mode" role="group" aria-label="Режим календаря"><button type="button" data-mode="day">День</button><button type="button" data-mode="week" class="is-active">Неделя</button><button type="button" data-mode="month">Месяц</button></div>
-              <div class="schedule-period"><button type="button" class="admin-button admin-button--quiet" data-period-prev aria-label="Предыдущий период">‹</button><button type="button" class="admin-button admin-button--quiet" data-period-today>Сегодня</button><button type="button" class="admin-button admin-button--quiet" data-period-next aria-label="Следующий период">›</button><button type="button" class="admin-button admin-date-trigger" data-date-picker aria-label="Выбрать дату"></button></div>
+              <div class="schedule-period"><button type="button" class="admin-button admin-button--quiet" data-period-prev aria-label="Предыдущий период">‹</button><button type="button" class="admin-button admin-date-trigger" data-date-picker aria-label="Выбрать дату"><span data-schedule-period-label></span></button><button type="button" class="admin-button admin-button--quiet" data-period-next aria-label="Следующий период">›</button></div>
+              <button type="button" class="admin-button admin-button--quiet" data-period-today>Сегодня</button>
               <button type="button" class="admin-button admin-button--primary" data-open-add>Добавить время</button>
             </div>
-            <p class="schedule-period-label" data-schedule-period-label></p>
             <p class="admin-timezone">Время отображается: <strong data-admin-timezone></strong></p>
             <p class="admin-notice" data-schedule-notice role="status" hidden></p>
             <div class="admin-calendar" data-schedule-view></div>

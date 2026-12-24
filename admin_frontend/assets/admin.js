@@ -174,37 +174,38 @@ async function loadDashboard() {
 
 function renderMonth() {
   const container = $("[data-schedule-view]");
-  container.replaceChildren();
+  const calendar = make("div", "calendar-month");
+  container.replaceChildren(calendar);
   const range = periodRange();
   const { year, month } = dateParts(range.from);
-  $("[data-schedule-period-label]").textContent = new Intl.DateTimeFormat("ru-RU", {
-    month: "long", year: "numeric", timeZone: "UTC"
-  }).format(new Date(Date.UTC(year, month - 1, 1)));
   for (const weekday of ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]) {
-    container.append(make("div", "calendar-month__weekday", weekday));
+    calendar.append(make("div", "calendar-month__weekday", weekday));
   }
   const firstWeekday = (new Date(Date.UTC(year, month - 1, 1)).getUTCDay() + 6) % 7;
-  for (let blank = 0; blank < firstWeekday; blank += 1) container.append(make("span", "calendar-month__day is-empty", ""));
+  for (let blank = 0; blank < firstWeekday; blank += 1) calendar.append(make("span", "calendar-month__day is-empty", ""));
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const today = localToday();
-  const weekdayFormat = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" });
   for (let day = 1; day <= days; day += 1) {
     const date = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
     const items = state.slots.filter(slot => slot.date === date);
     const free = items.filter(slot => !slot.is_past && slot.is_available && !slot.appointments.some(a => a.status === "booked")).length;
     const booked = items.filter(slot => slot.appointments.some(a => a.status === "booked")).length;
-    const button = make("button", `calendar-month__day${date === today ? " is-today" : ""}`);
+    const button = make("button", `calendar-month__day${date === today ? " is-today" : ""}${date === state.selectedDate ? " is-selected" : ""}`);
     button.type = "button";
+    if (date === today) button.setAttribute("aria-current", "date");
     button.append(make("strong", "", String(day)));
-    button.append(make("span", "calendar-month__day-weekday", weekdayFormat.format(new Date(`${date}T12:00:00Z`))));
-    button.append(make("span", "", `${free} свободно · ${booked} занято`));
+    button.setAttribute("aria-label", `${dateLabel(date, { month: "long", year: "numeric" })}, свободно: ${free}, записей: ${booked}`);
+    const indicators = make("span", "calendar-month__indicators");
+    if (free) indicators.append(make("span", "calendar-indicator calendar-indicator--free", String(free)));
+    if (booked) indicators.append(make("span", "calendar-indicator calendar-indicator--booked", String(booked)));
+    button.append(indicators);
     button.addEventListener("click", () => {
       state.selectedDate = date;
       state.mode = "day";
       updateScheduleControls();
       void loadSchedule();
     });
-    container.append(button);
+    calendar.append(button);
   }
 }
 
@@ -217,18 +218,89 @@ function slotState(slot) {
   return { active, cancelled, cancelledCount: cancelledHistory.length, isPast, kind };
 }
 
+function slotButton(slot, list = false) {
+  const details = slotState(slot);
+  const button = make("button", `calendar-slot calendar-slot--${details.kind}${list ? " calendar-slot--list" : ""}${details.cancelled ? " calendar-slot--has-history" : ""}`);
+  button.type = "button";
+  const labels = { free: "Свободно", booked: "Запись подтверждена", closed: "Закрыто", cancelled: "Отменено", past: "Прошло" };
+  button.append(make("strong", "", `${slot.start}–${slot.end}`));
+  button.append(make("span", "calendar-slot__status", labels[details.kind]));
+  if (details.active) button.append(make("span", "calendar-slot__name", details.active.patient_name));
+  else if (details.kind === "cancelled" && details.cancelled) button.append(make("span", "calendar-slot__name", details.cancelled.patient_name));
+  if (details.cancelledCount && details.kind !== "cancelled") button.append(make("span", "calendar-slot__history", `Отменено ранее: ${details.cancelledCount}`));
+  button.setAttribute("aria-label", `${slot.start}–${slot.end}, ${labels[details.kind]}${details.active ? `, ${details.active.patient_name}` : ""}`);
+  button.addEventListener("click", () => {
+    const history = slot.appointments.filter(item => item.status === "cancelled");
+    if (details.active) void showAppointment(details.active.id, { history });
+    else if (details.cancelled) void showAppointment(details.cancelled.id, { history, slot: details.isPast ? null : slot });
+    else if (!details.isPast) openEditSlot(slot);
+  });
+  if (details.isPast && !details.active && !details.cancelled) button.disabled = true;
+  return button;
+}
+
+function compactSchedule() {
+  return $("[data-schedule-view]").clientWidth < 900;
+}
+
+function renderCompactSchedule() {
+  const container = $("[data-schedule-view]");
+  container.replaceChildren();
+  const range = periodRange();
+  if (state.mode === "week") {
+    const strip = make("div", "calendar-week-strip");
+    strip.setAttribute("aria-label", "Дни недели");
+    for (let date = range.from; date <= range.to; date = addDays(date, 1)) {
+      const slots = state.slots.filter(slot => slot.date === date);
+      const free = slots.filter(slot => slotState(slot).kind === "free").length;
+      const booked = slots.filter(slot => slotState(slot).kind === "booked").length;
+      const button = make("button", `calendar-week-strip__day${date === localToday() ? " is-today" : ""}`);
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(date === state.selectedDate));
+      button.setAttribute("aria-label", `${dateLabel(date, { weekday: "long" })}, свободно: ${free}, записей: ${booked}`);
+      button.append(make("span", "", dateLabel(date, { weekday: "short", day: undefined, month: undefined })), make("strong", "", dateParts(date).day));
+      const indicators = make("span", "calendar-month__indicators");
+      if (free) indicators.append(make("span", "calendar-indicator calendar-indicator--free", String(free)));
+      if (booked) indicators.append(make("span", "calendar-indicator calendar-indicator--booked", String(booked)));
+      button.append(indicators);
+      button.addEventListener("click", () => {
+        state.selectedDate = date;
+        updateScheduleControls();
+        renderCompactSchedule();
+        container.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+      strip.append(button);
+    }
+    container.append(strip);
+    container.append(make("h3", "calendar-list__heading", dateLabel(state.selectedDate, { weekday: "long", day: "numeric", month: "long" })));
+  }
+  const slots = state.slots.filter(slot => slot.date === state.selectedDate).sort((a, b) => a.start.localeCompare(b.start));
+  if (!slots.length) {
+    const empty = make("div", "calendar-empty");
+    empty.append(make("p", "", "На этот день пока нет интервалов"));
+    const add = make("button", "admin-button admin-button--quiet", "Добавить время");
+    add.type = "button";
+    add.addEventListener("click", () => openAddSlots(state.selectedDate));
+    if (state.selectedDate >= localToday()) empty.append(add);
+    container.append(empty);
+    return;
+  }
+  const list = make("div", "calendar-day-list");
+  for (const slot of slots) list.append(slotButton(slot, true));
+  container.append(list);
+}
+
 function renderTimeGrid() {
   const container = $("[data-schedule-view]");
+  state.compactSchedule = compactSchedule();
+  if (state.compactSchedule) { renderCompactSchedule(); return; }
   container.replaceChildren();
   const range = periodRange();
   const days = [];
   for (let date = range.from; date <= range.to; date = addDays(date, 1)) days.push(date);
   const slots = state.slots.filter(slot => days.includes(slot.date));
-  $("[data-schedule-period-label]").textContent = state.mode === "day"
-    ? dateLabel(state.selectedDate, { weekday: "long", day: "numeric", month: "long", year: "numeric" })
-    : `${dateLabel(range.from, { day: "numeric", month: "short" })} — ${dateLabel(range.to, { day: "numeric", month: "short", year: "numeric" })}`;
   if (!slots.length) {
-    container.append(make("p", "admin-empty", "На выбранный период интервалы ещё не добавлены."));
+    renderCompactSchedule();
     return;
   }
   const minuteValue = (date, clock) => {
@@ -257,40 +329,14 @@ function renderTimeGrid() {
     column.append(heading);
     const track = make("div", "calendar-day__track");
     track.style.height = `${hourCount * 60 * pixelsPerMinute}px`;
-    for (const slot of slots.filter(item => item.date === date)) {
+    for (const slot of slots.filter(item => item.date === date).sort((a, b) => a.start.localeCompare(b.start))) {
       const details = slotState(slot);
       const card = make("div", `calendar-slot-wrap${details.isPast ? " calendar-slot-wrap--past" : ""}`);
       const [startHourValue, startMinute] = slot.start.split(":").map(Number);
       const top = ((startHourValue * 60 + startMinute) - startHour * 60) * pixelsPerMinute;
       card.style.top = `${Math.max(0, top)}px`;
       card.style.height = `${slot.duration_minutes * pixelsPerMinute}px`;
-      const button = make("button", `calendar-slot calendar-slot--${details.kind}${details.cancelled ? " calendar-slot--has-history" : ""}`);
-      button.type = "button";
-      button.title = details.cancelled && slot.is_available
-        ? `Отменённая запись ${details.cancelled.patient_name}; интервал снова открыт`
-        : `${slot.start}–${slot.end}${details.cancelledCount ? `; отменённых записей: ${details.cancelledCount}` : ""}${details.isPast ? ", прошедшее время" : ""}`;
-      button.append(make("strong", "", `${slot.start}–${slot.end}`));
-      if (details.active) {
-        button.append(make("span", "", details.active.patient_name));
-        if (details.cancelledCount) button.append(make("span", "", `Отменено ранее: ${details.cancelledCount}`));
-      }
-      else if (details.cancelled && slot.is_available && !details.isPast) {
-        button.append(make("span", "", "Свободно"));
-      } else if (details.cancelled) button.append(make("span", "", `Отменено: ${details.cancelled.patient_name}`));
-      else button.append(make("span", "", details.kind === "free" ? "Свободно" : details.kind === "past" ? "Прошло" : "Закрыто"));
-      button.setAttribute("aria-label", details.active
-        ? `${slot.start}–${slot.end}, запись ${details.active.patient_name}`
-        : details.cancelled
-          ? `${slot.start}–${slot.end}, отменённая запись ${details.cancelled.patient_name}`
-          : `${slot.start}–${slot.end}, ${details.kind === "free" ? "свободно" : details.kind === "past" ? "прошедшее время" : "закрыто"}`);
-      button.addEventListener("click", () => {
-        const history = slot.appointments.filter(item => item.status === "cancelled");
-        if (details.active) void showAppointment(details.active.id, { history });
-        else if (details.cancelled) void showAppointment(details.cancelled.id, { history, slot: details.isPast ? null : slot });
-        else if (!details.isPast) openEditSlot(slot);
-      });
-      if (details.isPast && !details.active && !details.cancelled) button.disabled = true;
-      card.append(button);
+      card.append(slotButton(slot));
       track.append(card);
     }
     column.append(track);
@@ -301,14 +347,26 @@ function renderTimeGrid() {
 }
 
 function updateScheduleControls() {
-  $("[data-date-picker]").textContent = window.AdminUI.dateLabel(state.selectedDate);
-  for (const button of $$("[data-mode]")) button.classList.toggle("is-active", button.dataset.mode === state.mode);
+  const range = periodRange();
+  const label = state.mode === "month"
+    ? new Intl.DateTimeFormat("ru-RU", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(`${range.from}T12:00:00Z`))
+    : state.mode === "week" ? `${dateLabel(range.from)} — ${dateLabel(range.to, { year: "numeric" })}`
+      : dateLabel(state.selectedDate, { weekday: "short", year: "numeric" });
+  $("[data-schedule-period-label]").textContent = label;
+  $("[data-date-picker]").setAttribute("aria-label", `Выбрать дату, ${label}`);
+  for (const button of $$("[data-mode]")) {
+    button.classList.toggle("is-active", button.dataset.mode === state.mode);
+    button.setAttribute("aria-pressed", String(button.dataset.mode === state.mode));
+  }
 }
 
 async function loadSchedule() {
   const requestId = ++state.scheduleRequestId;
   updateScheduleControls();
   const range = periodRange();
+  const container = $("[data-schedule-view]");
+  container.inert = true;
+  container.setAttribute("aria-busy", "true");
   try {
     const data = await api(`/schedule?from=${range.from}&to=${range.to}`);
     if (requestId !== state.scheduleRequestId) return;
@@ -317,8 +375,12 @@ async function loadSchedule() {
     else renderTimeGrid();
   } catch (error) {
     if (requestId !== state.scheduleRequestId) return;
-    const container = $("[data-schedule-view]");
     container.replaceChildren(make("p", "admin-empty", error.message));
+  } finally {
+    if (requestId === state.scheduleRequestId) {
+      container.inert = false;
+      container.setAttribute("aria-busy", "false");
+    }
   }
 }
 
@@ -339,8 +401,17 @@ async function refreshAfterScheduleChange() {
   if (state.view === "appointments") await loadAppointments();
 }
 
+let scheduleResizeFrame;
+window.addEventListener("resize", () => {
+  cancelAnimationFrame(scheduleResizeFrame);
+  scheduleResizeFrame = requestAnimationFrame(() => {
+    if (state.view === "schedule" && state.mode !== "month" && !$("[data-schedule-view]").inert &&
+        state.compactSchedule !== compactSchedule()) renderTimeGrid();
+  });
+});
+
 const scheduleForm = window.AdminSchedule({ state, $, $$, make, api, localToday, announceScheduleChange, refreshAfterScheduleChange });
-function openAddSlots() { scheduleForm.openAdd(); }
+function openAddSlots(date = null) { scheduleForm.openAdd(date); }
 function openEditSlot(slot) { scheduleForm.openEdit(slot); }
 async function showAppointment(id, context = {}) {
   if (state.cancelSubmitting) return;
@@ -534,7 +605,7 @@ $("[data-open-add-from-overview]").addEventListener("click", () => {
   setView("schedule");
   openAddSlots();
 });
-$("[data-open-add]").addEventListener("click", openAddSlots);
+$("[data-open-add]").addEventListener("click", () => openAddSlots());
 for (const button of $$("[data-mode]")) button.addEventListener("click", () => {
   state.mode = button.dataset.mode;
   updateScheduleControls();
@@ -579,7 +650,6 @@ async function initialize() {
     state.timezone = me.timezone;
     state.selectedDate = localToday();
     $("[data-admin-timezone]").textContent = state.timezone === "Europe/Moscow" ? "Московское время" : state.timezone;
-    $("[data-date-picker]").textContent = window.AdminUI.dateLabel(state.selectedDate);
     setView("overview");
   } catch (error) {
     if (error.status !== 401) window.DNALoader?.announce(error.message, { error: true });

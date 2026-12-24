@@ -55,6 +55,10 @@
       button.textContent = String(day);
       button.setAttribute("aria-label", dateFormat.format(utcDate(value)));
       button.setAttribute("aria-pressed", String(selected.includes(value)));
+      if (value === localToday()) {
+        button.classList.add("is-today");
+        button.setAttribute("aria-current", "date");
+      }
       button.disabled = Boolean(min && value < min);
       button.addEventListener("click", () => {
         if (calendarState.multiple) {

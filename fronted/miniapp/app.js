@@ -1,6 +1,9 @@
 (() => {
   const root = document.getElementById("miniapp-root");
   const telegram = window.Telegram && window.Telegram.WebApp;
+  let monthRequest = 0;
+  let slotRequest = 0;
+  let renderedMonth = "";
   const state = {
     page: "services",
     tab: "home",
@@ -16,6 +19,7 @@
     month: new Date().toISOString().slice(0, 7),
     availableDays: new Map(),
     monthLoading: false,
+    monthLoaded: false,
     selectedDate: "",
     slots: [],
     slotsLoading: false,
@@ -107,7 +111,9 @@
   }
 
   function formatMoney(cents, currency = "RUB") {
-    return new Intl.NumberFormat("ru-RU", { style: "currency", currency, maximumFractionDigits: 0 }).format(cents / 100);
+    return new Intl.NumberFormat("ru-RU", {
+      style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2
+    }).format(cents / 100);
   }
 
   function formatDate(value, options = {}) {
@@ -136,6 +142,14 @@
 
   const timezoneLabel = value => value === "Europe/Moscow" ? "Московское время" : value;
   const timezoneValue = value => value === "Московское время" ? "Europe/Moscow" : value;
+
+  function displayTimezone(value) {
+    if (value === "Europe/Moscow") return timezoneLabel(value);
+    try {
+      return new Intl.DateTimeFormat("ru-RU", { timeZone: value, timeZoneName: "longGeneric" })
+        .formatToParts(new Date()).find(part => part.type === "timeZoneName")?.value || value;
+    } catch (_) { return value; }
+  }
 
   function showNotice(message, kind = "info") {
     state.notice = { message, kind };
@@ -284,23 +298,40 @@
     return { year, monthIndex: month - 1 };
   }
 
+  function todayInZone() {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: state.timezone, year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(new Date());
+    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${values.year}-${values.month}-${values.day}`;
+  }
+
   async function loadMonth() {
+    const requestId = ++monthRequest;
+    ++slotRequest;
+    state.slotsLoading = false;
     const { year, monthIndex } = monthParts();
     const from = dateValue(year, monthIndex, 1);
     const to = dateValue(year, monthIndex + 1, 0);
     state.monthLoading = true;
+    state.monthLoaded = false;
+    state.availableDays = new Map();
+    render();
     try {
       const result = await request("/api/miniapp/availability?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to));
+      if (requestId !== monthRequest || state.page !== "booking") return;
       state.availableDays = new Map((result.dates || []).map(item => [item.date, item.available_count]));
+      state.monthLoaded = true;
       state.timezone = result.timezone || state.timezone;
       state.notice = null;
     } catch (error) {
+      if (requestId !== monthRequest || state.page !== "booking") return;
       state.availableDays = new Map();
       state.notice = { message: error.message, kind: "error" };
     } finally {
-      state.monthLoading = false;
+      if (requestId === monthRequest) state.monthLoading = false;
     }
-    render();
+    if (requestId === monthRequest && state.page === "booking") render();
   }
 
   function monthLabel() {
@@ -316,12 +347,17 @@
     state.selectedDate = "";
     state.slots = [];
     state.selectedSlot = null;
+    state.slotsLoading = false;
+    ++slotRequest;
     state.orderKey = "";
     state.orderFingerprint = "";
     void loadMonth();
   }
 
   async function selectDate(date) {
+    if (date < todayInZone() || !(state.availableDays.get(date) > 0)) return;
+    if (state.selectedDate === date && state.slots.length) return;
+    const requestId = ++slotRequest;
     state.selectedDate = date;
     state.selectedSlot = null;
     state.orderKey = "";
@@ -332,52 +368,83 @@
     render();
     try {
       const result = await request("/api/miniapp/slots?date=" + encodeURIComponent(date));
+      if (requestId !== slotRequest || state.page !== "booking") return;
       state.slots = result.slots || [];
       state.timezone = result.timezone || state.timezone;
     } catch (error) {
+      if (requestId !== slotRequest || state.page !== "booking") return;
       state.notice = { message: error.message, kind: "error" };
     } finally {
-      state.slotsLoading = false;
+      if (requestId === slotRequest) state.slotsLoading = false;
     }
+    if (requestId !== slotRequest || state.page !== "booking") return;
     render();
+    requestAnimationFrame(() => {
+      if (state.page !== "booking" || state.selectedDate !== date) return;
+      const main = root.querySelector(".miniapp-booking-main");
+      const times = main?.querySelector(".miniapp-booking-times");
+      if (!times) return;
+      const viewport = main.getBoundingClientRect();
+      const section = times.getBoundingClientRect();
+      if (section.top < viewport.top || section.bottom > viewport.bottom) {
+        main.scrollTo({ top: main.scrollTop + section.top - viewport.top - 8,
+          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      }
+    });
   }
 
   function renderCalendar() {
+    function arrow(amount, label) {
+      const item = node("button", { type: "button", className: "miniapp-calendar-arrow", attrs: {
+        "aria-label": label, "data-booking-focus": amount < 0 ? "previous-month" : "next-month"
+      }, onClick: () => shiftMonth(amount) });
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", amount < 0 ? "M15 5l-7 7 7 7" : "M9 5l7 7-7 7");
+      svg.append(path);
+      item.append(svg);
+      return item;
+    }
     const toolbar = node("div", { className: "miniapp-calendar-toolbar" }, [
-      button("Предыдущий месяц", () => shiftMonth(-1), true),
+      arrow(-1, "Предыдущий месяц"),
       node("strong", { text: monthLabel() }),
-      button("Следующий месяц", () => shiftMonth(1), true)
+      arrow(1, "Следующий месяц")
     ]);
-    const calendar = node("div", { className: "miniapp-calendar", attrs: { role: "group", "aria-label": "Свободные даты" } });
+    const changedMonth = renderedMonth !== state.month;
+    renderedMonth = state.month;
+    const calendar = node("div", { className: "miniapp-calendar" + (changedMonth ? " is-entering" : ""), attrs: { role: "group", "aria-label": "Свободные даты" } });
     calendar.setAttribute("aria-busy", String(state.monthLoading));
     for (const day of ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]) {
       calendar.append(node("span", { className: "miniapp-calendar__weekday", text: day, attrs: { "aria-hidden": "true" } }));
     }
     const { year, monthIndex } = monthParts();
     const firstWeekday = (new Date(Date.UTC(year, monthIndex, 1)).getUTCDay() + 6) % 7;
-    const weekdayFormat = new Intl.DateTimeFormat("ru-RU", { weekday: "short", timeZone: "UTC" });
     for (let blank = 0; blank < firstWeekday; blank += 1) calendar.append(node("span", { className: "miniapp-calendar__empty", attrs: { "aria-hidden": "true" } }));
     const count = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+    const today = todayInZone();
     for (let day = 1; day <= count; day += 1) {
       const date = dateValue(year, monthIndex, day);
-      const available = state.availableDays.has(date);
+      const available = date >= today && state.availableDays.get(date) > 0 && !state.monthLoading;
       const selected = state.selectedDate === date;
       const dayButton = node("button", {
-        className: "miniapp-date" + (available ? " is-available" : "") + (selected ? " is-selected" : ""),
+        className: "miniapp-date" + (available ? " is-available" : "") + (selected ? " is-selected" : "") + (date === today ? " is-today" : ""),
         type: "button",
         text: String(day),
         disabled: !available,
         attrs: {
           "aria-label": formatDate(date, { weekday: "long" }) + (available ? ", доступно окон: " + state.availableDays.get(date) : ", нет свободного времени"),
-          "aria-pressed": selected
+          "aria-pressed": selected,
+          "aria-current": date === today ? "date" : null,
+          "data-booking-focus": "date-" + date
         },
         onClick: () => void selectDate(date)
       });
-      const weekday = weekdayFormat.format(new Date(date + "T12:00:00Z"));
-      dayButton.append(node("span", { className: "miniapp-date__weekday", text: weekday, attrs: { "aria-hidden": "true" } }));
       calendar.append(dayButton);
     }
-    return node("section", { className: "miniapp-card" }, [toolbar, calendar]);
+    const legend = node("p", { className: "miniapp-calendar-legend", text: "Есть свободное время" });
+    return node("section", { className: "miniapp-card miniapp-calendar-card" }, [toolbar, calendar, legend]);
   }
 
   function renderBooking(main) {
@@ -387,19 +454,19 @@
     ]));
     main.append(renderCalendar());
     if (state.selectedDate) {
-      const section = node("section", { className: "miniapp-card" });
+      const section = node("section", { className: "miniapp-card miniapp-booking-times" });
       section.append(node("h2", { text: formatDate(state.selectedDate, { weekday: "long" }) }));
       if (!state.slotsLoading && !state.slots.length) {
         section.append(node("div", { className: "miniapp-empty", text: "Свободного времени нет. Выберите другую дату." }));
       } else if (!state.slotsLoading) {
-        section.append(node("p", { className: "miniapp-caption", text: "Время: " + timezoneLabel(state.timezone) }));
+        section.append(node("p", { className: "miniapp-caption", text: "Время: " + displayTimezone(state.timezone) }));
         const slots = node("div", { className: "miniapp-slots" });
         for (const slot of state.slots) {
           slots.append(node("button", {
             type: "button",
             className: "miniapp-slot" + (state.selectedSlot && state.selectedSlot.id === slot.id ? " is-selected" : ""),
             text: slot.end ? slot.start + "–" + slot.end : slot.start,
-            attrs: { "aria-pressed": Boolean(state.selectedSlot && state.selectedSlot.id === slot.id) },
+            attrs: { "aria-pressed": Boolean(state.selectedSlot && state.selectedSlot.id === slot.id), "data-booking-focus": "slot-" + slot.id },
             onClick: () => {
               state.selectedSlot = slot;
               state.orderKey = "";
@@ -413,7 +480,6 @@
       main.append(section);
     }
     const actions = [];
-    if (state.selectedSlot) actions.push(button("Продолжить", () => { state.page = "checkout"; state.notice = null; render(); }));
     if (state.booking.allow_without_slot) {
       actions.push(button("Согласовать время отдельно", () => {
         state.selectedSlot = null;
@@ -423,6 +489,18 @@
       }, true));
     }
     if (actions.length) main.append(node("div", { className: "miniapp-actions" }, actions));
+  }
+
+  function bookingConfirmation() {
+    const slot = state.selectedSlot;
+    if (!slot || !state.service) return null;
+    const summary = node("div", { className: "miniapp-booking-summary" }, [
+      node("strong", { text: formatDate(state.selectedDate, { month: "short" }) + " · " + slot.start }),
+      node("span", { text: priceLabel(state.service) })
+    ]);
+    return node("div", { className: "miniapp-booking-confirmation" }, [summary,
+      button("Продолжить", () => { state.page = "checkout"; state.notice = null; render(); })
+    ]);
   }
 
   function createCheckoutForm() {
@@ -532,6 +610,7 @@
       button("Назад", () => {
         state.page = state.service && state.service.type === "consultation" ? "booking" : "services";
         state.notice = null;
+        if (state.page === "booking" && !state.monthLoaded && !state.monthLoading) void loadMonth();
         render();
       }, true)
     ]));
@@ -1003,11 +1082,14 @@
 
   function render() {
     document.querySelector("dna-loader[data-initial-loader]")?.remove();
+    const previousMain = state.page === "booking" ? root.querySelector(".miniapp-booking-main") : null;
+    const previousScroll = previousMain?.scrollTop || 0;
+    const focusKey = previousMain?.contains(document.activeElement) ? document.activeElement.dataset.bookingFocus : null;
     root.replaceChildren();
     root.append(header());
     const status = statusRegion();
     if (status) root.append(status);
-    const main = node("section", { className: "miniapp-main" });
+    const main = node("section", { className: "miniapp-main" + (state.page === "booking" ? " miniapp-booking-main" : "") });
     if (state.page === "services") renderServices(main);
     else if (state.page === "booking") renderBooking(main);
     else if (state.page === "checkout") renderCheckout(main);
@@ -1018,6 +1100,13 @@
       return;
     } else renderSignIn(main);
     root.append(main);
+    if (state.page === "booking") {
+      const confirmation = bookingConfirmation();
+      if (confirmation) root.append(confirmation);
+      main.scrollTop = previousScroll;
+      if (focusKey) [...root.querySelectorAll("[data-booking-focus]")]
+        .find(item => item.dataset.bookingFocus === focusKey && !item.disabled)?.focus({ preventScroll: true });
+    }
   }
 
   async function initialize() {
@@ -1047,6 +1136,7 @@
         return;
       }
     }
+    state.month = todayInZone().slice(0, 7);
     try {
       const results = await Promise.all([
         request("/api/miniapp/services"),

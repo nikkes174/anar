@@ -65,7 +65,7 @@
   }
 
   function money(cents, currency = "RUB") {
-    return new Intl.NumberFormat("ru-RU", { style: "currency", currency, maximumFractionDigits: 0 }).format((cents || 0) / 100);
+    return new Intl.NumberFormat("ru-RU", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format((cents || 0) / 100);
   }
 
   function localDate(date = new Date()) {

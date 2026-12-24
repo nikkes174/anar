@@ -112,10 +112,10 @@
       renderPreview();
     }
 
-    function open(slot = null) {
+    function open(slot = null, initialDate = null) {
       if (state.slotFormSubmitting) return;
       value = state.slotForm = {
-        editing: slot, dates: slot ? [slot.date] : [], start: parts(slot?.start), end: parts(slot?.end),
+        editing: slot, dates: slot ? [slot.date] : initialDate ? [initialDate] : [], start: parts(slot?.start), end: parts(slot?.end),
         mode: "single", duration: "60", available: slot ? slot.is_available : true
       };
       $("[data-slot-title]").textContent = slot ? `${slot.start}–${slot.end}` : "Добавить время";
@@ -193,6 +193,6 @@
       finally { busy(false); }
       if (deleted) await refreshAfterScheduleChange();
     });
-    return { openAdd: () => open(), openEdit: slot => open(slot) };
+    return { openAdd: date => open(null, date), openEdit: slot => open(slot) };
   };
 })();

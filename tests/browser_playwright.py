@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -95,6 +96,19 @@ def rows_at(day: str, hour: str) -> list:
         return pool.submit(asyncio.run, db_rows(datetime.fromisoformat(f"{day}T{hour}:00"))).result()
 
 
+async def reservation_count() -> int:
+    connection = await asyncpg.connect(DSN)
+    try:
+        return await connection.fetchval("SELECT count(*) FROM booking_reservations")
+    finally:
+        await connection.close()
+
+
+def count_reservations() -> int:
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, reservation_count()).result()
+
+
 def interact(page: Page, selector: str, *, touch: bool) -> None:
     target = page.locator(selector)
     expect(target).to_be_visible()
@@ -137,7 +151,8 @@ def geometry(page: Page, mobile: bool, *, admin: bool = True) -> None:
         const x = r.left + r.width / 2, y = r.top + r.height / 2;
         if (!e.matches(':disabled,[aria-disabled=true]') && x >= 0 && x < width && y >= clipTop && y < clipBottom) {
           const hit = document.elementFromPoint(x, y);
-          if (hit && hit !== e && !e.contains(hit)) errors.push(name + ': covered by ' + hit.tagName + '.' + hit.className);
+          if (hit && hit !== e && !e.contains(hit)) errors.push(name + ': covered by ' + hit.tagName + '.' + hit.className +
+            ' at ' + JSON.stringify([r.left, r.top, r.right, r.bottom, clipTop, clipBottom]));
           if (mobile && e.matches('button,select,input,textarea') && (r.width < 43.5 || r.height < 43.5))
             errors.push(name + ': touch target ' + JSON.stringify([r.width,r.height]));
         }
@@ -172,7 +187,9 @@ def open_calendar(page: Page, selector: str, days: list[str], *, touch: bool) ->
         for _ in range(3):
             if target.count():
                 break
-            interact(page, "[data-calendar-dialog] [data-calendar-next]", touch=touch)
+            first_day = calendar.locator("[data-calendar-day]").first.get_attribute("data-calendar-day")
+            direction = "prev" if day[:7] < first_day[:7] else "next"
+            interact(page, f"[data-calendar-dialog] [data-calendar-{direction}]", touch=touch)
         expect(target).to_be_visible()
         if touch:
             target.tap()
@@ -183,6 +200,12 @@ def open_calendar(page: Page, selector: str, days: list[str], *, touch: bool) ->
     if calendar.is_visible():
         interact(page, "[data-calendar-dialog] [data-calendar-done]", touch=touch)
     expect(calendar).to_be_hidden()
+    if selector == "[data-date-picker]":
+        schedule_idle(page)
+
+
+def schedule_idle(page: Page) -> None:
+    expect(page.locator("[data-schedule-view]")).to_have_attribute("aria-busy", "false")
 
 
 def set_time(page: Page, field: str, hour: str, minute: str) -> None:
@@ -206,6 +229,16 @@ def navigate_section(page: Page, section: str, *, mobile: bool) -> None:
 def screenshot(page: Page, directory: Path, name: str) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     page.screenshot(path=str(directory / f"{name}.png"), animations="disabled")
+
+
+def calendar_screenshot(page: Page, engine: str, name: str) -> None:
+    output = os.environ.get("CALENDAR_SCREENSHOT_DIR")
+    if output:
+        screenshot(page, Path(output) / engine, name)
+
+
+def normalized_money(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def schedule_flow(page: Page, directory: Path, engine: str) -> None:
@@ -391,20 +424,118 @@ def browser_without_telegram(page: Page, directory: Path) -> None:
     screenshot(page, directory, "browser-admin")
 
 
-def client_calendar(page: Page, directory: Path, width: int) -> None:
-    interact(page, '[aria-label="Выбрать услугу: Разовая консультация"]', touch=True)
+def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
+    interact(page, '[aria-label="Выбрать услугу: Разовая консультация"]', touch=mobile)
     calendar = page.locator(".miniapp-calendar")
     expect(calendar).to_be_visible()
-    geometry(page, True, admin=False)
-    screenshot(page, directory, f"client-calendar-{width}")
-    page.get_by_role("button", name="Следующий месяц").tap()
-    page.get_by_role("button", name="Предыдущий месяц").tap()
+    expect(calendar).to_have_attribute("aria-busy", "false")
+    assert calendar.evaluate("e => getComputedStyle(e).gridTemplateColumns.split(' ').length") == 7
+    expect(page.locator(".miniapp-calendar-legend")).to_have_text("Есть свободное время")
+    expect(calendar.locator(".miniapp-date.is-today")).to_have_count(1)
+    assert calendar.locator(".miniapp-date:disabled").count() > 0
+    geometry(page, mobile, admin=False)
+    if width in (320, 390, 1440):
+        calendar_screenshot(page, engine, f"client-calendar-{width}")
+    def month_button(name):
+        button = page.get_by_role("button", name=name)
+        button.tap() if mobile else button.click()
+        expect(calendar).to_have_attribute("aria-busy", "false")
+    month_button("Следующий месяц")
+    month_button("Предыдущий месяц")
     available = calendar.locator(".miniapp-date.is-available").first
     expect(available).to_be_visible()
-    available.tap()
+    before = count_reservations()
+    order_requests = []
+    def track_order(request):
+        if request.method == "POST" and "/api/miniapp/orders" in request.url:
+            order_requests.append(request.url)
+    page.on("request", track_order)
+    if width == 390:
+        page.route("**/api/miniapp/slots?*", lambda route: route.fulfill(
+            status=503, content_type="application/json", body=json.dumps({"detail": "Тестовая ошибка"})))
+        available.tap()
+        expect(page.get_by_text("Тестовая ошибка", exact=False).first).to_be_visible()
+        page.unroute("**/api/miniapp/slots?*")
+    available.tap() if mobile else available.click()
     expect(page.locator(".miniapp-slot").first).to_be_visible()
-    page.get_by_role("button", name="Назад", exact=True).tap()
-    expect(page.locator('a[href="/admin/"]')).to_be_visible()
+    slot = page.locator(".miniapp-slot").first
+    slot.tap() if mobile else slot.click()
+    expect(page.locator(".miniapp-slot.is-selected")).to_have_attribute("aria-pressed", "true")
+    summary = page.locator(".miniapp-booking-summary")
+    expect(summary).to_be_visible()
+    assert "1 234,56 ₽" in normalized_money(summary.inner_text()), summary.inner_text()
+    if width in (390, 1440):
+        page.locator(".miniapp-booking-times").scroll_into_view_if_needed()
+        expect(page.locator(".miniapp-slot.is-selected")).to_be_in_viewport()
+        expect(page.locator(".miniapp-booking-confirmation")).to_be_in_viewport()
+        calendar_screenshot(page, engine, f"client-selected-{width}")
+    proceed = page.get_by_role("button", name="Продолжить")
+    proceed.tap() if mobile else proceed.click()
+    expect(page.get_by_role("heading", name="Проверьте заказ")).to_be_visible()
+    assert "1 234,56 ₽" in normalized_money(page.locator(".miniapp-main").inner_text())
+    assert not order_requests and count_reservations() == before, "Selection/continue must not reserve a slot"
+    page.remove_listener("request", track_order)
+
+
+def admin_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
+    today = datetime.now(CLINIC).date()
+    populated = (today + timedelta(days=3)).isoformat()
+    booked = (today + timedelta(days=4)).isoformat()
+    empty = (today + timedelta(days=60)).isoformat()
+    open_calendar(page, "[data-date-picker]", [populated], touch=mobile)
+    interact(page, '[data-mode="day"]', touch=mobile)
+    schedule_idle(page)
+    for status in ("free", "closed", "cancelled"):
+        expect(page.locator(f".calendar-slot--{status}")).to_be_visible()
+    geometry(page, mobile)
+    calendar_screenshot(page, engine, f"admin-day-{width}")
+    open_calendar(page, "[data-date-picker]", [booked], touch=mobile)
+    expect(page.locator(".calendar-slot--booked")).to_contain_text("Тестовый клиент")
+    open_calendar(page, "[data-date-picker]", [(today - timedelta(days=1)).isoformat()], touch=mobile)
+    expect(page.locator(".calendar-slot--past")).to_be_visible()
+    open_calendar(page, "[data-date-picker]", [populated], touch=mobile)
+    if not mobile:
+        # The booked fixture can fall in the following week.
+        open_calendar(page, "[data-date-picker]", [booked], touch=mobile)
+    interact(page, '[data-mode="week"]', touch=mobile)
+    schedule_idle(page)
+    if mobile:
+        strip = page.locator(".calendar-week-strip")
+        expect(strip).to_be_visible()
+        expect(strip.locator("button")).to_have_count(7)
+        expect(page.locator(".calendar-day-list")).to_be_visible()
+        selected_label = strip.locator('[aria-pressed="true"]').get_attribute("aria-label")
+        other = strip.locator('[aria-pressed="false"]').first
+        other.tap()
+        expect(strip.locator('[aria-pressed="true"]')).not_to_have_attribute("aria-label", selected_label)
+        strip.get_by_role("button", name=selected_label, exact=True).tap()
+    else:
+        expect(page.locator(".calendar-week .calendar-day")).to_have_count(7)
+        expect(page.locator(".calendar-slot--booked")).to_be_visible()
+    geometry(page, mobile)
+    calendar_screenshot(page, engine, f"admin-week-{width}")
+    interact(page, '[data-mode="month"]', touch=mobile)
+    schedule_idle(page)
+    month = page.locator(".calendar-month")
+    expect(month).to_be_visible()
+    assert month.evaluate("e => getComputedStyle(e).gridTemplateColumns.split(' ').length") == 7
+    expect(month.locator(".is-today")).to_have_count(1 if today.month == int((populated if mobile else booked)[5:7]) else 0)
+    expect(month.locator(".is-selected")).to_have_count(1)
+    expect(month.locator(".calendar-month__indicators:not(:empty)").first).to_be_visible()
+    assert "0 свободно" not in month.inner_text()
+    geometry(page, mobile)
+    calendar_screenshot(page, engine, f"admin-month-{width}")
+    month.locator(".is-selected").tap() if mobile else month.locator(".is-selected").click()
+    schedule_idle(page)
+    expect(page.locator('[data-mode="day"]')).to_have_class("is-active")
+    open_calendar(page, "[data-date-picker]", [empty], touch=mobile)
+    expect(page.get_by_text("На этот день пока нет интервалов")).to_be_visible()
+    page.locator(".calendar-empty button").tap() if mobile else page.locator(".calendar-empty button").click()
+    expect(page.locator("[data-slot-dialog]")).to_be_visible()
+    geometry(page, mobile)
+    calendar_screenshot(page, engine, f"admin-add-{width}")
+    page.locator("[data-close-slot]").first.tap() if mobile else page.locator("[data-close-slot]").first.click()
+    expect(page.locator("[data-slot-dialog]")).to_be_hidden()
 
 
 def auth_failure(page: Page) -> None:
@@ -423,7 +554,8 @@ def auth_failure(page: Page) -> None:
 
 def run_engine(browser: Browser, engine: str) -> None:
     directory = OUTPUT / engine
-    for width in WIDTHS:
+    widths = (int(os.environ["BROWSER_TEST_WIDTH"]),) if os.environ.get("BROWSER_TEST_WIDTH") else WIDTHS
+    for width in widths:
         mobile = width <= 430
         context = browser.new_context(viewport={"width": width, "height": 844 if mobile else 900},
                                       is_mobile=mobile, has_touch=mobile, device_scale_factor=1)
@@ -435,8 +567,8 @@ def run_engine(browser: Browser, engine: str) -> None:
             page.goto(BASE + "/miniapp/", wait_until="domcontentloaded")
             expect(page.locator('a[href="/admin/"]')).to_be_visible()
             screenshot(page, directory, f"miniapp-{width}")
-            if width == 320:
-                client_calendar(page, directory, width)
+            if width in (320, 360, 375, 390, 414, 430, 1440):
+                client_calendar(page, engine, width, mobile)
             interact(page, 'a[href="/admin/"]', touch=mobile)
             expect(page.locator("[data-page-title]")).to_be_visible()
             expect(page.locator("[data-today-count]")).not_to_have_text("—")
@@ -453,6 +585,16 @@ def run_engine(browser: Browser, engine: str) -> None:
             expect(page.locator("[data-date-picker]")).to_be_visible()
             geometry(page, mobile)
             screenshot(page, directory, f"schedule-{width}")
+            if width in (390, 1440):
+                admin_calendar(page, engine, width, mobile)
+                navigate_section(page, "payments", mobile=mobile)
+                expect(page.locator("[data-payment-list]")).to_contain_text(re.compile(r"1\s234,56\s₽"))
+                expect(page.locator("[data-refund-list]")).to_contain_text(re.compile(r"123,45\s₽"))
+                payment_text = normalized_money(page.locator("[data-payment-list]").inner_text())
+                refund_text = normalized_money(page.locator("[data-refund-list]").inner_text())
+                assert "1 234,56 ₽" in payment_text, payment_text
+                assert "123,45 ₽" in refund_text, refund_text
+                navigate_section(page, "schedule", mobile=mobile)
             if width == 390:
                 interact(page, "[data-sidebar-toggle]", touch=True)
                 screenshot(page, directory, "menu")
@@ -473,7 +615,8 @@ def run_engine(browser: Browser, engine: str) -> None:
 def main() -> None:
     guard_environment()
     with sync_playwright() as playwright:
-        for name in ("chromium", "webkit"):
+        engines = (os.environ["BROWSER_TEST_ENGINE"],) if os.environ.get("BROWSER_TEST_ENGINE") else ("chromium", "webkit")
+        for name in engines:
             browser = getattr(playwright, name).launch()
             try:
                 run_engine(browser, name)

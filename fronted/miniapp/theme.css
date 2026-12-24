@@ -22,6 +22,11 @@
   --lavender-accent: #D6BDF0;
   --field-border: #B395CB;
   --focus: #E1CBFF;
+  --calendar-surface: #3C2155;
+  --calendar-muted: #BCA8CF;
+  --calendar-available: #D9BCFF;
+  --calendar-selected: #F0E1FF;
+  --calendar-selected-ink: #38204F;
   --shadow-soft: 0 8px 28px rgb(20 8 32 / 20%);
   --font: "Manrope", Arial, sans-serif;
   --display: "Manrope", Arial, sans-serif;

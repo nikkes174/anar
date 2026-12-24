@@ -68,19 +68,35 @@
 .miniapp-check-row legend { margin-bottom: 8px; font-size: 13px; font-weight: 700; }
 .miniapp-check-label { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .miniapp-check { width: 19px; height: 19px; margin: 0; accent-color: var(--lavender-accent); }
-.miniapp-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
-.miniapp-calendar__weekday { padding: 4px 0; color: var(--muted); font-size: 10px; font-weight: 700; text-align: center; }
-.miniapp-date { display: grid; min-width: 44px; min-height: 44px; place-items: center; padding: 3px; border: 1px solid var(--line); border-radius: 5px; background: var(--control); color: var(--ink); font: 600 12px/1 var(--font); cursor: pointer; }
-.miniapp-date__weekday { display: none; }
-.miniapp-date:disabled { border-color: transparent; background: transparent; color: var(--soft); opacity: .65; cursor: default; }
-.miniapp-date.is-available { border-color: var(--lavender-medium); background: var(--lavender-light); color: var(--primary-active); }
-.miniapp-date.is-selected { border-color: var(--primary); background: var(--primary); color: var(--action-ink); }
-.miniapp-date:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-.miniapp-calendar-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 10px; }
-.miniapp-calendar-toolbar strong { font-size: 13px; text-transform: capitalize; }
-.miniapp-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 8px; }
-.miniapp-slot { min-height: 44px; border: 1px solid var(--lavender-medium); border-radius: 5px; background: var(--control); color: var(--primary-active); font: 700 13px var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
-.miniapp-slot.is-selected { border-color: var(--primary); background: var(--primary); color: var(--action-ink); }
+.miniapp-calendar-card { background: var(--calendar-surface); box-shadow: none; }
+.miniapp-calendar { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; max-width: 520px; margin: 0 auto; }
+.miniapp-calendar__weekday { padding: 5px 0; color: var(--muted); font-size: 11px; font-weight: 600; text-align: center; }
+.miniapp-date { position: relative; display: grid; min-width: 0; min-height: 44px; place-items: center; padding: 2px 0 6px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--ink); font: 650 14px/1 var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
+.miniapp-date:disabled { color: var(--calendar-muted); opacity: .66; cursor: default; }
+.miniapp-date.is-available { background: var(--control); color: var(--ink); }
+.miniapp-date.is-available::after, .miniapp-calendar-legend::before { width: 5px; height: 5px; border-radius: 50%; background: var(--calendar-available); box-shadow: 0 0 6px rgb(217 188 255 / 45%); }
+.miniapp-date.is-available::after { position: absolute; bottom: 4px; content: ""; }
+.miniapp-date.is-today { border-color: var(--lavender-medium); }
+.miniapp-date.is-selected { border-color: var(--calendar-selected); background: var(--calendar-selected); color: var(--calendar-selected-ink); }
+.miniapp-date.is-selected::after { background: var(--calendar-selected-ink); box-shadow: none; }
+.miniapp-date:focus-visible, .miniapp-calendar-arrow:focus-visible, .miniapp-slot:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; z-index: 1; }
+.miniapp-calendar-toolbar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 8px; max-width: 520px; margin: 0 auto 10px; }
+.miniapp-calendar-toolbar strong { color: var(--ink); font-size: 16px; font-weight: 700; text-align: center; text-transform: capitalize; }
+.miniapp-calendar-arrow { display: grid; width: 44px; height: 44px; place-items: center; border: 0; border-radius: 10px; background: var(--control); color: var(--ink); cursor: pointer; }
+.miniapp-calendar-arrow svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.miniapp-calendar-legend { display: flex; align-items: center; gap: 8px; max-width: 520px; margin: 12px auto 0 !important; color: var(--muted); font-size: 12px !important; }
+.miniapp-calendar-legend::before { flex: 0 0 5px; content: ""; }
+.miniapp-calendar.is-entering { animation: calendar-enter 160ms ease-out; }
+@keyframes calendar-enter { from { opacity: .65; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
+.miniapp-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.miniapp-slot { min-width: 0; min-height: 44px; padding: 6px 3px; border: 1px solid transparent; border-radius: 10px; background: var(--control); color: var(--ink); font: 700 13px var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
+.miniapp-slot.is-selected { border-color: var(--calendar-selected); background: var(--calendar-selected); color: var(--calendar-selected-ink); }
+.miniapp-calendar-arrow:active, .miniapp-slot:active, .miniapp-date:active:not(:disabled) { filter: brightness(.9); }
+.miniapp-booking-times { margin-top: 12px; }
+.miniapp-booking-confirmation { display: grid; flex: 0 0 auto; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; margin-top: 8px; padding: 10px 0 0; border-top: 1px solid var(--line); }
+.miniapp-booking-summary { display: grid; min-width: 0; gap: 2px; }
+.miniapp-booking-summary strong { color: var(--ink); font-size: 13px; line-height: 1.35; }
+.miniapp-booking-summary span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .miniapp-bottom-nav { z-index: 3; display: grid; flex: 0 0 auto; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: 0 -18px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--paper); }
 .miniapp-bottom-nav button { min-width: 0; min-height: 44px; padding: 6px 2px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: 600 9px/1.2 var(--font); overflow-wrap: anywhere; cursor: pointer; }
 .miniapp-bottom-nav button[aria-current="page"] { background: var(--lavender-light); color: var(--primary-active); }
@@ -110,33 +126,17 @@
   .miniapp-card { padding: 12px; }
 }
 
-@media (max-width: 400px) {
-  .miniapp-calendar { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  .miniapp-calendar__weekday, .miniapp-calendar__empty { display: none; }
-  .miniapp-date__weekday { display: inline; font-size: 10px; }
-}
-
 .miniapp-input { font-size: 16px; }
 
 @media (max-width: 360px) {
-  .miniapp-calendar-toolbar {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
-  }
+  .miniapp-calendar { gap: 0; }
+  .miniapp-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .miniapp-booking-confirmation .miniapp-button { padding-inline: 12px; }
+}
 
-  .miniapp-calendar-toolbar strong {
-    grid-column: 1 / -1;
-    grid-row: 1;
-    text-align: center;
-  }
-
-  .miniapp-calendar-toolbar > button {
-    min-width: 0;
-    padding-right: 8px;
-    padding-left: 8px;
-    font-size: 11px;
-  }
+@media (max-width: 380px) {
+  .miniapp-booking-main { margin-inline: -12px; padding-inline: 12px; }
+  .miniapp-calendar-card { margin-inline: -12px; padding-inline: 5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
