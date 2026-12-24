@@ -74,7 +74,14 @@ class MiniAppConfigurationTestCase(unittest.TestCase):
             settings.validate_for_runtime()
 
     def test_production_requires_database_bot_https_and_secure_cookie(self) -> None:
-        settings = CoreSettings.load({"APP_ENV": "production"})
+        settings = CoreSettings.load({
+            "APP_ENV": "production",
+            "SECRET_KEY": "synthetic-production-test-secret-long-enough",
+            "TELEGRAM_BOT_TOKEN": "123456:synthetic-production-test-token",
+            "MINIAPP_URL": "https://example.test/miniapp/",
+            "MINIAPP_SESSION_COOKIE_SECURE": "true",
+            "MINIAPP_DATABASE_URL": "",
+        })
 
         with self.assertRaisesRegex(ValueError, "MINIAPP_DATABASE_URL"):
             settings.validate_for_runtime()

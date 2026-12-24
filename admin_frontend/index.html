@@ -6,14 +6,17 @@
   <meta name="theme-color" content="#28133D">
   <title>Административная панель — ANAR</title>
   <link rel="stylesheet" href="/admin/assets/admin.css">
+  <link rel="stylesheet" href="/admin/assets/dna-loader.css">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="/admin/assets/telegram-shell.js" defer></script>
+  <script src="/admin/assets/dna-loader.js" defer></script>
   <script src="/admin/assets/admin.js" defer></script>
   <script src="/admin/assets/admin-console.js" defer></script>
 </head>
 <body class="admin-page">
   <div class="admin-shell">
     <aside class="admin-sidebar" data-sidebar>
+      <button class="admin-sidebar-close" type="button" data-sidebar-close aria-label="Закрыть меню">×</button>
       <a class="admin-brand" href="/" aria-label="Панель Анара Сулейманова"><span>ANAR</span><small>ADMIN</small></a>
       <nav class="admin-navigation" aria-label="Разделы панели">
         <button type="button" data-view-link="overview" class="is-active"><span aria-hidden="true">◫</span>Обзор</button>
@@ -36,7 +39,7 @@
       <header class="admin-topbar">
         <button class="admin-menu-toggle" type="button" data-sidebar-toggle aria-label="Открыть меню" aria-expanded="false">☰</button>
         <div><p class="admin-eyebrow">АДМИНИСТРАТИВНАЯ ПАНЕЛЬ</p><h1 data-page-title>Обзор</h1></div>
-        <div class="admin-account"><span data-admin-name>Администратор</span><button type="button" class="admin-button admin-button--quiet" data-logout>Выйти</button></div>
+        <div class="admin-account"><button type="button" class="admin-button admin-button--quiet" data-logout>Выйти</button></div>
       </header>
       <main class="admin-content">
         <section class="admin-view" data-view="overview">
@@ -141,7 +144,7 @@
         </section>
         <section class="admin-view" data-view="materials" hidden>
           <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Материалы</h2><p class="admin-form-hint">PDF хранится в приватном каталоге и выдаётся через проверяемый API.</p></div></div>
+            <div class="admin-panel__heading"><div><h2>Материалы</h2></div></div>
             <form class="admin-console-form" data-material-create></form>
             <div data-material-list></div>
           </section>
@@ -190,13 +193,15 @@
       </main>
     </div>
   </div>
+  <dna-loader data-initial-loader data-surface="admin" size="fullscreen" aria-label="Загрузка"></dna-loader>
 
   <dialog class="admin-dialog" data-slot-dialog aria-labelledby="slot-dialog-title">
     <form class="admin-dialog__card" data-slot-form>
       <div class="admin-dialog__heading"><div><p class="admin-eyebrow" data-slot-eyebrow>РАСПИСАНИЕ</p><h2 id="slot-dialog-title" data-slot-title>Добавить время</h2></div><button class="admin-icon-close" type="button" data-close-slot aria-label="Закрыть">×</button></div>
       <div data-add-slot-fields>
         <div class="admin-form-row"><label>Режим<select name="mode" data-slot-mode><option value="single">Один интервал на дату</option><option value="series">Последовательные интервалы</option></select></label></div>
-        <div class="admin-form-row admin-date-add"><label>Дата<input type="date" data-add-date-input></label><button type="button" class="admin-button admin-button--quiet" data-add-date>Добавить дату</button></div>
+        <div class="admin-form-row admin-date-add"><label>Дата<input type="date" data-add-date-input aria-describedby="selected-dates-label"></label></div>
+        <div class="admin-date-chip-heading" id="selected-dates-label">Выбранные даты</div>
         <div class="admin-date-chips" data-date-chips></div>
         <div class="admin-form-row admin-form-row--two"><label>Начало рабочего времени<input type="time" name="start" required></label><label>Окончание рабочего времени<input type="time" name="end" required></label></div>
         <label class="admin-duration" data-duration-field>Продолжительность интервала, минут<input type="number" name="duration_minutes" min="1" max="1440" step="1"></label>

@@ -19,6 +19,17 @@
 
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
+  const statusLabels = {
+    request: { new: "Новая", review: "На согласовании", accepted: "Принята", rejected: "Отклонена", canceled: "Отменена" },
+    payment: { creating: "Создаётся", unpaid: "Не оплачено", paid: "Оплачено", pending: "Ожидает оплаты", waiting_for_capture: "Ожидает подтверждения", succeeded: "Оплачено", canceled: "Отменено", reconciliation: "На сверке", partial_refund: "Частичный возврат", refunded: "Возврат выполнен" },
+    service: { awaiting_booking: "Ожидает записи", scheduled: "Запланировано", done: "Завершено", moved: "Перенесено", canceled: "Отменено", no_show: "Не состоялось", time_review: "Согласуется время", awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
+    consultation: { awaiting_booking: "Ожидает записи", scheduled: "Запланирована", done: "Завершена", moved: "Перенесена", canceled: "Отменена", no_show: "Не состоялась", time_review: "Согласуется время" },
+    program: { awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
+    task: { pending: "Ожидает выполнения", done: "Выполнено", not_done: "Не выполнено", skipped: "Пропущено", canceled: "Отменено" },
+    grant: { active: "Действует", revoked: "Отозвано", expired: "Истекло" },
+    refund: { creating: "Создаётся", pending: "Ожидает", succeeded: "Возврат выполнен", canceled: "Отменён", reconciliation: "На сверке" }
+  };
+  const statusLabel = (value, type) => statusLabels[type]?.[value] || "Неизвестный статус";
   let notificationTimer;
 
   function notify(message, error = false) {
@@ -123,30 +134,35 @@
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(body);
     }
-    let response;
+    const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
     try {
-      response = await fetch(API + path, { method, credentials: "same-origin", cache: "no-store", headers, body });
-    } catch (_error) {
-      throw Object.assign(new Error("Нет соединения с панелью. Повторите запрос."), { status: 0 });
-    }
-    let data = null;
-    if (response.status !== 204) {
+      let response;
       try {
-        if ((response.headers.get("content-type") || "").includes("json")) data = await response.json();
-      } catch (_error) { data = null; }
+        response = await fetch(API + path, { method, credentials: "same-origin", cache: "no-store", headers, body });
+      } catch (_error) {
+        throw Object.assign(new Error("Нет соединения с панелью. Повторите запрос."), { status: 0 });
+      }
+      let data = null;
+      if (response.status !== 204) {
+        try {
+          if ((response.headers.get("content-type") || "").includes("json")) data = await response.json();
+        } catch (_error) { data = null; }
+      }
+      if (response.status === 401) {
+        window.location.assign("/miniapp/");
+        throw Object.assign(new Error("Сессия завершена. Войдите снова."), { status: 401 });
+      }
+      if (!response.ok) {
+        const detail = data && (data.detail || data.error);
+        const message = typeof detail === "string" ? detail : Array.isArray(detail)
+          ? detail.map(item => item.msg || "Проверьте поля формы").join(". ")
+          : detail && typeof detail.message === "string" ? detail.message : "Не удалось выполнить операцию. Повторите попытку.";
+        throw Object.assign(new Error(message), { status: response.status });
+      }
+      return data;
+    } finally {
+      stopLoading?.();
     }
-    if (response.status === 401) {
-      window.location.assign("/miniapp/");
-      throw Object.assign(new Error("Сессия завершена. Войдите снова."), { status: 401 });
-    }
-    if (!response.ok) {
-      const detail = data && (data.detail || data.error);
-      const message = typeof detail === "string" ? detail : Array.isArray(detail)
-        ? detail.map(item => item.msg || "Проверьте поля формы").join(". ")
-        : detail && typeof detail.message === "string" ? detail.message : "Не удалось выполнить операцию. Повторите попытку.";
-      throw Object.assign(new Error(message), { status: response.status });
-    }
-    return data;
   }
 
   function errorBox(container, error) {
@@ -289,30 +305,30 @@
             detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + data.client.timezone));
             detail.append(make("h3", "", "Заказы"));
             detail.append(table(["ID", "Услуга", "Сумма", "Заявка", "Оплата", "Услуга"], (data.orders || []).map(order => [
-              order.id, order.service_id, money(order.amount_cents, order.currency), order.request_status, order.payment_status, order.service_status
+              order.id, order.service_id, money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.payment_status, "payment"), statusLabel(order.service_status, "service")
             ])));
             detail.append(make("h3", "", "Права доступа"));
             detail.append(table(["Тип", "Статус", "Начало", "Окончание"], (data.grants || []).map(grant => [
-              grant.type, grant.status, displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
+              ({ cabinet: "Кабинет", consultation: "Консультация", accompaniment: "Сопровождение" })[grant.type] || "Доступ", statusLabel(grant.status, "grant"), displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
             ])));
             detail.append(make("h3", "", "Оплаты и возвраты"));
             detail.append(table(["Заказ", "Сумма", "Статус", "Дата"], (data.payments || []).map(payment => [
-              payment.order_id, money(payment.amount_cents, payment.currency), payment.status, displayDateTime(payment.created_at)
+              payment.order_id, money(payment.amount_cents, payment.currency), statusLabel(payment.status, "payment"), displayDateTime(payment.created_at)
             ])));
             detail.append(table(["Возврат", "Заказ", "Сумма", "Статус", "Дата"], (data.refunds || []).map(refund => [
-              refund.id, refund.order_id, money(refund.amount_cents, refund.currency), refund.status, displayDateTime(refund.created_at)
+              refund.id, refund.order_id, money(refund.amount_cents, refund.currency), statusLabel(refund.status, "refund"), displayDateTime(refund.created_at)
             ])));
             detail.append(make("h3", "", "Записи"));
             detail.append(table(["Статус", "Начало", "Имя", "Телефон"], (data.consultations || []).map(consultation => [
-              consultation.status, displayDateTime(consultation.starts_at), consultation.patient_name || "—", consultation.contact_phone || "—"
+              statusLabel(consultation.status, "consultation"), displayDateTime(consultation.starts_at), consultation.patient_name || "—", consultation.contact_phone || "—"
             ])));
             detail.append(make("h3", "", "Сопровождение"));
             detail.append(table(["Статус", "Начало", "Окончание"], (data.programs || []).map(program => [
-              program.status, displayDate(program.starts_on), displayDate(program.ends_on)
+              statusLabel(program.status, "program"), displayDate(program.starts_on), displayDate(program.ends_on)
             ])));
             detail.append(make("h3", "", "Задачи"));
             detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
-              task.title, task.status, displayDateTime(task.due_at)
+              task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
             ])));
           } catch (error) { errorBox(detail, error); detail.hidden = false; }
         })
@@ -388,9 +404,9 @@
           order.client_id || "—",
           service ? service.title : "Услуга " + order.service_id,
           money(order.amount_cents, order.currency),
-          order.request_status,
-          order.payment_status,
-          order.service_status,
+          statusLabel(order.request_status, "request"),
+          statusLabel(order.payment_status, "payment"),
+          statusLabel(order.service_status, "service"),
           actions
         ]);
       }
@@ -441,7 +457,7 @@
           }, false));
           actions.append(details);
         }
-        return [item.id, item.client_name || "—", item.phone || "—", displayDateTime(item.starts_at), item.status, actions];
+        return [item.id, item.client_name || "—", item.phone || "—", displayDateTime(item.starts_at), statusLabel(item.status, "consultation"), actions];
       });
       target.replaceChildren(table(["ID", "Клиент", "Телефон", "Время", "Статус", "Действия"], rows));
     } catch (error) { errorBox(target, error); }
@@ -630,7 +646,7 @@
       target.replaceChildren();
       for (const program of result.programs || []) {
         const card = make("article", "admin-console-card");
-        card.append(make("h3", "", "Клиент #" + program.client_id + " · " + program.status));
+        card.append(make("h3", "", "Клиент #" + program.client_id + " · " + statusLabel(program.status, "program")));
         card.append(make("p", "", "Период: " + displayDate(program.starts_on) + " — " + displayDate(program.ends_on) + " · " + program.duration_days + " дней"));
         const controls = make("div", "admin-console-row-actions");
         if (["active", "paused"].includes(program.status)) {
@@ -807,11 +823,11 @@
           }, false);
           actions.append(amount, refund);
         }
-        return [payment.order.id, payment.provider_payment_id || "—", payment.status, money(payment.amount_cents, payment.currency), displayDateTime(payment.created_at), actions];
+        return [payment.order.id, payment.provider_payment_id || "—", statusLabel(payment.status, "payment"), money(payment.amount_cents, payment.currency), displayDateTime(payment.created_at), actions];
       });
       target.replaceChildren(table(["Заказ", "ID ЮKassa", "Статус", "Сумма", "Создан", "Действия"], rows));
       refunds.replaceChildren(table(["ID", "Заказ", "Статус", "Сумма", "Создан"], (results[1].refunds || []).map(item => [
-        item.id, item.order_id, item.status, money(item.amount_cents, item.currency), displayDateTime(item.created_at)
+        item.id, item.order_id, statusLabel(item.status, "refund"), money(item.amount_cents, item.currency), displayDateTime(item.created_at)
       ])));
     } catch (error) { errorBox(target, error); }
   }
@@ -973,7 +989,6 @@
         const token = await api("/auth/csrf");
         csrf = token.csrf_token || token.token || "";
       }
-      one("[data-admin-name]").textContent = me.username || "Администратор";
     } catch (_error) {
       return;
     }

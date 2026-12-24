@@ -6,7 +6,7 @@
   flex-direction: column;
   width: min(100%, 760px);
   margin: 0 auto;
-  padding: calc(18px + var(--inset-top) + var(--app-content-top, 0px)) calc(18px + var(--inset-right) + var(--app-content-right, 0px)) calc(18px + var(--inset-bottom) + var(--app-content-bottom, 0px)) calc(18px + var(--inset-left) + var(--app-content-left, 0px));
+  padding: calc(18px + var(--inset-top)) calc(18px + var(--inset-right)) calc(18px + var(--inset-bottom)) calc(18px + var(--inset-left));
   color: var(--ink);
 }
 
@@ -52,7 +52,6 @@
 .miniapp-status[data-kind="error"] { border-color: #D88EAC; background: #55283F; color: #FFE1EC; }
 .miniapp-status[data-kind="success"] { border-color: #82BAA4; background: #23443E; color: #D3F8E6; }
 .miniapp-empty { padding: 8px 0; color: var(--muted); font-size: 13px; text-align: left; }
-.miniapp-loading { padding: 20px 0; color: var(--muted); font-size: 14px; }
 .miniapp-form { display: grid; gap: 12px; }
 .miniapp-field { display: grid; gap: 6px; color: var(--ink); font-size: 12px; font-weight: 700; }
 .miniapp-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--field-border); border-radius: 5px; background: var(--control); color: var(--ink); font: 500 14px/1.35 var(--font); }
@@ -95,7 +94,7 @@
 }
 
 @media (max-width: 480px) {
-  .miniapp { padding-right: calc(12px + var(--inset-right) + var(--app-content-right, 0px)); padding-left: calc(12px + var(--inset-left) + var(--app-content-left, 0px)); }
+  .miniapp { padding-right: calc(12px + var(--inset-right)); padding-left: calc(12px + var(--inset-left)); }
   .miniapp-bottom-nav { margin-right: -12px; margin-left: -12px; }
   .miniapp-bottom-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .miniapp-bottom-nav button { font-size: 11px; }

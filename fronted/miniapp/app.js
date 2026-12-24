@@ -140,36 +140,46 @@
   }
 
   async function request(path, options = {}) {
+    const method = options.method || "GET";
     const headers = new Headers(options.headers || {});
     let body = options.body;
     if (body && !(body instanceof Blob) && typeof body !== "string") {
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(body);
     }
-    let response;
+    const stopLoading = window.DNALoader?.begin({
+      surface: "miniapp",
+      size: method.toUpperCase() === "GET" ? "medium" : "compact",
+      label: "Загрузка"
+    });
     try {
-      response = await fetch(path, {
-        method: options.method || "GET",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers,
-        body
-      });
-    } catch (_error) {
-      throw Object.assign(new Error("Нет соединения. Проверьте интернет и повторите запрос."), { status: 0 });
+      let response;
+      try {
+        response = await fetch(path, {
+          method,
+          credentials: "same-origin",
+          cache: "no-store",
+          headers,
+          body
+        });
+      } catch (_error) {
+        throw Object.assign(new Error("Нет соединения. Проверьте интернет и повторите запрос."), { status: 0 });
+      }
+      let data = null;
+      if (response.status !== 204) {
+        try { data = await response.json(); } catch (_error) { data = null; }
+      }
+      if (!response.ok) {
+        const message = data && (data.detail || data.error) || "Не удалось выполнить запрос.";
+        const error = new Error(typeof message === "string" ? message : "Не удалось выполнить запрос.");
+        error.status = response.status;
+        error.code = data && data.code;
+        throw error;
+      }
+      return data;
+    } finally {
+      stopLoading?.();
     }
-    let data = null;
-    if (response.status !== 204) {
-      try { data = await response.json(); } catch (_error) { data = null; }
-    }
-    if (!response.ok) {
-      const message = data && (data.detail || data.error) || "Не удалось выполнить запрос.";
-      const error = new Error(typeof message === "string" ? message : "Не удалось выполнить запрос.");
-      error.status = response.status;
-      error.code = data && data.code;
-      throw error;
-    }
-    return data;
   }
 
   async function refreshBootstrap() {
@@ -379,15 +389,12 @@
       button("Назад", () => { state.page = "services"; state.notice = null; render(); }, true)
     ]));
     main.append(renderCalendar());
-    if (state.monthLoading) main.append(node("div", { className: "miniapp-empty", text: "Загружаем свободные даты…" }));
     if (state.selectedDate) {
       const section = node("section", { className: "miniapp-card" });
       section.append(node("h2", { text: formatDate(state.selectedDate, { weekday: "long" }) }));
-      if (state.slotsLoading) {
-        section.append(node("div", { className: "miniapp-empty", text: "Загружаем свободное время…" }));
-      } else if (!state.slots.length) {
+      if (!state.slotsLoading && !state.slots.length) {
         section.append(node("div", { className: "miniapp-empty", text: "Свободного времени нет. Выберите другую дату." }));
-      } else {
+      } else if (!state.slotsLoading) {
         section.append(node("p", { className: "miniapp-caption", text: "Время: " + state.timezone }));
         const slots = node("div", { className: "miniapp-slots" });
         for (const slot of state.slots) {
@@ -591,10 +598,13 @@
       card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
       card.append(node("p", { text: "Оплата: " + statusText(state.payment ? state.payment.status : state.order.payment_status || "unpaid", paymentStatusLabels) }));
     }
-    card.append(node("div", { className: "miniapp-actions" }, [
-      button(state.busy ? "Проверяем…" : "Проверить оплату", checkPayment, true, state.busy),
-      button(state.busy ? "Подождите…" : "Перейти к оплате", openPayment, false, state.busy)
-    ]));
+    const checkButton = button("Проверить оплату", checkPayment, true, state.busy);
+    const payButton = button("Перейти к оплате", openPayment, false, state.busy);
+    if (state.busy && window.DNALoader) {
+      window.DNALoader.setButton(checkButton, "Проверить оплату");
+      window.DNALoader.setButton(payButton, "Перейти к оплате");
+    }
+    card.append(node("div", { className: "miniapp-actions" }, [checkButton, payButton]));
     main.append(card);
     main.append(node("div", { className: "miniapp-actions" }, [
       button("К услугам", () => { state.page = "services"; state.notice = null; render(); }, true)
@@ -656,8 +666,8 @@
             const requestButton = button(label, async () => {
               if (requestButtons.some(item => item.disabled)) return;
               if (requestType === "cancel" && !window.confirm("Отправить администратору запрос на отмену записи?")) return;
+              if (window.DNALoader) window.DNALoader.setButton(requestButton, label);
               requestButtons.forEach(item => { item.disabled = true; });
-              requestButton.textContent = "Отправляем…";
               try {
                 await request("/api/miniapp/cabinet/appointments/" + encodeURIComponent(item.id) + "/requests", {
                   method: "POST", body: { request_type: requestType }
@@ -668,7 +678,8 @@
                 }
               } catch (error) {
                 requestButtons.forEach(buttonItem => { buttonItem.disabled = false; });
-                requestButton.textContent = label;
+                if (window.DNALoader) window.DNALoader.restoreButton(requestButton, label);
+                else requestButton.textContent = label;
                 showNotice(error.message, "error");
               }
             }, true);
@@ -994,6 +1005,7 @@
   }
 
   function render() {
+    document.querySelector("dna-loader[data-initial-loader]")?.remove();
     root.replaceChildren();
     root.append(header());
     const status = statusRegion();

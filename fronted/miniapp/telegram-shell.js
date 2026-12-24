@@ -1,9 +1,16 @@
 (() => {
+  const tg = window.Telegram && window.Telegram.WebApp;
   const root = document.documentElement;
   function updateViewport() {
     const viewport = window.visualViewport;
-    const height = viewport ? viewport.height : window.innerHeight;
+    const visualHeight = Number(viewport && viewport.height);
+    const reported = Number(tg && tg.viewportHeight);
+    const stable = Number(tg && tg.viewportStableHeight);
+    const liveHeights = [visualHeight, reported].filter(value => Number.isFinite(value) && value > 0);
+    const height = liveHeights.length ? Math.min(...liveHeights)
+      : Number.isFinite(stable) && stable > 0 ? stable : window.innerHeight;
     if (height) root.style.setProperty("--app-visible-height", `${height}px`);
+    if (stable > 0) root.style.setProperty("--app-stable-height", `${stable}px`);
     root.style.setProperty("--app-visible-top", `${viewport ? viewport.offsetTop || 0 : 0}px`);
   }
   updateViewport();
@@ -12,19 +19,19 @@
     window.visualViewport.addEventListener("resize", updateViewport, { passive: true });
     window.visualViewport.addEventListener("scroll", updateViewport, { passive: true });
   }
-  const tg = window.Telegram && window.Telegram.WebApp;
   if (!tg || !(tg.initData || (tg.platform && tg.platform !== "unknown"))) return;
   root.classList.add("telegram-webapp");
   function updateInsets() {
     for (const side of ["top", "right", "bottom", "left"]) {
       for (const [name, values] of [["safe", tg.safeAreaInset], ["content", tg.contentSafeAreaInset]]) {
         const value = values && values[side];
-        if (Number.isFinite(value) && value >= 0) root.style.setProperty(`--app-${name}-${side}`, `${value}px`);
+        root.style.setProperty(`--app-${name}-${side}`, `${Number.isFinite(value) && value >= 0 ? value : 0}px`);
       }
     }
-    if (["ios", "android", "android_x"].includes(tg.platform) && !(tg.contentSafeAreaInset && tg.contentSafeAreaInset.top)) {
-      root.style.setProperty("--app-content-top", "56px");
-    }
+    const hasContentTop = Number.isFinite(tg.contentSafeAreaInset && tg.contentSafeAreaInset.top) &&
+      tg.contentSafeAreaInset.top >= 0;
+    root.style.setProperty("--app-content-fallback-top",
+      !hasContentTop && ["ios", "android", "android_x"].includes(tg.platform) ? "56px" : "0px");
     updateViewport();
   }
   const expand = () => { if (typeof tg.expand === "function") tg.expand(); updateInsets(); };
@@ -39,7 +46,9 @@
   }
   if (typeof tg.ready === "function") tg.ready();
   if (typeof tg.requestFullscreen === "function" && (!tg.isVersionAtLeast || tg.isVersionAtLeast("8.0"))) {
-    try { if (!tg.isFullscreen) tg.requestFullscreen(); } catch (_) { expand(); }
+    try {
+      if (!tg.isFullscreen) Promise.resolve(tg.requestFullscreen()).catch(() => expand());
+    } catch (_) { expand(); }
   } else expand();
   updateInsets();
 })();

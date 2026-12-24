@@ -28,7 +28,11 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     engine = create_engine(selected)
     shell = (MINIAPP_FRONTEND / "telegram-shell.js").read_bytes()
     mini_assets = AssetBundle(MINIAPP_FRONTEND, MINIAPP_FRONTEND, "/miniapp/assets")
-    admin_assets = AssetBundle(ADMIN_FRONTEND, ADMIN_FRONTEND / "assets", "/admin/assets", {"telegram-shell.js": shell})
+    loader_script = (MINIAPP_FRONTEND / "dna-loader.js").read_bytes()
+    loader_style = (MINIAPP_FRONTEND / "dna-loader.css").read_bytes()
+    admin_assets = AssetBundle(ADMIN_FRONTEND, ADMIN_FRONTEND / "assets", "/admin/assets", {
+        "telegram-shell.js": shell, "dna-loader.js": loader_script, "dna-loader.css": loader_style,
+    })
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

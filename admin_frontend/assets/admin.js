@@ -101,20 +101,25 @@ async function api(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
   const headers = { ...(options.headers || {}) };
   if (["POST", "PATCH", "DELETE", "PUT"].includes(method) && state.csrf) headers["X-CSRF-Token"] = state.csrf;
-  let response;
+  const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
   try {
-    response = await fetch(`${API}${path}`, { credentials: "same-origin", cache: "no-store", ...options, headers });
-  } catch (_error) {
-    throw new Error("Не удалось подключиться к панели. Проверьте соединение и повторите попытку.");
+    let response;
+    try {
+      response = await fetch(`${API}${path}`, { credentials: "same-origin", cache: "no-store", ...options, headers });
+    } catch (_error) {
+      throw new Error("Не удалось подключиться к панели. Проверьте соединение и повторите попытку.");
+    }
+    let data = {};
+    try { data = await response.json(); } catch (_error) { /* Service errors use a generic message below. */ }
+    if (response.status === 401) {
+      window.location.assign("/miniapp/");
+      throw new Error("Требуется повторный вход");
+    }
+    if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
+    return data;
+  } finally {
+    stopLoading?.();
   }
-  let data = {};
-  try { data = await response.json(); } catch (_error) { /* Service errors use a generic message below. */ }
-  if (response.status === 401) {
-    window.location.assign("/miniapp/");
-    throw new Error("Требуется повторный вход");
-  }
-  if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
-  return data;
 }
 
 function setView(view) {
@@ -168,6 +173,8 @@ async function loadDashboard() {
     if (requestId !== state.dashboardRequestId) return;
     const target = $("[data-dashboard-list]");
     target.replaceChildren(make("p", "admin-empty", error.message));
+  } finally {
+    document.querySelector("dna-loader[data-initial-loader]")?.remove();
   }
 }
 
@@ -432,6 +439,16 @@ function validSlotDate(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value && date.getUTCFullYear() >= 1970 && date.getUTCFullYear() <= 2100;
 }
 
+function addSelectedSlotDate(input) {
+  const date = input.value;
+  if (!date || !validSlotDate(date) || state.createDates.includes(date)) return;
+  state.createDates.push(date);
+  state.createDates.sort();
+  renderDateChips();
+  previewSlots();
+  clearSlotError();
+}
+
 function setSlotSectionEnabled(selector, enabled) {
   for (const control of $$(`${selector} input, ${selector} select, ${selector} textarea, ${selector} button`)) {
     control.disabled = !enabled;
@@ -509,8 +526,11 @@ async function refreshAfterScheduleChange() {
 
 function setSlotFormBusy(busy) {
   state.slotFormSubmitting = busy;
+  const saveButton = $("[data-save-slot]");
+  if (busy && window.DNALoader) window.DNALoader.setButton(saveButton, "Сохранить");
+  else if (!busy && window.DNALoader) window.DNALoader.restoreButton(saveButton);
   for (const control of $$('[data-slot-form] input, [data-slot-form] select, [data-slot-form] button')) {
-    control.disabled = busy;
+    if (control !== saveButton) control.disabled = busy;
   }
   if (!busy) {
     const editing = Boolean(state.editingSlot);
@@ -572,15 +592,13 @@ $("[data-slot-form]").addEventListener("submit", async event => {
   if (saved) await refreshAfterScheduleChange();
 });
 
-$("[data-add-date]").addEventListener("click", () => {
-  const input = $("[data-add-date-input]");
-  if (!input.value) return;
-  if (!state.createDates.includes(input.value)) state.createDates.push(input.value);
-  state.createDates.sort();
-  input.value = "";
-  renderDateChips();
-  previewSlots();
-});
+const addDateInput = $("[data-add-date-input]");
+function commitSelectedSlotDate() {
+  addSelectedSlotDate(addDateInput);
+  if (validSlotDate(addDateInput.value)) addDateInput.value = "";
+}
+addDateInput.addEventListener("change", commitSelectedSlotDate);
+addDateInput.addEventListener("blur", commitSelectedSlotDate);
 
 $("[data-slot-mode]").addEventListener("change", previewSlots);
 for (const input of $$("[data-add-slot-fields] input")) input.addEventListener("input", previewSlots);
@@ -604,9 +622,9 @@ async function showAppointment(id) {
   state.activeAppointmentId = id;
   state.confirmedAppointmentId = null;
   for (const selector of ["[data-detail-id]", "[data-detail-name]", "[data-detail-phone]", "[data-detail-time]", "[data-detail-created]", "[data-detail-duration]"]) {
-    $(selector).textContent = "Загрузка…";
+    $(selector).textContent = "";
   }
-  $("[data-detail-status]").textContent = "Загрузка…";
+  $("[data-detail-status]").textContent = "";
   $("[data-appointment-error]").textContent = "";
   $("[data-cancel-panel]").hidden = true;
   $("[data-start-cancel]").hidden = true;
@@ -793,6 +811,11 @@ $("[data-sidebar-toggle]").addEventListener("click", event => {
   sidebar.classList.toggle("is-open", open);
   event.currentTarget.setAttribute("aria-expanded", String(open));
 });
+$("[data-sidebar-close]").addEventListener("click", () => {
+  $("[data-sidebar]").classList.remove("is-open");
+  $("[data-sidebar-toggle]").setAttribute("aria-expanded", "false");
+  $("[data-sidebar-toggle]").focus();
+});
 $("[data-logout]").addEventListener("click", async event => {
   event.currentTarget.disabled = true;
   try {
@@ -800,7 +823,7 @@ $("[data-logout]").addEventListener("click", async event => {
     window.location.assign("/admin/login");
   } catch (error) {
     event.currentTarget.disabled = false;
-    window.alert(error.message);
+    window.DNALoader?.announce(error.message, { error: true });
   }
 });
 
@@ -810,12 +833,11 @@ async function initialize() {
     state.csrf = me.csrf_token;
     state.timezone = me.timezone;
     state.selectedDate = localToday();
-    $("[data-admin-name]").textContent = me.username;
     $("[data-admin-timezone]").textContent = state.timezone;
     $("[data-date-picker]").value = state.selectedDate;
     setView("overview");
   } catch (error) {
-    if (error.status !== 401) window.alert(error.message);
+    if (error.status !== 401) window.DNALoader?.announce(error.message, { error: true });
   }
 }
 

@@ -19,7 +19,7 @@
 
 * { box-sizing: border-box; }
 body { min-width: 320px; min-height: 100vh; margin: 0; background: var(--admin-paper); }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--admin-primary); outline-offset: 3px; }
@@ -28,6 +28,7 @@ button { cursor: pointer; }
 .admin-page { background: #F8F5FB; }
 .admin-shell { display: grid; min-height: 100vh; grid-template-columns: 240px minmax(0, 1fr); }
 .admin-sidebar { position: sticky; top: 0; display: flex; height: 100vh; flex-direction: column; padding: 28px 16px 22px; border-right: 1px solid var(--admin-line); background: var(--admin-white); }
+.admin-sidebar-close { display: none; }
 .admin-brand { display: flex; flex-direction: column; gap: 2px; width: max-content; margin: 0 0 44px 12px; color: var(--admin-primary); text-decoration: none; }
 .admin-brand span { font: 400 26px/1 Unbounded, Arial, sans-serif; letter-spacing: -1.5px; }
 .admin-brand small { font-size: 9px; font-weight: 700; letter-spacing: 3px; }
@@ -87,7 +88,7 @@ button { cursor: pointer; }
 .calendar-week { display: grid; grid-template-columns: 58px minmax(0, 1fr); overflow: visible; border: 1px solid var(--admin-line); }
 .calendar-time-axis, .calendar-days { display: grid; }
 .calendar-time-axis { padding-top: 44px; border-right: 1px solid var(--admin-line); }
-.calendar-time-label { position: relative; height: 120px; padding: 3px 7px 0 0; color: var(--admin-muted); font-size: 10px; text-align: right; }
+.calendar-time-label { position: relative; height: 120px; padding: 3px 7px 0 0; color: var(--admin-muted); font-size: 11px; text-align: right; }
 .calendar-days { grid-template-columns: repeat(var(--day-count), minmax(115px, 1fr)); min-width: calc(var(--day-count) * 115px); }
 .calendar-day { min-width: 0; border-right: 1px solid #F0EAF4; }
 .calendar-day:last-child { border-right: 0; }
@@ -98,8 +99,8 @@ button { cursor: pointer; }
 .calendar-day__track { position: relative; min-height: 120px; background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 119px, #F1ECF5 119px, #F1ECF5 120px); }
 .calendar-slot-wrap { position: absolute; right: 4px; left: 4px; display: flex; min-height: 0; }
 .calendar-slot-wrap--past { opacity: .58; }
-.calendar-slot { position: relative; display: grid; width: 100%; height: 100%; min-height: 0; align-content: start; gap: 0; overflow: hidden; padding: 3px 5px; border: 1px solid transparent; border-radius: 4px; text-align: left; font-size: 9px; line-height: 1.1; }
-.calendar-slot strong { overflow: hidden; font-size: 9px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.calendar-slot { position: relative; display: grid; width: 100%; height: 100%; min-height: 0; align-content: start; gap: 0; overflow: hidden; padding: 3px 5px; border: 1px solid transparent; border-radius: 4px; text-align: left; font-size: 11px; line-height: 1.1; }
+.calendar-slot strong { overflow: hidden; font-size: 11px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-slot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calendar-slot--free { border-color: #D4BEE7; background: #F0E7FA; color: #513272; }
 .calendar-slot--booked { border-color: #512872; background: #63358B; color: #FFFFFF; }
@@ -190,14 +191,14 @@ button { cursor: pointer; }
 
 @media (max-width: 760px) {
   .admin-shell { display: block; }
-  .admin-sidebar { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(280px, 84vw); height: 100dvh; transform: translateX(-105%); transition: transform 180ms ease; box-shadow: 16px 0 36px #28153518; }
+  .admin-sidebar { position: fixed; z-index: 20; top: 0; bottom: 0; left: 0; width: min(280px, 84vw); height: 100dvh; min-height: 0; overflow-y: auto; overscroll-behavior: contain; transform: translateX(-105%); transition: transform 180ms ease; box-shadow: 16px 0 36px #28153518; }
   .admin-sidebar.is-open { transform: translateX(0); }
+  .admin-sidebar-close { display: grid; flex: 0 0 44px; width: 44px; height: 44px; align-self: end; place-items: center; padding: 0; border: 1px solid var(--admin-line); border-radius: 5px; background: var(--admin-white); color: var(--admin-primary); font-size: 25px; line-height: 1; }
   .admin-topbar { min-height: 72px; justify-content: flex-start; padding: 10px 16px; }
   .admin-menu-toggle { display: inline-block; flex: 0 0 44px; }
   .admin-topbar h1 { font-size: 17px; }
   .admin-topbar .admin-eyebrow { display: none; }
   .admin-account { gap: 8px; margin-left: auto; font-size: 11px; }
-  .admin-account > span { max-width: 94px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .admin-account .admin-button { min-height: 40px; padding: 8px 10px; }
   .admin-content { padding: 20px 14px 40px; }
   .admin-metrics { grid-template-columns: 1fr; gap: 10px; }
@@ -270,18 +271,28 @@ button { cursor: pointer; }
 .admin-console-status { display: inline-flex; padding: 5px 8px; border-radius: 20px; background: var(--admin-lavender); color: var(--admin-primary-dark); font-size: 10px; }
 
 html.telegram-webapp {
-  --inset-top: max(env(safe-area-inset-top, 0px), var(--app-safe-top, 0px));
-  --inset-right: max(env(safe-area-inset-right, 0px), var(--app-safe-right, 0px));
-  --inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px));
-  --inset-left: max(env(safe-area-inset-left, 0px), var(--app-safe-left, 0px));
-  --shell-top: calc(var(--inset-top) + var(--app-content-top, 0px));
-  --shell-bottom: calc(var(--inset-bottom) + var(--app-content-bottom, 0px));
+  --inset-top: max(env(safe-area-inset-top, 0px), var(--app-safe-top, 0px), var(--app-content-top, 0px), var(--app-content-fallback-top, 0px));
+  --inset-right: max(env(safe-area-inset-right, 0px), var(--app-safe-right, 0px), var(--app-content-right, 0px));
+  --inset-bottom: max(env(safe-area-inset-bottom, 0px), var(--app-safe-bottom, 0px), var(--app-content-bottom, 0px));
+  --inset-left: max(env(safe-area-inset-left, 0px), var(--app-safe-left, 0px), var(--app-content-left, 0px));
+  --shell-top: var(--inset-top);
+  --shell-bottom: var(--inset-bottom);
 }
-html.telegram-webapp .admin-shell { padding: var(--shell-top) calc(var(--inset-right) + var(--app-content-right, 0px)) var(--shell-bottom) calc(var(--inset-left) + var(--app-content-left, 0px)); }
-html.telegram-webapp .admin-sidebar { top: var(--shell-top); max-height: calc(100dvh - var(--shell-top) - var(--shell-bottom)); }
-html.telegram-webapp .admin-topbar { top: var(--shell-top); }
+html.telegram-webapp .admin-shell { padding: var(--shell-top) var(--inset-right) var(--shell-bottom) var(--inset-left); }
+html.telegram-webapp .admin-sidebar { top: var(--shell-top); max-height: max(0px, calc(var(--app-visible-height, 100dvh) - var(--shell-top) - var(--shell-bottom))); }
+html.telegram-webapp .admin-topbar { top: calc(var(--app-visible-top, 0px) + var(--shell-top)); }
 html.telegram-webapp .admin-dialog { max-height: calc(var(--app-visible-height, 100dvh) - var(--shell-top) - var(--shell-bottom) - 16px); }
 html.telegram-webapp .admin-dialog { top: calc(var(--app-visible-top, 0px) + var(--shell-top)); bottom: auto; margin: 8px auto; }
+@media (max-width: 760px) {
+  html.telegram-webapp .admin-sidebar {
+    top: var(--shell-top);
+    bottom: var(--shell-bottom);
+    height: auto;
+    max-height: max(0px, calc(var(--app-visible-height, 100dvh) - var(--shell-top) - var(--shell-bottom)));
+  }
+  html.telegram-webapp .admin-navigation { flex: 1 1 auto; max-height: max(0px, calc(var(--app-visible-height, 100dvh) - var(--shell-top) - var(--shell-bottom) - 150px)); }
+  html.telegram-webapp .admin-sidebar-close { position: sticky; top: 0; }
+}
 html.telegram-webapp .admin-dialog__card { max-height: inherit; }
 .admin-page [hidden] { display: none !important; }
 .admin-dialog { top: calc(var(--app-visible-top, 0px) + 12px); bottom: auto; margin: 0 auto; max-width: calc(100vw - 24px); max-height: calc(var(--app-visible-height, 100dvh) - 24px); }
@@ -312,13 +323,13 @@ html.telegram-webapp .admin-dialog__card { max-height: inherit; }
 }
 
 @media (max-width: 420px) {
-  .admin-account > span { display: none; }
   .schedule-period { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .schedule-period input { grid-column: 1 / -1; width: 100%; }
 }
 
 @media (max-width: 760px) {
   .admin-navigation { max-height: calc(100dvh - 170px); }
+  .admin-navigation { flex: 1 1 auto; min-height: 0; }
   .admin-console-form { grid-template-columns: 1fr; }
   .admin-console-form label.admin-console-wide { grid-column: auto; }
   .admin-console-toolbar { align-items: stretch; flex-direction: column; }
