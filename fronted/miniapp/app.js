@@ -29,6 +29,42 @@
     cabinetData: Object.create(null),
     busy: false
   };
+  const paymentStatusLabels = {
+    paid: "Оплачено",
+    unpaid: "Ожидает оплаты",
+    pending: "Ожидает оплаты",
+    waiting_for_capture: "Проверяется",
+    succeeded: "Оплачено",
+    canceled: "Оплата отменена",
+    partial_refund: "Частичный возврат",
+    refunded: "Возврат выполнен",
+    reconciliation: "Проверяем оплату"
+  };
+  const consultationStatusLabels = {
+    scheduled: "Запланирована",
+    moved: "Перенесена",
+    time_review: "Время согласуется",
+    awaiting_booking: "Нужно выбрать время",
+    completed: "Завершена",
+    canceled: "Отменена",
+    cancelled: "Отменена",
+    confirmed: "Подтверждена"
+  };
+  const programStatusLabels = {
+    awaiting_start: "Ожидает начала",
+    active: "Активно",
+    paused: "На паузе",
+    completed: "Завершено",
+    terminated: "Завершено"
+  };
+  const taskStatusLabels = {
+    pending: "Ожидает выполнения",
+    done: "Выполнено",
+    not_done: "Не выполнено",
+    skipped: "Пропущено",
+    canceled: "Отменено",
+    cancelled: "Отменено"
+  };
 
   function node(tag, options = {}, children = []) {
     const item = document.createElement(tag);
@@ -90,6 +126,10 @@
     }).format(date);
   }
 
+  function statusText(value, labels) {
+    return labels[value] || "Статус уточняется";
+  }
+
   function showNotice(message, kind = "info") {
     state.notice = { message, kind };
     render();
@@ -143,11 +183,7 @@
       node("strong", { text: "Сулейманов" }),
       node("small", { text: "уролог · андролог" })
     ]);
-    const zone = node("span", {
-      className: "miniapp-timezone",
-      text: "Время: " + state.timezone
-    });
-    return node("header", { className: "miniapp-header" }, [brand, zone]);
+    return node("header", { className: "miniapp-header" }, [brand]);
   }
 
   function statusRegion() {
@@ -160,7 +196,11 @@
   }
 
   function title(text, lead) {
-    const heading = node("h1", { className: "miniapp-title", text, attrs: { tabindex: "-1" } });
+    const heading = node("h1", {
+      className: "miniapp-title" + (lead ? "" : " miniapp-title--standalone"),
+      text,
+      attrs: { tabindex: "-1" }
+    });
     const parts = [heading];
     if (lead) parts.push(node("p", { className: "miniapp-lead", text: lead }));
     return parts;
@@ -180,12 +220,12 @@
   function renderServices(main) {
     const services = state.serviceTypeFilter ? state.services.filter(service => service.type === state.serviceTypeFilter) : state.services;
     main.append(...title(state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения" : "Выберите услугу",
-      state.serviceTypeFilter === "accompaniment" ? "Выберите новое сопровождение. Оплаченный период начнётся после согласования с администратором." : "Стоимость и условия можно посмотреть до оформления заказа."));
+      state.serviceTypeFilter === "accompaniment" ? "Новый период начнётся после согласования с администратором." : ""));
     if (state.serviceTypeFilter) main.append(node("div", { className: "miniapp-actions" }, [
       button("Все услуги", () => { state.serviceTypeFilter = null; render(); }, true)
     ]));
     if (!services.length) {
-      main.append(node("div", { className: "miniapp-empty", text: "Сейчас нет опубликованных услуг. Попробуйте открыть приложение позже." }));
+      main.append(node("div", { className: "miniapp-empty", text: "Услуги пока недоступны." }));
       return;
     }
     const list = node("div", { className: "miniapp-service-grid" });
@@ -201,8 +241,7 @@
       ]));
       card.append(node("p", { text: service.description }));
       if (facts.length) card.append(node("div", { className: "miniapp-meta", text: facts.join(" · ") }));
-      card.append(node("div", { className: "miniapp-actions" }, [
-        button("Выбрать услугу", () => {
+      const chooseButton = button("Выбрать", () => {
           state.serviceTypeFilter = null;
           state.service = service;
           state.selectedSlot = null;
@@ -217,8 +256,9 @@
             state.page = "checkout";
           }
           render();
-        })
-      ]));
+        });
+      chooseButton.setAttribute("aria-label", "Выбрать услугу: " + service.title);
+      card.append(node("div", { className: "miniapp-actions" }, [chooseButton]));
       list.append(card);
     }
     main.append(list);
@@ -327,11 +367,11 @@
   }
 
   function renderBooking(main) {
-    main.append(...title("Выберите время", state.service ? state.service.title : "Доступные интервалы консультации."));
+    main.append(...title("Выберите время", state.service ? state.service.title : ""));
     main.append(node("div", { className: "miniapp-actions" }, [
-      button("Назад к услугам", () => { state.page = "services"; state.notice = null; render(); }, true)
+      button("Назад", () => { state.page = "services"; state.notice = null; render(); }, true)
     ]));
-    main.append(node("h2", { className: "miniapp-section-title", text: "Свободные даты" }), renderCalendar());
+    main.append(renderCalendar());
     if (state.monthLoading) main.append(node("div", { className: "miniapp-empty", text: "Загружаем свободные даты…" }));
     if (state.selectedDate) {
       const section = node("section", { className: "miniapp-card" });
@@ -339,7 +379,7 @@
       if (state.slotsLoading) {
         section.append(node("div", { className: "miniapp-empty", text: "Загружаем свободное время…" }));
       } else if (!state.slots.length) {
-        section.append(node("div", { className: "miniapp-empty", text: "На эту дату свободных интервалов нет." }));
+        section.append(node("div", { className: "miniapp-empty", text: "Свободного времени нет. Выберите другую дату." }));
       } else {
         const slots = node("div", { className: "miniapp-slots" });
         for (const slot of state.slots) {
@@ -406,7 +446,7 @@
       }
     }
     form.append(documents);
-    const submit = button("Создать заказ", () => {}, false, !state.documents.length);
+    const submit = button("К оплате", () => {}, false, !state.documents.length);
     submit.type = "submit";
     submit.classList.add("miniapp-button--block");
     form.append(submit);
@@ -425,7 +465,7 @@
       }
       state.busy = true;
       submit.disabled = true;
-      submit.textContent = "Создаём заказ…";
+      submit.textContent = "Оформляем…";
       const payload = {
         service_id: state.service.id,
         slot_id: state.selectedSlot ? state.selectedSlot.id : null,
@@ -447,7 +487,7 @@
         state.order = order;
         state.orderId = order.id;
         state.page = "payment";
-        state.notice = { message: "Заказ создан. Статус доступа изменится только после подтверждения оплаты.", kind: "success" };
+        state.notice = { message: "Заказ оформлен. Перейдите к оплате.", kind: "success" };
       } catch (error) {
         showNotice(error.message, "error");
       } finally {
@@ -459,7 +499,7 @@
   }
 
   function renderCheckout(main) {
-    main.append(...title("Проверьте заказ", "Перед оплатой проверьте услугу, время и актуальные документы."));
+    main.append(...title("Проверьте заказ", "Перед оплатой проверьте услугу, время и документы."));
     const orderCard = node("section", { className: "miniapp-card" });
     orderCard.append(node("h2", { text: state.service ? state.service.title : "Услуга" }));
     if (state.service) {
@@ -467,7 +507,7 @@
       orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
     }
     if (state.selectedSlot) {
-      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start + " · " + state.timezone }));
+      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start }));
     } else if (state.service && state.service.type === "consultation") {
       orderCard.append(node("p", { text: "Время консультации будет согласовано отдельно." }));
     } else if (state.service && state.service.type === "accompaniment") {
@@ -536,40 +576,39 @@
   }
 
   function renderPayment(main) {
-    main.append(...title("Оплата заказа", "Кабинет откроется после подтверждения платежа сервером."));
+    main.append(...title("Оплата заказа", "Доступ откроется после подтверждения оплаты."));
     const card = node("section", { className: "miniapp-card" });
     card.append(node("h2", { text: state.service ? state.service.title : "Заказ" }));
     if (state.order) {
-      card.append(node("div", { className: "miniapp-meta", text: "Номер заказа: " + state.order.id }));
       card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
-      card.append(node("p", { text: "Статус оплаты: " + (state.payment ? state.payment.status : state.order.payment_status || "не оплачен") }));
+      card.append(node("p", { text: "Оплата: " + statusText(state.payment ? state.payment.status : state.order.payment_status || "unpaid", paymentStatusLabels) }));
     }
     card.append(node("div", { className: "miniapp-actions" }, [
-      button(state.busy ? "Проверяем…" : "Проверить статус", checkPayment, true, state.busy),
+      button(state.busy ? "Проверяем…" : "Проверить оплату", checkPayment, true, state.busy),
       button(state.busy ? "Подождите…" : "Перейти к оплате", openPayment, false, state.busy)
     ]));
     main.append(card);
     main.append(node("div", { className: "miniapp-actions" }, [
-      button("Вернуться к услугам", () => { state.page = "services"; state.notice = null; render(); }, true)
+      button("К услугам", () => { state.page = "services"; state.notice = null; render(); }, true)
     ]));
   }
 
   function renderAppointments(main) {
-    main.append(...title("Мои записи и услуги", "История покупок и текущие записи доступны в одном разделе."));
+    main.append(...title("Мои записи и услуги"));
     const purchasesCard = node("section", { className: "miniapp-card" });
     purchasesCard.append(node("h2", { text: "История услуг" }));
     const purchases = state.cabinetData.orders && state.cabinetData.orders.orders || [];
     if (!purchases.length) {
-      purchasesCard.append(node("div", { className: "miniapp-empty", text: "Оплаченных услуг пока нет." }));
+      purchasesCard.append(node("div", { className: "miniapp-empty", text: "Покупок пока нет." }));
     } else {
       for (const purchase of purchases) {
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: purchase.title }));
-        record.append(node("span", { text: formatMoney(purchase.amount_cents, purchase.currency) + " · " + purchase.payment_status }));
+        record.append(node("span", { text: formatMoney(purchase.amount_cents, purchase.currency) + " · " + statusText(purchase.payment_status, paymentStatusLabels) }));
         if (purchase.created_at) record.append(node("span", { text: "Покупка: " + formatDateTime(purchase.created_at) }));
         const service = state.services.find(item => item.id === purchase.service_id);
         if (service) {
-          record.append(button("Повторить покупку", () => {
+          record.append(button("Купить снова", () => {
             state.serviceTypeFilter = null;
             state.service = service;
             state.selectedSlot = null;
@@ -591,6 +630,7 @@
     }
     main.append(purchasesCard);
     const card = node("section", { className: "miniapp-card" });
+    card.append(node("h2", { text: "Записи" }));
     const appointments = state.cabinetData.appointments && state.cabinetData.appointments.appointments || [];
     if (!appointments.length) {
       card.append(node("div", { className: "miniapp-empty", text: "Записей пока нет." }));
@@ -599,9 +639,8 @@
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: item.service || "Консультация" }));
         record.append(node("span", { text: formatDateTime(item.starts_at && item.starts_at.at) }));
-        record.append(node("span", { text: "Статус: " + item.status }));
+        record.append(node("span", { text: statusText(item.status, consultationStatusLabels) }));
         if (item.instructions) record.append(node("span", { text: item.instructions }));
-        if (item.history && item.history.length) record.append(node("span", { text: "История переносов: " + item.history.length }));
         if (["scheduled", "moved"].includes(item.status) && item.starts_at && new Date(item.starts_at.at) > new Date()) {
           const actions = node("div", { className: "miniapp-record-actions" });
           const requestButtons = [];
@@ -637,20 +676,23 @@
   }
 
   function renderProgram(main) {
-    main.append(...title("Мои задачи", "Организационные задачи и материалы доступны по активному праву сопровождения."));
+    main.append(...title("Мои задачи"));
     if (!state.access.accompaniment) {
-      main.append(node("div", { className: "miniapp-empty", text: "Сопровождение не входит в ваши активные права доступа." }));
+      main.append(node("div", { className: "miniapp-empty", text: "У вас нет активного сопровождения." }));
       return;
     }
     const summary = state.cabinetData.summary || {};
     const progress = state.cabinetData.progress || {};
     const program = summary.program;
     if (!program) {
-      main.append(node("div", { className: "miniapp-empty", text: "Период сопровождения ожидает запуска администратором." }));
+      main.append(node("div", { className: "miniapp-empty", text: "Сопровождение начнётся после согласования." }));
       return;
     }
     const card = node("section", { className: "miniapp-card" });
-    card.append(node("h2", { text: program.status === "paused" ? "Сопровождение на паузе" : "Личный план" }));
+    card.append(node("h2", {
+      text: program.status === "paused" ? "Сопровождение на паузе" :
+        ["completed", "terminated"].includes(program.status) ? "Сопровождение завершено" : "Сопровождение"
+    }));
     card.append(node("p", { text: "День " + (program.day || "—") + " из " + program.duration_days }));
     card.append(node("p", { text: "Период: " + (program.starts_on ? formatDate(program.starts_on) : "ещё не начат") + " — " + (program.ends_on ? formatDate(program.ends_on) : "—") }));
     if (program.next_review_at) card.append(node("p", { text: "Следующий разбор: " + formatDateTime(program.next_review_at.at) }));
@@ -658,13 +700,13 @@
     if (item && item.percent !== null) {
       const bar = node("div", { className: "miniapp-progress", attrs: { role: "progressbar", "aria-valuenow": item.percent, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Выполнение задач" } });
       bar.append(node("span", { attrs: { style: "width:" + Math.max(0, Math.min(100, item.percent)) + "%" } }));
-      card.append(bar, node("p", { text: "Выполнено задач по наступившим срокам: " + item.completed_tasks + " из " + item.due_tasks }));
+      card.append(bar, node("p", { text: "Выполнено: " + item.completed_tasks + " из " + item.due_tasks }));
     } else {
-      card.append(node("p", { className: "miniapp-caption", text: "Пока нет данных о задачах с наступившим сроком." }));
+      card.append(node("p", { className: "miniapp-caption", text: "Срок задач ещё не наступил." }));
     }
     if (["active", "paused", "completed"].includes(program.status)) {
       card.append(node("div", { className: "miniapp-actions" }, [
-        button("Посмотреть продление сопровождения", () => {
+        button("Продлить сопровождение", () => {
           state.serviceTypeFilter = "accompaniment";
           state.page = "services";
           state.notice = null;
@@ -675,7 +717,6 @@
     main.append(card);
     const tasks = state.cabinetData.tasks && state.cabinetData.tasks.tasks || [];
     const taskCard = node("section", { className: "miniapp-card" });
-    taskCard.append(node("h2", { text: "Задачи" }));
     if (!tasks.length) {
       taskCard.append(node("div", { className: "miniapp-empty", text: "Сейчас нет назначенных задач." }));
     } else {
@@ -683,7 +724,7 @@
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: task.title }));
         if (task.description) record.append(node("span", { text: task.description }));
-        record.append(node("span", { text: "Срок: " + formatDateTime(task.due_at) + " · " + task.status }));
+        record.append(node("span", { text: "Срок: " + formatDateTime(task.due_at) + " · " + statusText(task.status, taskStatusLabels) }));
         if (task.status === "pending" && !task.locked && program.status === "active" && new Date(task.due_at) <= new Date()) {
           const actions = node("div", { className: "miniapp-record-actions" });
           for (const [status, label] of [["done", "Выполнил"], ["not_done", "Не выполнил"], ["skipped", "Пропустить"]]) {
@@ -754,7 +795,7 @@
   }
 
   function renderHome(main) {
-    main.append(...title("Главная", "Актуальные услуги, записи и сопровождение."));
+    main.append(...title("Главная"));
     const summary = state.cabinetData.summary || {};
     const card = node("section", { className: "miniapp-card" });
     card.append(node("h2", { text: "Ближайшая консультация" }));
@@ -766,33 +807,29 @@
     }
     if (summary.program) {
       card.append(node("h3", { text: "Сопровождение" }));
-      card.append(node("p", { text: summary.program.status === "completed" ? "Срок сопровождения завершён" : "Статус: " + summary.program.status }));
+      card.append(node("p", { text: statusText(summary.program.status, programStatusLabels) }));
       card.append(node("p", { text: "Период: " + (summary.program.starts_on ? formatDate(summary.program.starts_on) : "ещё не начат") + " — " + (summary.program.ends_on ? formatDate(summary.program.ends_on) : "—") }));
     }
-    card.append(node("div", { className: "miniapp-actions" }, [
-      button("Мои записи и услуги", () => void loadCabinetTab("appointments"), true),
-      button("Мои задачи", () => void loadCabinetTab("program"), true)
-    ]));
     main.append(card);
   }
 
   function renderProgress(main) {
-    main.append(...title("Прогресс", "История выполнения организационных задач по периодам."));
+    main.append(...title("Прогресс"));
     const programs = state.cabinetData.progress && state.cabinetData.progress.programs || [];
     const card = node("section", { className: "miniapp-card" });
     if (!programs.length) {
-      card.append(node("div", { className: "miniapp-empty", text: "Данные о прогрессе появятся после начала сопровождения." }));
+      card.append(node("div", { className: "miniapp-empty", text: "История появится после начала сопровождения." }));
     } else {
       for (const program of programs) {
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: "Период " + (program.starts_on ? formatDate(program.starts_on) : "ожидает запуска") }));
-        record.append(node("span", { text: "Статус: " + program.status + " · день " + (program.day || "—") + " из " + program.duration_days }));
+        record.append(node("span", { text: statusText(program.status, programStatusLabels) + " · день " + (program.day || "—") + " из " + program.duration_days }));
         if (program.percent !== null) {
           const bar = node("div", { className: "miniapp-progress", attrs: { role: "progressbar", "aria-valuenow": program.percent, "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": "Выполнение задач" } });
           bar.append(node("span", { attrs: { style: "width:" + Math.max(0, Math.min(100, program.percent)) + "%" } }));
           record.append(bar, node("span", { text: "Выполнено: " + program.completed_tasks + " из " + program.due_tasks }));
         } else {
-          record.append(node("span", { text: "Пока нет данных о задачах с наступившим сроком." }));
+          record.append(node("span", { text: "Срок задач ещё не наступил." }));
         }
         card.append(record);
       }
@@ -801,7 +838,7 @@
   }
 
   function renderMaterials(main) {
-    main.append(...title("Материалы", "Здесь доступны опубликованные материалы, выданные для вашего заказа."));
+    main.append(...title("Материалы"));
     const card = node("section", { className: "miniapp-card" });
     const materials = state.cabinetData.materials && state.cabinetData.materials.materials || [];
     if (!materials.length) {
@@ -820,7 +857,7 @@
   }
 
   function renderProfile(main) {
-    main.append(...title("Профиль", "Управляйте часовым поясом и организационными уведомлениями."));
+    main.append(...title("Профиль"));
     const profile = state.cabinetData.profile || state.client || {};
     const card = node("section", { className: "miniapp-card" });
     if (profile.first_name || profile.last_name) card.append(node("p", { text: [profile.first_name, profile.last_name].filter(Boolean).join(" ") }));
@@ -842,7 +879,7 @@
       node("input", { className: "miniapp-check", type: "checkbox", name: "notifications_enabled", checked: profile.notifications_enabled !== false }),
       node("span", { text: "Получать организационные уведомления в Telegram" })
     ]));
-    const submit = button("Сохранить профиль", () => {});
+    const submit = button("Сохранить", () => {});
     submit.type = "submit";
     form.append(submit);
     form.addEventListener("submit", async event => {
@@ -915,8 +952,8 @@
   function renderCabinet(main) {
     const tabs = [
       ["home", "Главная"],
-      ["appointments", "Мои записи и услуги"],
-      ["program", "Мои задачи"],
+      ["appointments", "Записи"],
+      ["program", "Задачи"],
       ["materials", "Материалы"],
       ["progress", "Прогресс"],
       ["profile", "Профиль"]
@@ -931,16 +968,16 @@
       tabs.map(([key, label]) => node("button", {
         type: "button",
         text: label,
-        attrs: { "aria-current": state.tab === key ? "page" : null },
+        attrs: {
+          "aria-current": state.tab === key ? "page" : null,
+          "aria-label": key === "appointments" ? "Записи и услуги" : key === "program" ? "Задачи сопровождения" : label
+        },
         onClick: () => void loadCabinetTab(key)
       })));
   }
 
   function renderSignIn(main) {
-    main.append(...title("Личный кабинет", "Откройте Mini App через Telegram-бота, чтобы войти."));
-    main.append(node("section", { className: "miniapp-card" }, [
-      node("p", { text: "Данные авторизации проверяются сервером. Если вы уже открыли приложение из Telegram, закройте и откройте его повторно." })
-    ]));
+    main.append(...title("Личный кабинет", "Откройте приложение через Telegram-бота."));
     if (telegram && typeof telegram.openTelegramLink === "function") {
       main.append(node("div", { className: "miniapp-actions" }, [
         button("Вернуться в Telegram", () => telegram.close())
@@ -963,7 +1000,7 @@
       root.append(main, nav, node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
       return;
     } else renderSignIn(main);
-    root.append(main, node("footer", { className: "miniapp-footer", text: "Личный кабинет предназначен для записи и организационной информации." }));
+    root.append(main);
   }
 
   async function initialize() {
