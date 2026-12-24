@@ -65,7 +65,7 @@ class LocalLauncherTestCase(unittest.IsolatedAsyncioTestCase):
         connection.fetchval.assert_awaited_once_with("SELECT 1")
         connection.close.assert_awaited_once()
         migrations.assert_awaited_once_with(settings.database_url)
-        self.assertEqual(config.call_args.kwargs["port"], 8000)
+        self.assertEqual(config.call_args.kwargs["port"], 1488)
         self.assertEqual(config.call_args.kwargs["host"], "127.0.0.1")
         server.serve.assert_awaited_once()
         bot.assert_awaited_once_with(settings, handle_signals=False)

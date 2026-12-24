@@ -10,11 +10,6 @@
 - Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 96 edges (avg confidence: 0.92)
 - Token cost: 0 input · 0 output
 
-## Graph Freshness
-- Built from commit: `2b068678`
-- Run `git rev-parse HEAD` and compare to check if the graph is stale.
-- Run `graphify update .` after code changes (no API cost).
-
 ## Community Hubs (Navigation)
 - initDnaBackground
 - _dsn

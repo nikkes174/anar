@@ -39,17 +39,17 @@ async def run() -> None:
     applied = await apply_migrations(settings.database_url)
     print(f"SQL-миграции: актуальны ({len(applied)} новых)", flush=True)
 
-    server = uvicorn.Server(uvicorn.Config(create_app(settings), host="127.0.0.1", port=8000, log_level="info"))
+    server = uvicorn.Server(uvicorn.Config(create_app(settings), host="127.0.0.1", port=1488, log_level="info"))
     tasks = {
         "API": asyncio.create_task(server.serve(), name="api"),
         "Telegram-бот": asyncio.create_task(run_bot(settings, handle_signals=False), name="bot"),
         "Worker": asyncio.create_task(run_worker(settings), name="worker"),
     }
-    print("API: запуск на http://127.0.0.1:8000", flush=True)
+    print("API: запуск на http://127.0.0.1:1488", flush=True)
     print("Telegram-бот: запуск", flush=True)
     print("Worker: запуск", flush=True)
-    print("Mini App: http://127.0.0.1:8000/miniapp/", flush=True)
-    print("Админка: http://127.0.0.1:8000/admin/", flush=True)
+    print("Mini App: http://127.0.0.1:1488/miniapp/", flush=True)
+    print("Админка: http://127.0.0.1:1488/admin/", flush=True)
     try:
         done, _ = await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
         for task in done:
