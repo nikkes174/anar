@@ -6,7 +6,7 @@
   flex-direction: column;
   width: min(100%, 760px);
   margin: 0 auto;
-  padding: max(18px, env(safe-area-inset-top), var(--tg-content-inset-top, 0px), var(--tg-safe-area-inset-top, 0px)) max(18px, env(safe-area-inset-right), var(--tg-content-inset-right, 0px)) calc(18px + max(env(safe-area-inset-bottom), var(--tg-content-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px))) max(18px, env(safe-area-inset-left), var(--tg-content-inset-left, 0px));
+  padding: calc(18px + var(--inset-top) + var(--app-content-top, 0px)) calc(18px + var(--inset-right) + var(--app-content-right, 0px)) calc(18px + var(--inset-bottom) + var(--app-content-bottom, 0px)) calc(18px + var(--inset-left) + var(--app-content-left, 0px));
   color: var(--ink);
 }
 
@@ -95,7 +95,7 @@
 }
 
 @media (max-width: 480px) {
-  .miniapp { padding-right: max(12px, env(safe-area-inset-right), var(--tg-content-inset-right, 0px)); padding-left: max(12px, env(safe-area-inset-left), var(--tg-content-inset-left, 0px)); }
+  .miniapp { padding-right: calc(12px + var(--inset-right) + var(--app-content-right, 0px)); padding-left: calc(12px + var(--inset-left) + var(--app-content-left, 0px)); }
   .miniapp-bottom-nav { margin-right: -12px; margin-left: -12px; }
   .miniapp-bottom-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .miniapp-bottom-nav button { font-size: 11px; }

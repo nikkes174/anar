@@ -1,0 +1,71 @@
+param([string]$PgBin = 'C:\Program Files\PostgreSQL\16\bin')
+$ErrorActionPreference = 'Stop'
+$root = (Get-Location).Path
+$tempRoot = Join-Path $env:TEMP ('anar-qa-' + [guid]::NewGuid().ToString('N'))
+$data = Join-Path $tempRoot 'data'
+$server = $null
+New-Item -ItemType Directory -Path $tempRoot | Out-Null
+try {
+    if ((Test-NetConnection 127.0.0.1 -Port 55439 -InformationLevel Quiet -WarningAction SilentlyContinue) -or
+        (Test-NetConnection 127.0.0.1 -Port 18488 -InformationLevel Quiet -WarningAction SilentlyContinue)) { throw 'QA ports are already in use' }
+    & (Join-Path $PgBin 'initdb.exe') -D $data -U anar_test_user -A trust --no-locale -E UTF8 | Out-Null
+    if (-not (Test-Path (Join-Path $data 'PG_VERSION'))) { throw 'initdb failed' }
+    $ctl = Start-Process (Join-Path $PgBin 'pg_ctl.exe') -ArgumentList @('-D', $data, '-l', (Join-Path $tempRoot 'postgres.log'), '-o', '"-h 127.0.0.1 -p 55439"', '-t', '15', '-w', 'start') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tempRoot 'ctl.out') -RedirectStandardError (Join-Path $tempRoot 'ctl.err') -PassThru
+    if (-not $ctl.WaitForExit(25000) -or $ctl.ExitCode -ne 0) { throw 'PostgreSQL failed to start' }
+    foreach ($database in @('anar_test_local', 'anar_test_browser')) {
+        & (Join-Path $PgBin 'createdb.exe') -h 127.0.0.1 -p 55439 -U anar_test_user $database
+        if ($LASTEXITCODE -ne 0) { throw 'createdb failed' }
+    }
+    $env:UV_CACHE_DIR = Join-Path $env:TEMP 'anar-uv-cache'
+    $env:TEST_DATABASE_URL = 'postgresql://anar_test_user@127.0.0.1:55439/anar_test_local'
+    $env:ANAR_TEST_DATABASE_ISOLATED = '1'
+    $env:MINIAPP_DATABASE_URL = ''
+    & uv run --no-sync python -m unittest discover -s tests
+    if ($LASTEXITCODE -ne 0) { throw 'Unit or integration tests failed' }
+    $env:APP_ENV = 'testing'
+    $env:MINIAPP_DATABASE_URL = 'postgresql+asyncpg://anar_test_user@127.0.0.1:55439/anar_test_browser'
+    $env:TELEGRAM_BOT_TOKEN = '123456:synthetic-browser-token'
+    $env:MINIAPP_URL = 'https://example.test/miniapp/'
+    $env:ADM_IDS = '123456'
+    $env:SECRET_KEY = 'synthetic-browser-test-secret-only'
+    $env:MINIAPP_SESSION_COOKIE_SECURE = 'false'
+    # Avoid contacting Telegram while exercising the real launcher and worker.
+    @'
+import asyncio
+import miniapp.bot
+import uvicorn
+original_config = uvicorn.Config
+def test_config(*args, **kwargs):
+    kwargs['port'] = 18488
+    return original_config(*args, **kwargs)
+uvicorn.Config = test_config
+async def offline_bot(settings=None, *, handle_signals=True):
+    await asyncio.Event().wait()
+miniapp.bot.run_bot = offline_bot
+'@ | Set-Content -LiteralPath (Join-Path $tempRoot 'sitecustomize.py') -Encoding utf8
+    $env:PYTHONPATH = "$tempRoot;$root"
+    $server = Start-Process (Get-Command uv).Source -ArgumentList @('run', '--no-sync', 'main.py') -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tempRoot 'server.out') -RedirectStandardError (Join-Path $tempRoot 'server.err') -PassThru
+    $ready = $false
+    for ($i = 0; $i -lt 60; $i++) {
+        try { $ready = (Invoke-WebRequest 'http://127.0.0.1:18488/health/ready' -TimeoutSec 2).StatusCode -eq 200 } catch { }
+        if ($ready) { break }
+        if ($server.HasExited) { break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $ready) { Get-Content (Join-Path $tempRoot 'server.err'); throw 'Launcher did not become ready' }
+    & (Join-Path $PgBin 'psql.exe') -h 127.0.0.1 -p 55439 -U anar_test_user -d anar_test_browser -v ON_ERROR_STOP=1 -f (Join-Path $root 'tests/browser_fixture.sql') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Browser fixture failed' }
+    $env:BROWSER_TEST_URL = 'http://127.0.0.1:18488'
+    $env:BROWSER_TEST_OUTPUT = Join-Path $root 'docs/qa/telegram-admin'
+    & node tests/browser_smoke.cjs
+    if ($LASTEXITCODE -ne 0) { throw 'Browser smoke failed' }
+} finally {
+    if ($server -and -not $server.HasExited) { & taskkill /PID $server.Id /T /F | Out-Null }
+    if (Test-Path (Join-Path $data 'postmaster.pid')) {
+        $stop = Start-Process (Join-Path $PgBin 'pg_ctl.exe') -ArgumentList @('-D', $data, '-m', 'fast', '-t', '90', '-w', 'stop') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $tempRoot 'stop.out') -RedirectStandardError (Join-Path $tempRoot 'stop.err') -PassThru
+        if (-not $stop.WaitForExit(100000) -or $stop.ExitCode -ne 0) { throw 'Temporary PostgreSQL did not stop' }
+    }
+    $resolved = [IO.Path]::GetFullPath($tempRoot)
+    $prefix = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\anar-qa-'
+    if ($resolved.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $resolved -Recurse -Force }
+}

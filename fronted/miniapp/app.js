@@ -1012,22 +1012,6 @@
   }
 
   async function initialize() {
-    if (telegram) {
-      telegram.ready();
-      const expand = () => { if (typeof telegram.expand === "function") telegram.expand(); };
-      if (typeof telegram.requestFullscreen === "function" && (!telegram.isVersionAtLeast || telegram.isVersionAtLeast("8.0"))) {
-        try { telegram.requestFullscreen(); } catch (_error) { expand(); }
-        if (typeof telegram.onEvent === "function") telegram.onEvent("fullscreenFailed", expand);
-      } else expand();
-      const updateInsets = () => {
-        for (const [key, value] of Object.entries(telegram.contentSafeAreaInset || {})) {
-          if (["top", "bottom", "left", "right"].includes(key) && Number.isFinite(value))
-            document.documentElement.style.setProperty("--tg-content-inset-" + key, value + "px");
-        }
-      };
-      updateInsets();
-      if (typeof telegram.onEvent === "function") telegram.onEvent("contentSafeAreaChanged", updateInsets);
-    }
     const initData = telegram && telegram.initData;
     try {
       await refreshBootstrap();

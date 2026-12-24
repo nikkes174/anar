@@ -3,7 +3,7 @@ const state = {
   csrf: "",
   timezone: "",
   view: "overview",
-  mode: "week",
+  mode: window.matchMedia("(max-width: 600px)").matches ? "day" : "week",
   selectedDate: "",
   slots: [],
   page: 1,
@@ -88,11 +88,13 @@ function periodRange() {
 }
 
 function messageFrom(data) {
-  if (typeof data.error === "string") return data.error;
-  if (data.error && Array.isArray(data.error.conflicts)) {
-    return "Конфликт с существующим временем: " + data.error.conflicts.map(item => `${item.date} ${item.start}–${item.end} (совпадение ${item.conflicts_with_date} ${item.conflicts_with_start}–${item.conflicts_with_end})`).join(", ");
+  const detail = data.detail || data.error;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map(item => item.msg || "Проверьте поля формы").join(". ");
+  if (detail && Array.isArray(detail.conflicts)) {
+    return "Время пересекается с существующим интервалом: " + detail.conflicts.map(item => `${item.date} ${item.start}–${item.end}`).join(", ");
   }
-  return "Не удалось выполнить операцию";
+  return detail && typeof detail.message === "string" ? detail.message : "Не удалось выполнить операцию. Повторите попытку.";
 }
 
 async function api(path, options = {}) {
@@ -108,7 +110,7 @@ async function api(path, options = {}) {
   let data = {};
   try { data = await response.json(); } catch (_error) { /* Service errors use a generic message below. */ }
   if (response.status === 401) {
-    window.location.assign("/admin/login");
+    window.location.assign("/miniapp/");
     throw new Error("Требуется повторный вход");
   }
   if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
@@ -372,7 +374,7 @@ function previewSlots() {
   const saveButton = $("[data-save-slot]");
   saveButton.disabled = true;
   const mode = $("[data-slot-mode]").value;
-  const durationInput = $("[name='duration_minutes']");
+  const durationInput = $("[data-slot-form] [name='duration_minutes']");
   durationInput.required = mode === "series";
   $("[data-duration-field]").hidden = mode !== "series";
   if (!["single", "series"].includes(mode)) {
@@ -387,8 +389,8 @@ function previewSlots() {
     preview.append(make("li", "admin-preview__error", "Укажите от одной до 90 разных корректных дат."));
     return false;
   }
-  const start = $("[name='start']").value;
-  const end = $("[name='end']").value;
+  const start = $("[data-slot-form] [name='start']").value;
+  const end = $("[data-slot-form] [name='end']").value;
   const duration = Number(durationInput.value);
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(start) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(end) || end <= start ||
       (mode === "series" && (!Number.isInteger(duration) || duration < 1 || duration > 1440))) {
@@ -537,6 +539,7 @@ $("[data-slot-form]").addEventListener("submit", async event => {
     return;
   }
   setSlotFormBusy(true);
+  let saved = false;
   try {
     if (state.editingSlot) {
       const patch = { is_available: $("[data-edit-available]").checked };
@@ -552,20 +555,21 @@ $("[data-slot-form]").addEventListener("submit", async event => {
       const payload = {
         mode,
         dates: state.createDates,
-        start: $("[name='start']").value,
-        end: $("[name='end']").value
+        start: $("[data-slot-form] [name='start']").value,
+        end: $("[data-slot-form] [name='end']").value
       };
-      if (mode === "series") payload.duration_minutes = Number($("[name='duration_minutes']").value);
+      if (mode === "series") payload.duration_minutes = Number($("[data-slot-form] [name='duration_minutes']").value);
       await api("/slots/bulk", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
     }
     announceScheduleChange(state.editingSlot ? "Изменения сохранены." : "Свободное время добавлено.");
     $("[data-slot-dialog]").close();
-    await refreshAfterScheduleChange();
+    saved = true;
   } catch (error) {
     $("[data-slot-error]").textContent = error.message;
   } finally {
     setSlotFormBusy(false);
   }
+  if (saved) await refreshAfterScheduleChange();
 });
 
 $("[data-add-date]").addEventListener("click", () => {
@@ -698,10 +702,15 @@ function renderAppointments(data) {
         void showAppointment(item.id);
       }
     });
-    for (const value of [item.booking_id.slice(0, 8), dateLabel(item.date, { day: "numeric", month: "short", year: "numeric" }), `${item.start}–${item.end}`, item.patient_name, item.patient_phone, `${item.duration_minutes} мин.`]) {
-      row.append(make("td", "", value));
+    const values = [item.booking_id.slice(0, 8), dateLabel(item.date, { day: "numeric", month: "short", year: "numeric" }), `${item.start}–${item.end}`, item.patient_name, item.patient_phone, `${item.duration_minutes} мин.`];
+    const labels = ["Номер", "Дата", "Время", "Пациент", "Телефон", "Длительность"];
+    for (const [index, value] of values.entries()) {
+      const cell = make("td", "", value);
+      cell.dataset.label = labels[index];
+      row.append(cell);
     }
     const statusCell = make("td");
+    statusCell.dataset.label = "Статус";
     statusCell.append(make("span", `appointment-status${item.status === "cancelled" ? " is-cancelled" : ""}`, item.status === "booked" ? "Активна" : "Отменена"));
     row.append(statusCell);
     const actionCell = make("td");

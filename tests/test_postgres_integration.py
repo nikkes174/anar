@@ -52,6 +52,116 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         finally:
             await connection.close()
 
+    async def test_schedule_create_edit_conflict_and_client_visibility(self) -> None:
+        telegram_id = uuid.uuid4().int % (2**52) + 1
+        token = "123456:synthetic-schedule-test"
+        settings = CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": self.database_url,
+                                      "TELEGRAM_BOT_TOKEN": token, "ADM_IDS": str(telegram_id)})
+        app = create_app(settings)
+        day = (datetime.now(timezone.utc) + timedelta(days=100 + telegram_id % 1000)).date().isoformat()
+        other_day = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+        ids = []
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                login = await client.post("/api/miniapp/auth/telegram", json={"init_data": signed_init_data(token, auth_date=int(datetime.now(timezone.utc).timestamp()), user_id=telegram_id)})
+                self.assertEqual(login.status_code, 200)
+                self.assertEqual((await client.get("/api/miniapp/bootstrap")).status_code, 200)
+                csrf = (await client.get("/api/admin/auth/me")).json()["csrf_token"]
+                headers = {"X-CSRF-Token": csrf}
+                payload = {"mode": "series", "dates": [day, other_day], "start": "10:00", "end": "11:00", "duration_minutes": 30}
+                response = await client.post("/api/admin/slots/bulk", json=payload, headers=headers)
+                self.assertEqual(response.status_code, 201, response.text)
+                ids = [slot["id"] for slot in response.json()["slots"]]
+                self.assertEqual(len(ids), 4)
+                self.assertEqual((await client.post("/api/admin/slots/bulk", json=payload, headers=headers)).status_code, 409)
+                visible = await client.get("/api/miniapp/slots", params={"date": day})
+                self.assertEqual(len(visible.json()["slots"]), 2)
+                endpoint = f"/api/admin/slots/{ids[0]}"
+                for patch in ({"is_available": False}, {"is_available": True}, {"date": day, "start": "11:00", "end": "11:30"}):
+                    result = await client.patch(endpoint, json=patch, headers=headers)
+                    self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual((await client.delete(endpoint, headers=headers)).status_code, 204)
+                self.assertEqual((await client.post("/api/admin/slots/bulk", json={"mode": "single", "date": "2000-01-01", "start": "10:00", "end": "11:00"}, headers=headers)).status_code, 400)
+        finally:
+            await app.state.engine.dispose()
+            connection = await asyncpg.connect(_dsn(self.database_url))
+            try:
+                await connection.execute("DELETE FROM availability_slots WHERE id = ANY($1::bigint[])", ids)
+            finally:
+                await connection.close()
+
+    async def test_schedule_cannot_move_over_unlinked_booking(self) -> None:
+        telegram_id = uuid.uuid4().int % (2**52) + 1
+        token = "123456:synthetic-conflict-test"
+        settings = CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": self.database_url,
+                                      "TELEGRAM_BOT_TOKEN": token, "ADM_IDS": str(telegram_id)})
+        app = create_app(settings)
+        connection = await asyncpg.connect(_dsn(self.database_url))
+        reservation_id = uuid.uuid4()
+        slot_id = None
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                await client.post("/api/miniapp/auth/telegram", json={
+                    "init_data": signed_init_data(token, auth_date=int(datetime.now(timezone.utc).timestamp()), user_id=telegram_id)})
+                await client.get("/api/miniapp/bootstrap")
+                headers = {"X-CSRF-Token": (await client.get("/api/admin/auth/me")).json()["csrf_token"]}
+                day = "2048-04-05"
+                payload = {"mode": "single", "dates": [day], "start": "10:00", "end": "11:00"}
+                response = await client.post("/api/admin/slots/bulk", json=payload, headers=headers)
+                self.assertEqual(response.status_code, 201, response.text)
+                slot_id = response.json()["slots"][0]["id"]
+                await connection.execute(
+                    "INSERT INTO booking_reservations (id, starts_at, ends_at, status) VALUES ($1,$2,$3,'booked')",
+                    reservation_id, datetime(2048, 4, 5, 9, tzinfo=timezone.utc), datetime(2048, 4, 5, 10, tzinfo=timezone.utc))
+                moved = await client.patch(f"/api/admin/slots/{slot_id}", headers=headers,
+                                           json={"date": day, "start": "12:00", "end": "13:00"})
+                self.assertEqual(moved.status_code, 409)
+                self.assertEqual((await client.post("/api/admin/slots/bulk", headers=headers,
+                    json={**payload, "start": "12:00", "end": "13:00"})).status_code, 409)
+        finally:
+            await connection.execute("DELETE FROM booking_reservations WHERE id=$1", reservation_id)
+            if slot_id is not None:
+                await connection.execute("DELETE FROM availability_slots WHERE id=$1", slot_id)
+            await connection.close()
+            await app.state.engine.dispose()
+
+    async def test_schedule_uses_configured_clinic_timezone(self) -> None:
+        telegram_id = uuid.uuid4().int % (2**52) + 1
+        token = "123456:synthetic-timezone-test"
+        settings = CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": self.database_url,
+                                      "TELEGRAM_BOT_TOKEN": token, "ADM_IDS": str(telegram_id)})
+        app = create_app(settings)
+        connection = await asyncpg.connect(_dsn(self.database_url))
+        original = await connection.fetchval("SELECT setting_value::text FROM app_settings WHERE setting_key='clinic.timezone'")
+        slot_id = None
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                login = await client.post("/api/miniapp/auth/telegram", json={
+                    "init_data": signed_init_data(token, auth_date=int(datetime.now(timezone.utc).timestamp()), user_id=telegram_id)})
+                self.assertEqual(login.status_code, 200)
+                self.assertEqual((await client.get("/api/miniapp/bootstrap")).status_code, 200)
+                csrf = (await client.get("/api/admin/auth/me")).json()["csrf_token"]
+                headers = {"X-CSRF-Token": csrf}
+                self.assertEqual((await client.patch("/api/admin/settings", json={"clinic_timezone": "Asia/Yekaterinburg"}, headers=headers)).status_code, 200)
+                self.assertEqual((await client.get("/api/admin/auth/me")).json()["timezone"], "Asia/Yekaterinburg")
+                response = await client.post("/api/admin/slots/bulk", json={
+                    "mode": "single", "dates": ["2047-02-03"], "start": "10:00", "end": "11:00"}, headers=headers)
+                self.assertEqual(response.status_code, 201, response.text)
+                slot_id = response.json()["slots"][0]["id"]
+                starts = await connection.fetchval("SELECT starts_at FROM availability_slots WHERE id=$1", slot_id)
+                self.assertEqual(starts, datetime(2047, 2, 3, 5, tzinfo=timezone.utc))
+                schedule = await client.get("/api/admin/schedule", params={"from": "2047-02-03", "to": "2047-02-03"})
+                self.assertEqual(schedule.json()["slots"][0]["start"], "10:00")
+        finally:
+            if slot_id is not None:
+                await connection.execute("DELETE FROM availability_slots WHERE id=$1", slot_id)
+            if original is None:
+                await connection.execute("DELETE FROM app_settings WHERE setting_key='clinic.timezone'")
+            else:
+                await connection.execute("UPDATE app_settings SET setting_value=$1::jsonb WHERE setting_key='clinic.timezone'", original)
+            await connection.close()
+            await app.state.engine.dispose()
+
     async def test_telegram_admin_session_and_revocation_use_postgresql(self) -> None:
         admin_id = uuid.uuid4().int % (2**52) + 1
         client_id = uuid.uuid4().int % (2**52) + 1

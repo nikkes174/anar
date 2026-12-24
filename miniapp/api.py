@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -15,6 +15,7 @@ from miniapp.booking import router as miniapp_booking_router
 from miniapp.payments import router as payment_router
 from miniapp.cabinet import router as cabinet_router
 from miniapp.admin import router as admin_console_router
+from miniapp.assets import AssetBundle
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MINIAPP_FRONTEND = PROJECT_ROOT / "fronted" / "miniapp"
@@ -25,6 +26,9 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     selected = settings or CoreSettings.load()
     selected.validate_for_runtime()
     engine = create_engine(selected)
+    shell = (MINIAPP_FRONTEND / "telegram-shell.js").read_bytes()
+    mini_assets = AssetBundle(MINIAPP_FRONTEND, MINIAPP_FRONTEND, "/miniapp/assets")
+    admin_assets = AssetBundle(ADMIN_FRONTEND, ADMIN_FRONTEND / "assets", "/admin/assets", {"telegram-shell.js": shell})
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -54,6 +58,8 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        if "cache-control" not in response.headers and "/assets/" in request.url.path:
+            response.headers["Cache-Control"] = "no-cache"
         return response
 
     @app.get("/", include_in_schema=False)
@@ -65,8 +71,12 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         return RedirectResponse("/miniapp/", status_code=307)
 
     @app.get("/miniapp/", include_in_schema=False)
-    async def miniapp_entry() -> FileResponse:
-        return FileResponse(MINIAPP_FRONTEND / "index.html", media_type="text/html")
+    async def miniapp_entry():
+        return mini_assets.page()
+
+    @app.get("/miniapp/assets/{version}/{filename}", include_in_schema=False)
+    async def miniapp_versioned_asset(version: str, filename: str):
+        return mini_assets.asset(version, filename)
 
     app.mount("/miniapp/assets", StaticFiles(directory=MINIAPP_FRONTEND), name="miniapp-assets")
 
@@ -75,12 +85,16 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         return RedirectResponse("/admin/", status_code=307)
 
     @app.get("/admin/", include_in_schema=False)
-    async def admin_entry() -> FileResponse:
-        return FileResponse(ADMIN_FRONTEND / "index.html", media_type="text/html")
+    async def admin_entry():
+        return admin_assets.page()
 
     @app.get("/admin/login", include_in_schema=False)
     async def admin_login_page() -> RedirectResponse:
         return RedirectResponse("/miniapp/", status_code=307)
+
+    @app.get("/admin/assets/{version}/{filename}", include_in_schema=False)
+    async def admin_versioned_asset(version: str, filename: str):
+        return admin_assets.asset(version, filename)
 
     app.mount("/admin/assets", StaticFiles(directory=ADMIN_FRONTEND / "assets"), name="admin-assets")
 

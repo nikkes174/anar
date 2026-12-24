@@ -18,6 +18,7 @@ graphify-out
 .codex
 .impeccable
 openspec
+docs/qa/telegram-admin
 
 # Secrets and local configuration
 .env

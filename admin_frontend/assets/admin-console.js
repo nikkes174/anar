@@ -19,6 +19,23 @@
 
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
+  let notificationTimer;
+
+  function notify(message, error = false) {
+    let notice = one("[data-console-notification]");
+    if (!notice) {
+      notice = document.createElement("div");
+      notice.dataset.consoleNotification = "";
+      notice.className = "admin-notification";
+      document.body.append(notice);
+    }
+    notice.setAttribute("role", error ? "alert" : "status");
+    notice.classList.toggle("is-error", error);
+    notice.textContent = message;
+    notice.hidden = false;
+    clearTimeout(notificationTimer);
+    notificationTimer = setTimeout(() => { notice.hidden = true; }, 6000);
+  }
 
   function make(tag, className, text) {
     const item = document.createElement(tag);
@@ -124,7 +141,10 @@
     }
     if (!response.ok) {
       const detail = data && (data.detail || data.error);
-      throw Object.assign(new Error(typeof detail === "string" ? detail : "Не удалось выполнить операцию."), { status: response.status });
+      const message = typeof detail === "string" ? detail : Array.isArray(detail)
+        ? detail.map(item => item.msg || "Проверьте поля формы").join(". ")
+        : detail && typeof detail.message === "string" ? detail.message : "Не удалось выполнить операцию. Повторите попытку.";
+      throw Object.assign(new Error(message), { status: response.status });
     }
     return data;
   }
@@ -136,7 +156,7 @@
   function table(headers, rows) {
     if (!rows.length) return make("p", "admin-empty", "Данных пока нет.");
     const wrap = make("div", "admin-table-wrap");
-    const element = make("table", "admin-table");
+    const element = make("table", "admin-table" + (headers.length > 2 ? " admin-table--stack" : ""));
     const head = make("thead");
     const headRow = make("tr");
     for (const label of headers) headRow.append(make("th", "", label));
@@ -144,8 +164,9 @@
     const body = make("tbody");
     for (const cells of rows) {
       const row = make("tr");
-      for (const value of cells) {
+      for (const [index, value] of cells.entries()) {
         const cell = make("td");
+        cell.dataset.label = headers[index] || "";
         if (value instanceof Node) cell.append(value);
         else cell.textContent = value === null || value === undefined ? "—" : String(value);
         row.append(cell);
@@ -337,7 +358,7 @@
           try {
             await api("/orders/" + encodeURIComponent(order.id) + "/status", { method: "PATCH", body: { status: status.value } });
             await loadOrders();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         }));
         if (order.payment_status === "paid" && service && service.type === "consultation" && order.service_status !== "scheduled") {
           const details = make("details");
@@ -354,7 +375,7 @@
               });
               availableSlotsCache = null;
               await loadOrders();
-            } catch (error) { window.alert(error.message); }
+            } catch (error) { notify(error.message, true); }
           }, false);
           details.append(schedule);
           actions.append(details);
@@ -401,7 +422,7 @@
           try {
             await api("/consultations/" + encodeURIComponent(item.id) + "/status", { method: "PATCH", body: { status: statuses.value } });
             await loadConsultations();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         }));
         if (item.status === "scheduled" || item.status === "moved") {
           const details = make("details");
@@ -416,7 +437,7 @@
               });
               availableSlotsCache = null;
               await loadConsultations();
-            } catch (error) { window.alert(error.message); }
+            } catch (error) { notify(error.message, true); }
           }, false));
           actions.append(details);
         }
@@ -437,7 +458,7 @@
               method: "PATCH", body: { status: "rejected" }
             });
             await loadConsultationChangeRequests();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         });
         return [item.client_name || ("Клиент " + item.client_id), item.consultation_id,
           item.request_type === "reschedule" ? "Перенос" : "Отмена", displayDateTime(item.created_at), reject];
@@ -483,7 +504,7 @@
             });
             servicesCache = null;
             await loadServices();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         });
         target.append(form);
       }
@@ -508,7 +529,7 @@
               body: { title: data.get("title"), due_at: due ? dateTimeToISO(due) : undefined, status: data.get("status") }
             });
             await showProgramTasks(programId, container);
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         }, false));
         container.append(form);
       }
@@ -527,7 +548,7 @@
             body: { title: data.get("title"), description: data.get("description"), due_at: dateTimeToISO(data.get("due_at")) }
           });
           await showProgramTasks(programId, container);
-        } catch (error) { window.alert(error.message); }
+        } catch (error) { notify(error.message, true); }
       });
       container.append(create);
     } catch (error) { errorBox(container, error); }
@@ -567,7 +588,7 @@
           }
         });
         await loadTemplates();
-      } catch (error) { window.alert(error.message); }
+      } catch (error) { notify(error.message, true); }
     };
     try {
       const result = await api("/task-templates");
@@ -595,7 +616,7 @@
               }
             });
             await loadTemplates();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         });
         target.append(form);
       }
@@ -623,7 +644,7 @@
                 method: "PATCH", body: { next_review_at: review.value ? dateTimeToISO(review.value) : null }
               });
               await loadPrograms();
-            } catch (error) { window.alert(error.message); }
+            } catch (error) { notify(error.message, true); }
           }, false));
         }
         if (program.status === "awaiting_start") {
@@ -635,27 +656,27 @@
             try {
               await api("/programs/" + encodeURIComponent(program.id) + "/start", { method: "POST", body: { starts_on: start.value } });
               await loadPrograms();
-            } catch (error) { window.alert(error.message); }
+            } catch (error) { notify(error.message, true); }
           }, false));
         }
         if (program.status === "active") {
           controls.append(action("Поставить на паузу", async () => {
             if (!window.confirm("Приостановить сопровождение?")) return;
             try { await api("/programs/" + encodeURIComponent(program.id) + "/pause", { method: "POST" }); await loadPrograms(); }
-            catch (error) { window.alert(error.message); }
+            catch (error) { notify(error.message, true); }
           }));
         }
         if (program.status === "paused") {
           controls.append(action("Возобновить", async () => {
             try { await api("/programs/" + encodeURIComponent(program.id) + "/resume", { method: "POST" }); await loadPrograms(); }
-            catch (error) { window.alert(error.message); }
+            catch (error) { notify(error.message, true); }
           }, false));
         }
         if (["active", "paused", "awaiting_start"].includes(program.status)) {
           controls.append(action("Завершить", async () => {
             if (!window.confirm("Завершить период сопровождения?")) return;
             try { await api("/programs/" + encodeURIComponent(program.id) + "/finish", { method: "POST" }); await loadPrograms(); }
-            catch (error) { window.alert(error.message); }
+            catch (error) { notify(error.message, true); }
           }));
         }
         const tasks = make("div", "admin-console-detail");
@@ -704,7 +725,7 @@
         }
         form.reset();
         await loadMaterials();
-      } catch (error) { window.alert(error.message); }
+      } catch (error) { notify(error.message, true); }
     };
     try {
       const result = await api("/materials");
@@ -724,8 +745,8 @@
           if (!clientId.value) return;
           try {
             await api("/materials/" + encodeURIComponent(item.id) + "/assign/" + encodeURIComponent(clientId.value), { method: "POST" });
-            window.alert("Материал выдан.");
-          } catch (error) { window.alert(error.message); }
+            notify("Материал выдан.");
+          } catch (error) { notify(error.message, true); }
         }));
         card.append(controls);
         card.addEventListener("submit", async event => {
@@ -747,7 +768,7 @@
               });
             }
             await loadMaterials();
-          } catch (error) { window.alert(error.message); }
+          } catch (error) { notify(error.message, true); }
         });
         target.append(card);
       }
@@ -768,7 +789,7 @@
         const actions = make("div", "admin-console-row-actions");
         actions.append(action("Сверить", async () => {
           try { await api("/payments/" + encodeURIComponent(payment.id) + "/reconcile", { method: "POST" }); await loadPayments(); }
-          catch (error) { window.alert(error.message); }
+          catch (error) { notify(error.message, true); }
         }));
         if (payment.status === "succeeded") {
           const amount = make("input");
@@ -782,7 +803,7 @@
             try {
               await api("/orders/" + encodeURIComponent(payment.order.id) + "/refunds", { method: "POST", body: { amount_cents: cents } });
               await loadPayments();
-            } catch (error) { window.alert(error.message); }
+            } catch (error) { notify(error.message, true); }
           }, false);
           actions.append(amount, refund);
         }
@@ -833,8 +854,8 @@
             }
           });
           availableSlotsCache = null;
-          window.alert("Настройки сохранены.");
-        } catch (error) { window.alert(error.message); }
+          notify("Настройки сохранены.");
+        } catch (error) { notify(error.message, true); }
       };
       const resultDocs = await api("/documents");
       documents.replaceChildren(table(["Ключ", "Версия", "Название", "URL", "Опубликован"], (resultDocs.documents || []).map(doc => [
@@ -859,7 +880,7 @@
             }
           });
           await loadSettings();
-        } catch (error) { window.alert(error.message); }
+        } catch (error) { notify(error.message, true); }
       };
     } catch (error) { errorBox(form, error); }
   }

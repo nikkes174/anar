@@ -282,8 +282,10 @@ async def admin_csrf(response: Response, request: Request) -> dict[str, str]:
 async def admin_me(request: Request, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     token = request.cookies.get("anar_core_admin_session", "")
     csrf = hmac.new(request.app.state.settings.secret_key.encode("utf-8"), f"admin-session:{token}".encode("utf-8"), hashlib.sha256).hexdigest()
+    timezone_setting = await session.get(AppSetting, "clinic.timezone")
+    clinic_timezone = str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone
     return {"admin": {"id": admin.id, "username": admin.username, "role": admin.role}, "username": admin.username,
-            "csrf_token": csrf, "timezone": request.app.state.settings.clinic_timezone}
+            "csrf_token": csrf, "timezone": clinic_timezone}
 
 
 async def require_admin_csrf(

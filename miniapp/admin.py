@@ -49,6 +49,7 @@ from miniapp.models import (
 )
 from miniapp.payments import YooKassaClient, YooKassaError, _amount_cents, _format_amount
 from miniapp.jobs import enqueue_job
+from miniapp.schedule import generate_slot_candidates
 
 
 router = APIRouter(prefix="/api/admin", tags=["admin-console"])
@@ -69,6 +70,11 @@ def _zone(name: str) -> ZoneInfo:
         return ZoneInfo(name)
     except (ZoneInfoNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail="Некорректный часовой пояс") from error
+
+
+async def _clinic_zone(session: AsyncSession, request: Request) -> ZoneInfo:
+    setting = await session.get(AppSetting, "clinic.timezone")
+    return _zone(str(setting.setting_value.get("name")) if setting else request.app.state.settings.clinic_timezone)
 
 
 def _audit(session: AsyncSession, admin: AdminUser, action: str, object_type: str, object_id: str, detail: dict | None = None) -> None:
@@ -540,7 +546,7 @@ async def legacy_admin_appointment_detail(consultation_id: uuid.UUID, request: R
     if item is None:
         raise HTTPException(status_code=404, detail="Запись не найдена")
     reservation = await session.get(BookingReservation, item.reservation_id) if item.reservation_id else None
-    return _legacy_appointment(item, reservation, _zone(request.app.state.settings.clinic_timezone))
+    return _legacy_appointment(item, reservation, await _clinic_zone(session, request))
 
 
 @router.get("/consultation-change-requests")
@@ -713,11 +719,15 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
 @router.post("/slots", status_code=201)
 async def create_slot(payload: SlotPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('anar-admin-slots',0))"))
     if payload.starts_at.tzinfo is None or payload.ends_at.tzinfo is None or payload.starts_at >= payload.ends_at or payload.starts_at <= _utcnow():
         raise HTTPException(status_code=400, detail="Укажите корректный интервал в будущем с часовым поясом")
     starts, ends = payload.starts_at.astimezone(timezone.utc), payload.ends_at.astimezone(timezone.utc)
     conflict = await session.scalar(select(AvailabilitySlot.id).where(AvailabilitySlot.specialist_id == payload.specialist_id, AvailabilitySlot.starts_at < ends, AvailabilitySlot.ends_at > starts).limit(1))
-    if conflict:
+    reservation_conflict = await session.scalar(select(BookingReservation.id).where(
+        BookingReservation.specialist_id == payload.specialist_id, BookingReservation.status.in_(("reserved", "booked")),
+        BookingReservation.starts_at < ends, BookingReservation.ends_at > starts).limit(1))
+    if conflict or reservation_conflict:
         raise HTTPException(status_code=409, detail="Время пересекается с существующим интервалом")
     slot = AvailabilitySlot(specialist_id=payload.specialist_id, starts_at=starts, ends_at=ends, status=payload.status, created_by_admin_id=admin.id)
     session.add(slot)
@@ -733,9 +743,7 @@ async def create_slot(payload: SlotPayload, admin: AdminUser = Depends(require_a
 @router.post("/slots/bulk", status_code=201)
 async def create_slots_bulk(payload: dict, request: Request, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    from backend.booking.validators import generate_slot_candidates
-
-    zone = _zone(request.app.state.settings.clinic_timezone)
+    zone = await _clinic_zone(session, request)
     try:
         candidates = generate_slot_candidates(payload, zone)
     except ValueError as error:
@@ -771,6 +779,7 @@ async def create_slots_bulk(payload: dict, request: Request, admin: AdminUser = 
 @router.patch("/slots/{slot_id}")
 async def update_slot(slot_id: int, payload: SlotStatusPayload, request: Request, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('anar-admin-slots',0))"))
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == slot_id).with_for_update())
     if slot is None:
         raise HTTPException(status_code=404, detail="Интервал не найден")
@@ -784,17 +793,19 @@ async def update_slot(slot_id: int, payload: SlotStatusPayload, request: Request
         history = await session.scalar(select(BookingReservation.id).where(BookingReservation.slot_id == slot.id).limit(1))
         if history:
             raise HTTPException(status_code=409, detail="Интервал с историей записей нельзя переносить")
-        from backend.booking.validators import generate_slot_candidates
-
-        timezone_setting = await session.get(AppSetting, "clinic.timezone")
-        zone = _zone(str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone)
+        zone = await _clinic_zone(session, request)
         try:
             candidate = generate_slot_candidates({"mode": "single", "date": payload.date.isoformat(), "start": payload.start, "end": payload.end}, zone)[0]
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
         starts = datetime.fromtimestamp(candidate["starts_at"], timezone.utc)
         ends = datetime.fromtimestamp(candidate["ends_at"], timezone.utc)
-        if starts <= _utcnow() or await session.scalar(select(AvailabilitySlot.id).where(AvailabilitySlot.id != slot.id, AvailabilitySlot.starts_at < ends, AvailabilitySlot.ends_at > starts).limit(1)):
+        slot_conflict = await session.scalar(select(AvailabilitySlot.id).where(AvailabilitySlot.id != slot.id,
+            AvailabilitySlot.specialist_id == slot.specialist_id, AvailabilitySlot.starts_at < ends, AvailabilitySlot.ends_at > starts).limit(1))
+        reservation_conflict = await session.scalar(select(BookingReservation.id).where(
+            BookingReservation.specialist_id == slot.specialist_id, BookingReservation.status.in_(("reserved", "booked")),
+            BookingReservation.starts_at < ends, BookingReservation.ends_at > starts).limit(1))
+        if starts <= _utcnow() or slot_conflict or reservation_conflict:
             raise HTTPException(status_code=409, detail="Новое время занято или находится в прошлом")
         slot.starts_at, slot.ends_at = starts, ends
     active = await session.scalar(select(BookingReservation.id).where(BookingReservation.slot_id == slot.id, BookingReservation.status.in_(("reserved", "booked"))))
@@ -812,6 +823,7 @@ async def update_slot(slot_id: int, payload: SlotStatusPayload, request: Request
 @router.delete("/slots/{slot_id}", status_code=204)
 async def delete_slot(slot_id: int, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> None:
     _owner(admin)
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('anar-admin-slots',0))"))
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == slot_id).with_for_update())
     if slot is None:
         raise HTTPException(status_code=404, detail="Интервал не найден")
