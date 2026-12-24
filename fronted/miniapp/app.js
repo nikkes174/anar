@@ -30,6 +30,7 @@
     busy: false
   };
   const paymentStatusLabels = {
+    creating: "Создаётся платёж",
     paid: "Оплачено",
     unpaid: "Ожидает оплаты",
     pending: "Ожидает оплаты",
@@ -45,7 +46,9 @@
     moved: "Перенесена",
     time_review: "Время согласуется",
     awaiting_booking: "Нужно выбрать время",
+    done: "Завершена",
     completed: "Завершена",
+    no_show: "Не состоялась",
     canceled: "Отменена",
     cancelled: "Отменена",
     confirmed: "Подтверждена"
@@ -55,7 +58,7 @@
     active: "Активно",
     paused: "На паузе",
     completed: "Завершено",
-    terminated: "Завершено"
+    terminated: "Прекращено"
   };
   const taskStatusLabels = {
     pending: "Ожидает выполнения",
@@ -381,6 +384,7 @@
       } else if (!state.slots.length) {
         section.append(node("div", { className: "miniapp-empty", text: "Свободного времени нет. Выберите другую дату." }));
       } else {
+        section.append(node("p", { className: "miniapp-caption", text: "Время: " + state.timezone }));
         const slots = node("div", { className: "miniapp-slots" });
         for (const slot of state.slots) {
           slots.append(node("button", {
@@ -507,7 +511,7 @@
       orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
     }
     if (state.selectedSlot) {
-      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start }));
+      orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start + " · " + state.timezone }));
     } else if (state.service && state.service.type === "consultation") {
       orderCard.append(node("p", { text: "Время консультации будет согласовано отдельно." }));
     } else if (state.service && state.service.type === "accompaniment") {
@@ -537,7 +541,7 @@
         if (telegram && typeof telegram.openLink === "function") telegram.openLink(payment.confirmation_url);
         else window.location.assign(payment.confirmation_url);
       }
-      state.notice = { message: "Ожидаем подтверждение ЮKassa. Возвращение со страницы оплаты не подтверждает оплату.", kind: "info" };
+      state.notice = { message: "Ожидаем подтверждения оплаты.", kind: "info" };
     } catch (error) {
       state.notice = { message: error.message, kind: "error" };
     } finally {
@@ -877,7 +881,7 @@
     ]));
     form.append(node("label", { className: "miniapp-checkbox" }, [
       node("input", { className: "miniapp-check", type: "checkbox", name: "notifications_enabled", checked: profile.notifications_enabled !== false }),
-      node("span", { text: "Получать организационные уведомления в Telegram" })
+      node("span", { text: "Получать уведомления в Telegram" })
     ]));
     const submit = button("Сохранить", () => {});
     submit.type = "submit";
