@@ -474,44 +474,116 @@
     } catch (error) { errorBox(target, error); }
   }
 
+  function rublesValue(cents) {
+    const whole = Math.floor(cents / 100);
+    const fraction = cents % 100;
+    return fraction ? `${whole},${String(fraction).padStart(2, "0")}` : String(whole);
+  }
+
+  function rublesToCents(value) {
+    const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
+    if (!match) return null;
+    const cents = Number(match[1]) * 100 + Number((match[2] || "").padEnd(2, "0"));
+    return Number.isSafeInteger(cents) && cents <= 100000000 ? cents : null;
+  }
+
   async function loadServices() {
     const target = one("[data-service-list]");
     try {
       const services = await ensureServices();
       target.replaceChildren();
       for (const item of services) {
-        const form = make("form", "admin-console-card admin-console-form");
-        form.append(make("h3", "", item.title + " · v" + item.version));
-        formField(form, "Название", "title", "text", item.title, { required: true, maxlength: 160 });
+        const form = make("form", "admin-console-card admin-console-form admin-service-card");
+        form.append(make("h3", "", item.title));
+        formField(form, "Название", "title", "text", item.title, { wide: true, required: true, maxlength: 160 });
         formField(form, "Описание", "description", "textarea", item.description, { wide: true, maxlength: 10000, rows: 4 });
-        formField(form, "Цена, копейки", "price_cents", "number", item.price_cents, { min: 0, max: 100000000, step: 1, required: true });
-        formField(form, "Версия условий", "terms_version", "text", item.terms_version, { required: true, maxlength: 100 });
-        formField(form, "Длительность, дней", "duration_days", "number", item.duration_days, { min: 1, max: 366 });
-        formField(form, "Консультация, минут", "consultation_minutes", "number", item.consultation_minutes, { min: 15, max: 240 });
-        formField(form, "Лимит мест", "capacity", "number", item.capacity, { min: 1, max: 5000 });
-        const publish = checkField(form, "Публиковать услугу", "published", item.published);
-        submitButton(form, "Создать новую версию");
+        const price = formField(form, "Стоимость, ₽", "price_rubles", "text", rublesValue(item.price_cents), { required: true, maxlength: 12 });
+        price.inputMode = "decimal";
+        price.addEventListener("input", () => price.setCustomValidity(""));
+        let capacity;
+        if (item.type === "consultation") {
+          formField(form, "Продолжительность, минут", "consultation_minutes", "number", item.consultation_minutes, { min: 15, max: 240, step: 1, required: true });
+        } else if (item.type === "accompaniment") {
+          formField(form, "Продолжительность, дней", "duration_days", "number", item.duration_days, { min: 1, max: 365, step: 1, required: true });
+          capacity = formField(form, "Максимальное количество клиентов", "capacity", "number", item.capacity, { min: 1, max: 5000, step: 1 });
+          capacity.placeholder = "Без ограничений";
+        }
+        const publish = checkField(form, "Услуга доступна для записи", "published", item.published);
+        const feedback = make("p", "admin-service-feedback");
+        feedback.setAttribute("role", "status");
+        feedback.hidden = true;
+        const reload = make("button", "admin-button admin-button--quiet", "Загрузить актуальные условия");
+        reload.type = "button";
+        reload.hidden = true;
+        form.append(feedback, reload);
+        const save = submitButton(form, "Сохранить");
+        let saving = false;
+        let needsReload = false;
+        reload.addEventListener("click", async () => {
+          if (saving) return;
+          saving = true;
+          save.disabled = true;
+          window.DNALoader?.setButton(reload, "Загрузка условий");
+          try {
+            const result = await api("/services");
+            const latest = (result.services || []).find(service => service.id === item.id);
+            if (!latest) throw new Error("Услуга больше недоступна.");
+            Object.assign(item, latest);
+            servicesCache = result.services;
+            needsReload = false;
+            reload.hidden = true;
+            feedback.textContent = "Актуальные условия загружены. Проверьте введённые данные перед сохранением.";
+          } catch (error) {
+            feedback.textContent = error.message;
+          } finally {
+            saving = false;
+            window.DNALoader?.restoreButton(reload);
+            save.disabled = needsReload;
+          }
+        });
         form.addEventListener("submit", async event => {
           event.preventDefault();
+          if (saving || needsReload) return;
+          const cents = rublesToCents(price.value);
+          if (cents === null) {
+            price.setCustomValidity("Укажите стоимость от 0 до 1 000 000 ₽, не более двух знаков после запятой.");
+            price.reportValidity();
+            return;
+          }
           const data = new FormData(form);
           const optionalNumber = name => data.get(name) ? Number(data.get(name)) : null;
+          const payload = {
+            title: data.get("title"),
+            description: data.get("description"),
+            price_cents: cents,
+            terms_version: item.terms_version,
+            ...(item.type === "accompaniment" ? { duration_days: optionalNumber("duration_days"), capacity: optionalNumber("capacity") } : {}),
+            ...(item.type === "consultation" ? { consultation_minutes: optionalNumber("consultation_minutes") } : {}),
+            published: publish.checked
+          };
+          saving = true;
+          feedback.hidden = true;
+          window.DNALoader?.setButton(save, "Сохранить");
           try {
-            await api("/services/" + encodeURIComponent(item.id), {
-              method: "PUT",
-              body: {
-                title: data.get("title"),
-                description: data.get("description"),
-                price_cents: Number(data.get("price_cents")),
-                terms_version: data.get("terms_version"),
-                duration_days: optionalNumber("duration_days"),
-                consultation_minutes: optionalNumber("consultation_minutes"),
-                capacity: optionalNumber("capacity"),
-                published: publish.checked
-              }
-            });
+            const result = await api("/services/" + encodeURIComponent(item.id), { method: "PUT", body: payload });
+            Object.assign(item, payload, { version: result.version, title: result.title });
+            form.querySelector("h3").textContent = result.title;
+            if (price.value === data.get("price_rubles")) price.value = rublesValue(cents);
+            notify("Изменения сохранены");
             servicesCache = null;
-            await loadServices();
-          } catch (error) { notify(error.message, true); }
+          } catch (error) {
+            needsReload = error.status === 409;
+            feedback.textContent = needsReload
+              ? "Условия изменились. Загрузите актуальные условия и проверьте введённые данные."
+              : error.message;
+            feedback.hidden = false;
+            reload.hidden = !needsReload;
+          }
+          finally {
+            saving = false;
+            window.DNALoader?.restoreButton(save);
+            save.disabled = needsReload;
+          }
         });
         target.append(form);
       }

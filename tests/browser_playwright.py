@@ -330,13 +330,29 @@ def schedule_flow(page: Page, directory: Path, engine: str) -> None:
 
 def console_forms(page: Page) -> None:
     navigate_section(page, "services", mobile=True)
-    form = page.locator("[data-service-list] form").first
-    price = form.locator('[name="price_cents"]')
-    expect(price).to_be_visible()
-    new_price = int(price.input_value()) + 100
-    price.fill(str(new_price))
-    form.locator('button[type="submit"]').tap()
-    expect(page.locator('[data-service-list] form [name="price_cents"]').first).to_have_value(str(new_price))
+    consultation = page.locator('[data-service-list] form:has([name="consultation_minutes"])')
+    accompaniment = page.locator('[data-service-list] form:has([name="duration_days"])')
+    expect(consultation).to_have_count(1)
+    expect(accompaniment).to_have_count(1)
+    expect(consultation.locator('[name="duration_days"], [name="capacity"], [name="terms_version"]')).to_have_count(0)
+    expect(accompaniment.locator('[name="consultation_minutes"], [name="terms_version"]')).to_have_count(0)
+    expect(accompaniment.locator('[name="capacity"]')).to_have_attribute("placeholder", "Без ограничений")
+    title = consultation.locator('[name="title"]')
+    original_title = title.input_value()
+    title.fill("Несохранённое название")
+    price = accompaniment.locator('[name="price_rubles"]')
+    price.fill("1234,56")
+    with page.expect_request(lambda request: request.method == "PUT" and "/api/admin/services/" in request.url) as request:
+        accompaniment.locator('button[type="submit"]').tap()
+    payload = request.value.post_data_json
+    assert payload["price_cents"] == 123456
+    assert "consultation_minutes" not in payload
+    assert payload["capacity"] is None
+    assert isinstance(payload["terms_version"], str) and payload["terms_version"]
+    expect(page.locator('[data-console-notification]')).to_contain_text("Изменения сохранены")
+    expect(price).to_have_value("1234,56")
+    expect(title).to_have_value("Несохранённое название")
+    title.fill(original_title)
     navigate_section(page, "programs", mobile=True)
     create = page.locator("[data-template-create]")
     create.locator('[name="title"]').fill("Тестовый шаблон")

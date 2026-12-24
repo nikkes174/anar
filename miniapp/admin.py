@@ -140,7 +140,7 @@ class ServicePayload(BaseModel):
     description: str = Field(max_length=10000)
     price_cents: int = Field(ge=0, le=100_000_000)
     terms_version: str = Field(min_length=1, max_length=100)
-    duration_days: int | None = Field(default=None, ge=1, le=366)
+    duration_days: int | None = Field(default=None, ge=1, le=365)
     consultation_minutes: int | None = Field(default=None, ge=15, le=240)
     capacity: int | None = Field(default=None, ge=1, le=5000)
     published: bool
@@ -905,9 +905,14 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     current = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == service.id, ServiceVersion.version == service.current_version))
     if current is None:
         raise HTTPException(status_code=409, detail="Текущая версия услуги отсутствует")
+    if payload.terms_version != current.terms_version:
+        raise HTTPException(status_code=409, detail="Условия услуги изменились. Обновите карточку и повторите сохранение")
+    fields = payload.model_fields_set
     version = ServiceVersion(service_id=service.id, version=service.current_version + 1, title=payload.title.strip(), description=payload.description.strip(),
-                             price_cents=payload.price_cents, currency="RUB", terms_version=payload.terms_version,
-                             duration_days=payload.duration_days, consultation_minutes=payload.consultation_minutes, capacity=payload.capacity, published=payload.published)
+                             price_cents=payload.price_cents, currency="RUB", terms_version=current.terms_version,
+                             duration_days=payload.duration_days if "duration_days" in fields else current.duration_days,
+                             consultation_minutes=payload.consultation_minutes if "consultation_minutes" in fields else current.consultation_minutes,
+                             capacity=payload.capacity if "capacity" in fields else current.capacity, published=payload.published)
     before = {"version": current.version, "price_cents": current.price_cents, "published": current.published}
     service.current_version = version.version
     service.published = payload.published

@@ -263,6 +263,14 @@ button:active:not(:disabled) { filter: brightness(.96); }
 .admin-console-card { display: grid; gap: 12px; margin: 14px 0; padding: 16px; border: 1px solid var(--admin-line); background: var(--admin-white); }
 .admin-console-card h3 { margin: 0; font-size: 15px; }
 .admin-console-card p { margin: 0; color: var(--admin-muted); font-size: 12px; line-height: 1.5; }
+[data-service-list] { display: grid; gap: 16px; }
+.admin-service-card.admin-console-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin: 0; padding: clamp(14px, 3vw, 22px); border-radius: 8px; }
+.admin-service-card h3, .admin-service-card .admin-console-check { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.admin-service-card h3 { color: var(--admin-ink); font-size: 17px; }
+.admin-service-card input, .admin-service-card textarea { width: 100%; min-width: 0; }
+.admin-service-card .admin-console-check input { width: 18px; }
+.admin-service-card .admin-button { grid-column: 1 / -1; }
+.admin-service-feedback { grid-column: 1 / -1; color: var(--admin-muted); font-size: 13px; }
 .admin-console-inline { display: flex; align-items: end; flex-wrap: wrap; gap: 9px; }
 .admin-console-inline label { display: grid; min-width: 130px; gap: 5px; color: var(--admin-muted); font-size: 11px; font-weight: 700; }
 .admin-console-inline input, .admin-console-inline select { min-height: 40px; padding: 8px 10px; border: 1px solid var(--admin-line); border-radius: 4px; background: var(--admin-white); color: var(--admin-ink); }
@@ -316,6 +324,8 @@ button:active:not(:disabled) { filter: brightness(.96); }
   .admin-console-toolbar label, .admin-console-toolbar button { width: 100%; min-width: 0; }
   .admin-console-toolbar .admin-console-grow { flex: 0 0 auto; }
   .admin-console-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-service-card.admin-console-form { grid-template-columns: minmax(0, 1fr); }
+  .admin-service-card .admin-button { width: 100%; }
   .admin-console-form label.admin-console-wide { grid-column: auto; }
   .admin-console-row-actions { align-items: stretch; flex-direction: column; }
   .admin-console-row-actions select, .admin-console-row-actions input, .admin-console-row-actions .admin-button { width: 100%; max-width: none; }
