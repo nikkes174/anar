@@ -11,8 +11,10 @@ import json
 import os
 import time
 import uuid
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -82,6 +84,39 @@ def capture(page, engine, width, name):
     page.screenshot(path=str(folder / f"{name}-{width}.png"), animations="disabled")
 
 
+def check_date_recovery(client, own_name, engine, width):
+    # Reject the actual next-week request. The old day's cards must disappear.
+    client.route("**/api/miniapp/habits?date=*", lambda route: route.fulfill(
+        status=503, json={"detail": "Не удалось загрузить дату"}))
+    client.get_by_role("button", name="Следующая неделя").click()
+    expect(client.get_by_role("alert")).to_contain_text("Не удалось загрузить дату")
+    expect(client.locator(".habit-check")).to_have_count(0)
+    expect(client.get_by_text(own_name, exact=True)).to_have_count(0)
+    capture(client, engine, width, "client-date-error")
+    client.unroute("**/api/miniapp/habits?date=*")
+    client.get_by_role("button", name="Повторить").click()
+    expect(client.get_by_text(own_name, exact=True)).to_be_visible()
+    with client.expect_request(lambda request: urlsplit(request.url).path == "/api/miniapp/habits"
+                               and not urlsplit(request.url).query):
+        client.get_by_role("button", name="Сегодня").click()
+    expect(client.locator('.habit-week__day[aria-current="date"][aria-pressed="true"]')).to_have_count(1)
+    expect(client.get_by_text(own_name, exact=True)).to_be_visible()
+
+
+def check_history_loader(page, history_button, pattern, label):
+    # Hold the real request until the inline loader is observable, then release it.
+    held = []
+    page.route(pattern, lambda route: held.append(route))
+    history_button.click()
+    dialog = page.get_by_role("dialog")
+    expect(dialog.locator(f'dna-loader[aria-label="{label}"]')).to_be_visible()
+    assert held, "History request was not intercepted"
+    held.pop().continue_()
+    expect(dialog.get_by_text("Активность", exact=True)).to_be_visible()
+    page.unroute(pattern)
+    page.get_by_role("button", name="Закрыть", exact=True).click()
+
+
 def run_flow(browser, engine, width):
     name = client_name(engine, width)
     tag = 1 + WIDTHS.index(width) + (10 if engine == "webkit" else 0)
@@ -89,6 +124,7 @@ def run_flow(browser, engine, width):
     context, client = make_context(browser, width, client_tid(engine, width), name, tag)
     admin_context, admin = make_context(browser, width, 123456, "Habit QA Admin", tag + 30)
     own_name, doctor_name = f"Walk {engine} {width}", f"Water {engine} {width}"
+    description = ("Пейте воду небольшими порциями в течение дня. " * 5).strip()
     try:
         client.goto(BASE + "/miniapp/", wait_until="domcontentloaded")
         client.get_by_role("button", name="Привычки", exact=True).click()
@@ -101,6 +137,7 @@ def run_flow(browser, engine, width):
         geometry(client)
         capture(client, engine, width, "client-form")
         dialog.get_by_label("Название", exact=True).fill(own_name)
+        dialog.get_by_label("Описание (необязательно)").fill("Прогулка после завтрака")
         dialog.get_by_role("button", name="Дата начала", exact=True).click()
         picker = client.get_by_role("dialog").last
         expect(picker.get_by_role("heading", name="Выберите дату")).to_be_visible()
@@ -111,6 +148,8 @@ def run_flow(browser, engine, width):
         dialog.get_by_role("button", name="Сохранить", exact=True).click()
         expect(dialog).not_to_be_visible()
         expect(client.get_by_text(own_name, exact=True)).to_be_visible()
+        if width == 390:
+            check_date_recovery(client, own_name, engine, width)
         client.get_by_role("button", name="Выполнить: " + own_name).click()
         expect(client.get_by_role("button", name="Отменить отметку: " + own_name)).to_be_visible()
         expect(client.get_by_text("Все привычки выполнены", exact=True)).to_be_visible()
@@ -131,9 +170,20 @@ def run_flow(browser, engine, width):
         geometry(client)
         capture(client, engine, width, "client-stats")
         client.get_by_role("button", name="Все привычки", exact=True).click()
-        client.get_by_role("button", name="История", exact=True).click()
-        expect(client.get_by_role("dialog")).to_be_visible()
-        client.get_by_role("button", name="Закрыть", exact=True).click()
+        if width == 390:
+            check_history_loader(client, client.get_by_role("button", name="История", exact=True),
+                                 "**/api/miniapp/habits/stats?period=all&habit_id=*", "Загрузка истории")
+        else:
+            client.get_by_role("button", name="История", exact=True).click()
+            expect(client.get_by_role("dialog")).to_be_visible()
+            client.get_by_role("button", name="Закрыть", exact=True).click()
+
+        if width == 390:
+            # A completed occurrence and a newly assigned missed day change both percentages.
+            client.get_by_role("button", name="По дням", exact=True).click()
+            with client.expect_response(lambda response: "/marks/" in response.url and response.request.method == "PUT") as mark:
+                client.get_by_role("button", name="Выполнить: " + own_name).click()
+            assert mark.value.ok
 
         admin.goto(BASE + "/miniapp/", wait_until="domcontentloaded")
         admin.get_by_role("link", name="Админка").click()
@@ -143,9 +193,20 @@ def run_flow(browser, engine, width):
         admin.locator('[data-console-view="habits"]').click()
         search = admin.locator("[data-habit-client-search]")
         search.get_by_label("Поиск клиента").fill(name)
-        search.get_by_role("button", name="Найти").click()
+        if width == 390:
+            held = []
+            admin.route("**/api/admin/habits/clients?*", lambda route: held.append(route))
+            search.get_by_role("button", name="Найти").click()
+            expect(admin.locator('dna-loader[aria-label="Загрузка списка клиентов"]')).to_be_visible()
+            assert held, "Client list request was not intercepted"
+            held.pop().continue_()
+            admin.unroute("**/api/admin/habits/clients?*")
+        else:
+            search.get_by_role("button", name="Найти").click()
         card = admin.locator("[data-habit-client-list] .habit-card").filter(has_text=name)
         expect(card).to_be_visible()
+        if width == 390:
+            expect(card).to_contain_text("За 7 дней: 100% · За 30 дней: 100%")
         geometry(admin)
         capture(admin, engine, width, "admin-clients")
         card.get_by_role("button", name="Открыть трекер").click()
@@ -154,12 +215,36 @@ def run_flow(browser, engine, width):
         tracker.get_by_role("button", name="Назначить привычку").click()
         dialog = admin.get_by_role("dialog")
         dialog.get_by_label("Название", exact=True).fill(doctor_name)
+        dialog.get_by_label("Описание (необязательно)").fill(description)
         dialog.get_by_label("Периодичность").select_option("interval")
-        dialog.get_by_label("Интервал в днях").fill("2")
+        dialog.get_by_label("Интервал в днях").fill("1" if width == 390 else "2")
+        if width == 390:
+            today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+            yesterday = today - timedelta(days=1)
+            dialog.get_by_role("button", name="Дата начала", exact=True).click()
+            picker = admin.get_by_role("dialog").last
+            if (yesterday.year, yesterday.month) != (today.year, today.month):
+                picker.get_by_role("button", name="Предыдущий месяц").click()
+            picker.locator(".habit-day-choice").nth(yesterday.day - 1).click()
         geometry(admin)
         capture(admin, engine, width, "admin-assign")
         dialog.get_by_role("button", name="Сохранить", exact=True).click()
         expect(tracker.get_by_text(doctor_name, exact=True)).to_be_visible()
+        expect(card).to_contain_text("Активных: 2 · Назначено врачом: 1")
+        if width == 390:
+            expect(card).to_contain_text("За 7 дней: 50% · За 30 дней: 50%")
+            tracker.get_by_label("Источник").select_option("doctor")
+            tracker.get_by_label("Статус").select_option("active")
+            doctor_card = tracker.locator(".habit-card").filter(has_text=doctor_name)
+            doctor_card.get_by_role("button", name="Изменить").click()
+            edit_dialog = admin.get_by_role("dialog")
+            edit_dialog.get_by_label("Описание (необязательно)").fill(description + " Уточнение.")
+            edit_dialog.get_by_role("button", name="Сохранить", exact=True).click()
+            expect(edit_dialog).not_to_be_visible()
+            expect(tracker.get_by_label("Источник")).to_have_value("doctor")
+            expect(tracker.get_by_label("Статус")).to_have_value("active")
+            expect(doctor_card).to_contain_text("Уточнение.")
+            expect(card).to_contain_text("Активных: 2 · Назначено врачом: 1")
         tracker.get_by_role("button", name="Статистика", exact=True).click()
         expect(tracker.get_by_text("Активность", exact=True)).to_be_visible()
         geometry(admin)
@@ -167,6 +252,17 @@ def run_flow(browser, engine, width):
         client.reload(wait_until="domcontentloaded")
         client.get_by_role("button", name="Привычки", exact=True).click()
         expect(client.get_by_text(doctor_name, exact=True)).to_be_visible()
+        doctor_card = client.locator(".habit-card").filter(has_text=doctor_name)
+        expect(doctor_card).to_contain_text("Назначено врачом")
+        if width == 390:
+            doctor_card.get_by_text("Читать полностью", exact=True).click()
+            expect(doctor_card.get_by_text("Свернуть", exact=True)).to_be_visible()
+            expect(doctor_card.locator("details p")).to_be_visible()
+            expect(doctor_card.locator("details p")).to_contain_text("Уточнение.")
+            capture(client, engine, width, "client-assigned-description")
+            doctor_card.get_by_text("Свернуть", exact=True).click()
+            expect(doctor_card.locator("details p")).not_to_be_visible()
+            expect(doctor_card.get_by_text("Читать полностью", exact=True)).to_be_visible()
         client.get_by_role("button", name="Выполнить: " + doctor_name).click()
         expect(client.get_by_role("button", name="Отменить отметку: " + doctor_name)).to_be_visible()
         client.get_by_role("button", name="Все привычки", exact=True).click()
@@ -183,6 +279,15 @@ def run_flow(browser, engine, width):
         edited.get_by_role("button", name="Архивировать").click()
         client.get_by_role("dialog").get_by_role("button", name="Архивировать").click()
         expect(edited).to_contain_text("В архиве")
+        if width == 390:
+            tracker.get_by_role("button", name="Привычки", exact=True).click()
+            doctor_card = tracker.locator(".habit-card").filter(has_text=doctor_name)
+            doctor_card.get_by_role("button", name="Архивировать").click()
+            admin.get_by_role("dialog").get_by_role("button", name="Архивировать").click()
+            expect(tracker.get_by_label("Источник")).to_have_value("doctor")
+            expect(tracker.get_by_label("Статус")).to_have_value("active")
+            expect(card).to_contain_text("Активных: 0 · Назначено врачом: 0")
+            expect(tracker.get_by_text(doctor_name, exact=True)).to_have_count(0)
     finally:
         context.close()
         admin_context.close()

@@ -2,6 +2,8 @@
   const ui = window.HabitComponents;
   const { el, icon, button, frequencyLabel } = ui;
   let api, listSequence = 0, listOffset = 0, activeQuery = "";
+  let summaryRevision = 0, summaryRequest = 0;
+  const summaryCards = new Map(), dirtySummaries = new Set();
   const states = new WeakMap();
   function clientState(host, id, name) {
     const state = { id, name, date: '', data: null, stats: null, period: '7', source: 'all', status: 'active', sequence: 0, loading: false, error: '' };
@@ -92,9 +94,7 @@
     ui.editDialog(habit, state.data?.today, async payload => {
       await api(endpoint(state) + (habit ? '/' + encodeURIComponent(habit.id) : ''),
         { method: habit ? 'PATCH' : 'POST', body: payload });
-      if (payload.frequency.start_date > state.data.today || (payload.frequency.end_date && payload.frequency.end_date < state.data.today)
-          || (payload.frequency.type === 'once' && payload.frequency.start_date < state.data.today))
-        state.status = 'all';
+      summaryChanged(state.id);
       await refresh(host, state);
     }, habit ? 'Редактировать привычку' : 'Назначить привычку');
   }
@@ -108,6 +108,7 @@
       cancel.disabled = true; confirm.disabled = true; error.textContent = '';
       try {
         await api(endpoint(state) + '/' + encodeURIComponent(habit.id) + '/archive', { method: 'POST' });
+        summaryChanged(state.id);
         modal.close(); await refresh(host, state);
       } catch (failure) { error.textContent = failure.message; }
       finally { cancel.disabled = false; confirm.disabled = false; }
@@ -115,12 +116,56 @@
     actions.append(cancel, confirm); content.append(error, actions); modal = ui.dialog('Архивировать привычку?', content);
   }
   async function history(state, habit) {
-    const content = el('div', 'habit-history-dialog'); content.append(el('p', '', 'Загрузка…'));
+    const content = el('div', 'habit-history-dialog'); content.append(loader('Загрузка истории'));
     ui.dialog(habit.name, content);
     try {
       const data = await api(endpoint(state) + '/stats?period=all&habit_id=' + encodeURIComponent(habit.id));
       content.replaceChildren(ui.statsView(data, () => {}, 'all')); content.querySelector('.habit-period')?.remove();
     } catch (error) { content.replaceChildren(el('p', 'habit-error', error.message)); }
+  }
+  function loader(label) {
+    const item = el('dna-loader'); item.setAttribute('data-surface', 'admin');
+    item.setAttribute('size', 'medium'); item.setAttribute('aria-label', label); return item;
+  }
+  function fillSummary(info, client) {
+    info.replaceChildren(el('strong', '', client.name),
+      el('span', '', 'Активных: ' + client.active_count + ' · Назначено врачом: ' + client.doctor_count),
+      el('span', '', 'За 7 дней: ' + client.progress_7 + '% · За 30 дней: ' + client.progress_30 + '%'));
+  }
+  function summaryChanged(id) {
+    dirtySummaries.add(String(id)); ++summaryRevision;
+    void refreshSummaries();
+  }
+  async function refreshSummaries() {
+    const ids = [...dirtySummaries].filter(id => summaryCards.has(id));
+    if (!ids.length || !listOffset) return;
+    const request = ++summaryRequest, sequence = listSequence, revision = summaryRevision;
+    const query = activeQuery, count = listOffset;
+    try {
+      // Preserve the open tracker and all list pages while refreshing their summaries.
+      const pages = [];
+      for (let offset = 0; offset < count; offset += 100) {
+        const params = new URLSearchParams({ q: query, limit: '100', offset: String(offset) });
+        pages.push(await api('/habits/clients?' + params));
+      }
+      if (request !== summaryRequest || sequence !== listSequence || revision !== summaryRevision) return;
+      const clients = new Map(pages.flatMap(page => page.clients || []).map(client => [String(client.id), client]));
+      for (const id of ids) {
+        const info = summaryCards.get(id), client = clients.get(id);
+        if (info && client) { fillSummary(info, client); dirtySummaries.delete(id); }
+      }
+    } catch (error) {
+      if (request !== summaryRequest || sequence !== listSequence) return;
+      for (const id of ids) {
+        const info = summaryCards.get(id);
+        if (!info) continue;
+        info.querySelector('[data-summary-error]')?.remove();
+        const notice = el('div', 'habit-error'); notice.dataset.summaryError = '';
+        notice.append(el('span', '', 'Не удалось обновить сводку. '),
+          button('Повторить', () => void refreshSummaries(), 'habit-button habit-button--quiet'));
+        info.append(notice);
+      }
+    }
   }
   function mount(host, id, name = '') {
     host.classList.add('habit-tracker');
@@ -145,10 +190,11 @@
     const form = document.querySelector('[data-habit-client-search]');
     const list = document.querySelector('[data-habit-client-list]');
     const detail = document.querySelector('[data-habit-client-detail]');
-    const seq = ++listSequence;
+    const seq = ++listSequence, revision = summaryRevision;
     if (!append) {
       listOffset = 0; activeQuery = String(new FormData(form).get('q') || '');
-      list.replaceChildren(el('p', 'habit-muted', 'Загрузка…')); detail.replaceChildren(); detail.hidden = true;
+      summaryCards.clear();
+      list.replaceChildren(loader('Загрузка списка клиентов')); detail.replaceChildren(); detail.hidden = true;
     } else {
       list.querySelector('[data-habit-load-more]')?.remove();
     }
@@ -160,8 +206,7 @@
       for (const client of data.clients || []) {
         const card = el('article', 'habit-card');
         const info = el('div', 'habit-card__info');
-        info.append(el('strong', '', client.name), el('span', '', 'Активных: ' + client.active_count + ' · Назначено врачом: ' + client.doctor_count),
-          el('span', '', 'За 7 дней: ' + client.progress_7 + '% · За 30 дней: ' + client.progress_30 + '%'));
+        fillSummary(info, client); summaryCards.set(String(client.id), info);
         card.append(info, button('Открыть трекер', () => {
           detail.hidden = false; detail.replaceChildren(); mount(detail, client.id, client.name);
           detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -175,6 +220,7 @@
         const more = button('Показать ещё', () => void loadList(true), 'habit-button habit-button--quiet');
         more.dataset.habitLoadMore = ''; list.append(more);
       }
+      if (revision !== summaryRevision || dirtySummaries.size) void refreshSummaries();
     } catch (error) {
       if (seq === listSequence) {
         if (append) {

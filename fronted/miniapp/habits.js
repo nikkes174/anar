@@ -1,7 +1,7 @@
 (() => {
   const ui = window.HabitComponents;
   const { el, icon, button, addDays, dateLabel, frequencyLabel } = ui;
-  const state = { date: '', data: null, view: 'today', period: '7', stats: null, error: '', loading: false };
+  const state = { date: '', today: '', data: null, view: 'today', period: '7', stats: null, error: '', loading: false };
   let host, api, sequence = 0;
   const pending = new Set();
   function redraw() {
@@ -13,7 +13,12 @@
     host.append(heading);
     const tabs = el('div', 'habit-period');
     for (const [key, label] of [['today', 'По дням'], ['stats', 'Статистика'], ['manage', 'Все привычки']]) {
-      const item = button(label, () => { state.view = key; state.error = ''; if (key === 'stats') void loadStats(); else redraw(); }, 'habit-button habit-button--quiet');
+      const item = button(label, () => {
+        state.view = key; state.error = '';
+        if (key === 'stats') void loadStats();
+        else if (state.loading || !state.data || state.data.date !== state.date) void load();
+        else redraw();
+      }, 'habit-button habit-button--quiet');
       item.setAttribute('aria-pressed', String(state.view === key)); tabs.append(item);
     }
     host.append(tabs);
@@ -25,10 +30,14 @@
     }
     if (state.view === 'stats') {
       if (state.stats) host.append(ui.statsView(state.stats, period => { state.period = period; void loadStats(); }, state.period));
+      else if (state.error) host.append(button('Повторить', () => void loadStats(), 'habit-button habit-button--quiet'));
       return;
     }
     const data = state.data;
-    if (!data) { host.append(button('Повторить', () => void load())); return; }
+    if (!data || data.date !== state.date) {
+      if (state.today) host.append(todayButton());
+      host.append(button('Повторить', () => void load(), 'habit-button habit-button--quiet')); return;
+    }
     if (state.view === 'manage') {
       if (!data.habits.length) host.append(empty('Привычек пока нет.', true));
       for (const habit of data.habits) host.append(card(habit, true));
@@ -39,6 +48,7 @@
     nav.append(button('‹', () => moveWeek(-1), 'habit-arrow'), el('strong', '', dateLabel(state.date, { month: 'long', year: 'numeric' })),
       button('›', () => moveWeek(1), 'habit-arrow'));
     nav.firstChild.setAttribute('aria-label', 'Предыдущая неделя'); nav.lastChild.setAttribute('aria-label', 'Следующая неделя');
+    nav.append(todayButton());
     const strip = el('div', 'habit-week__strip');
     const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
     for (const [index, day] of (data.week || []).entries()) {
@@ -65,6 +75,15 @@
     if (!scheduled.length) host.append(empty(data.habits.length ? 'На этот день ничего не запланировано.' : 'Привычек пока нет.', !data.habits.length));
     for (const habit of scheduled) host.append(card(habit, false));
   }
+  function todayButton() {
+    const item = button('Сегодня', () => {
+      if (!state.today) return;
+      // Ask the server for today again in case midnight passed while the app was open.
+      state.date = ''; void load();
+    }, 'habit-button habit-button--quiet');
+    item.disabled = !state.today;
+    return item;
+  }
   function empty(message, add) {
     const block = el('div', 'habit-empty'); block.append(el('p', '', message));
     if (add) block.append(button('Создать привычку', () => edit(), 'habit-button habit-button--primary'));
@@ -88,6 +107,25 @@
       if (habit.completed) check.append(icon('check'));
       item.append(check);
     }
+    if (habit.description?.trim()) {
+      const description = habit.description.trim();
+      const block = el('div', 'habit-card__description');
+      if (description.length > 140 || description.includes('\n')) {
+        const compact = description.replace(/\s+/g, ' ');
+        const preview = compact.length > 140
+          ? compact.slice(0, 140).replace(/\s+\S*$/, '').trimEnd().replace(/[.,;:!?]+$/, '') + '…' : compact;
+        const excerpt = el('p', '', preview);
+        const details = el('details', 'habit-description-details');
+        const summary = el('summary', '', 'Читать полностью');
+        details.append(summary, el('p', '', description));
+        details.addEventListener('toggle', () => {
+          excerpt.hidden = details.open;
+          summary.textContent = details.open ? 'Свернуть' : 'Читать полностью';
+        });
+        block.append(excerpt, details);
+      } else block.append(el('p', '', description));
+      item.append(block);
+    }
     if (manage) {
       const actions = el('div', 'habit-card__actions');
       if (habit.can_edit && !habit.archived) {
@@ -104,11 +142,15 @@
     state.date = addDays(state.date, amount * 7); void load();
   }
   async function load(preserveError = false) {
-    const id = ++sequence; state.loading = true; if (!preserveError) state.error = ''; redraw();
+    const id = ++sequence;
+    const requested = state.date;
+    if (state.data?.date !== requested) state.data = null;
+    state.loading = true; if (!preserveError) state.error = ''; redraw();
     try {
-      const result = await api('/api/miniapp/habits' + (state.date ? '?date=' + encodeURIComponent(state.date) : ''));
+      const result = await api('/api/miniapp/habits' + (requested ? '?date=' + encodeURIComponent(requested) : ''));
       if (id !== sequence) return;
-      state.data = result; state.date = result.date || result.today;
+      if (requested && result.date !== requested) throw new Error('Не удалось загрузить выбранную дату.');
+      state.data = result; state.today = result.today; state.date = result.date || result.today;
     } catch (error) { if (id === sequence) state.error = error.message || 'Не удалось загрузить привычки.'; }
     finally { if (id === sequence) { state.loading = false; redraw(); } }
   }
@@ -121,6 +163,7 @@
     finally { if (id === sequence) { state.loading = false; redraw(); } }
   }
   async function mark(habit) {
+    if (state.loading || !state.data || state.data.date !== state.date || !state.data.habits.includes(habit)) return;
     const date = state.date, key = habit.id + '/' + date;
     if (pending.has(key)) return;
     pending.add(key); state.error = '';
@@ -170,7 +213,7 @@
   }
   async function habitHistory(habit) {
     const content = el('div', 'habit-history-dialog');
-    content.append(el('p', '', 'Загрузка…'));
+    content.append(loader('miniapp', 'Загрузка истории'));
     const modal = ui.dialog(habit.name, content);
     try {
       const data = await api('/api/miniapp/habits/stats?period=all&habit_id=' + encodeURIComponent(habit.id));
@@ -178,6 +221,10 @@
       content.querySelector('.habit-period')?.remove();
     } catch (error) { content.replaceChildren(el('p', 'habit-error', error.message)); }
     return modal;
+  }
+  function loader(surface, label) {
+    const item = el('dna-loader'); item.setAttribute('data-surface', surface);
+    item.setAttribute('size', 'medium'); item.setAttribute('aria-label', label); return item;
   }
   function mount(target, request) {
     host = target; api = request;

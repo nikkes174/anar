@@ -56,6 +56,12 @@
 .habit-card__info { display: grid; flex: 1 1 100px; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .habit-card__info span { color: var(--habit-muted); font-size: 12px; }
 .habit-card__actions { display: flex; flex-wrap: wrap; width: 100%; gap: 6px; }
+.habit-card__description { flex: 1 0 100%; min-width: 0; color: var(--habit-muted); overflow-wrap: anywhere; }
+.habit-card__description p { margin: 0; white-space: pre-wrap; }
+.habit-description-details summary { display: list-item; min-height: 44px; padding-block: 12px; cursor: pointer; }
+.habit-description-details p { margin-bottom: 4px; }
+.habit-week .habit-week__nav { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }
+.habit-week .habit-week__nav .habit-button { grid-column: 1 / -1; justify-self: end; }
 .habit-check { display: grid; width: 44px; height: 44px; flex: 0 0 44px; place-items: center; border-radius: 50%; background: transparent; }
 .habit-check[aria-pressed="true"] { background: var(--habit-accent); color: var(--habit-accent-ink); }
 .habit-card.is-complete .habit-card__info strong { color: var(--habit-muted); }
