@@ -5,10 +5,19 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.models import AccessGrant, Order, Program, ServiceVersion
+
+
+async def unfinished_accompaniment_order(session: AsyncSession, client_id: int, service_id: int) -> Order | None:
+    """Check under the service row lock held by both order creation paths."""
+    return await session.scalar(select(Order).outerjoin(Program, Program.order_id == Order.id).where(
+        Order.client_id == client_id, Order.service_id == service_id,
+        Order.request_status.in_(("new", "review", "accepted")),
+        func.coalesce(Program.status, Order.service_state).in_(("awaiting_start", "active", "paused")),
+    ).order_by(Order.created_at.desc()).limit(1))
 
 
 async def grant_order_access(session: AsyncSession, order: Order, grant_type: str) -> None:

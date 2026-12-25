@@ -45,7 +45,7 @@ from miniapp.models import (
     TaskTemplate,
     User,
 )
-from miniapp.access import ensure_pending_program, grant_order_access
+from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.jobs import enqueue_job
 from miniapp.schedule import generate_slot_candidates
 
@@ -107,6 +107,44 @@ async def _notify_consultation_change(session: AsyncSession, item: Consultation,
         message = "Запись на консультацию отменена." if action == "canceled" else "Время консультации изменено. Подробности доступны в личном кабинете."
         await enqueue_job(session, job_type="notification", payload={"user_id": item.client_id, "text": message},
                           run_at=_utcnow(), idempotency_key=f"consultation-{action}:{item.id}:{event_id}")
+
+
+async def _locked_consultation(session: AsyncSession, consultation_id: uuid.UUID) -> Consultation | None:
+    # All cancellation paths lock the order before the consultation.
+    order_id = await session.scalar(select(Consultation.order_id).where(Consultation.id == consultation_id))
+    if order_id:
+        await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    return await session.scalar(select(Consultation).where(Consultation.id == consultation_id).with_for_update())
+
+
+async def _cancel_consultation(session: AsyncSession, item: Consultation, admin: AdminUser,
+                               *, reopen_slot: bool | None = None, request_status: str = "canceled") -> None:
+    reservation = await session.get(BookingReservation, item.reservation_id, with_for_update=True) if item.reservation_id else None
+    if reservation and reservation.status in {"booked", "reserved"}:
+        reservation.status, reservation.expires_at = "canceled", None
+        if reopen_slot is not None and reservation.slot_id:
+            slot = await session.get(AvailabilitySlot, reservation.slot_id, with_for_update=True)
+            if slot:
+                slot.status = "free" if reopen_slot else "closed"
+                slot.updated_at = _utcnow()
+    item.status, item.updated_at = "canceled", _utcnow()
+    if item.order_id:
+        order = await session.get(Order, item.order_id, with_for_update=True)
+        if order:
+            order.service_state = "canceled"
+            if order.request_status not in {"rejected", "canceled"}:
+                order.request_status = request_status
+            order.updated_at = _utcnow()
+    session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action="canceled",
+        old_reservation_id=item.reservation_id, detail={"reopen_slot": reopen_slot} if reopen_slot is not None else {}))
+    await session.execute(update(ConsultationChangeRequest).where(
+        ConsultationChangeRequest.consultation_id == item.id, ConsultationChangeRequest.request_type == "cancel",
+        ConsultationChangeRequest.status == "pending",
+    ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
+    await session.execute(update(BackgroundJob).where(BackgroundJob.job_type == "consultation_reminder",
+        BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id),
+    ).values(status="canceled", updated_at=_utcnow()))
+    await _notify_consultation_change(session, item, "canceled", str(item.reservation_id))
 
 
 async def _flush_booking(session: AsyncSession) -> None:
@@ -237,7 +275,7 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     today = now.astimezone(zone).date()
     today_start = datetime.combine(today, time.min, tzinfo=zone).astimezone(timezone.utc)
     today_end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
-    appointments_today = await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status == "scheduled", BookingReservation.starts_at >= today_start, BookingReservation.starts_at < today_end))
+    appointments_today = await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.status == "booked", BookingReservation.starts_at >= today_start, BookingReservation.starts_at < today_end))
     active_programs = await session.scalar(select(func.count(Program.id)).where(Program.status.in_(("active", "paused"))))
     orders_new = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "new"))
     accepted_requests = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "accepted"))
@@ -245,7 +283,7 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     ending_soon = await session.scalar(select(func.count(Program.id)).where(Program.status == "active", Program.ends_on >= today, Program.ends_on <= today + timedelta(days=7)))
     notification_errors = await session.scalar(select(func.count(NotificationDelivery.id)).where(NotificationDelivery.status.in_(("failed", "unknown"))))
     upcoming_rows = (await session.execute(select(Consultation, BookingReservation).join(BookingReservation, BookingReservation.id == Consultation.reservation_id)
-        .where(Consultation.status == "scheduled", BookingReservation.status == "booked", BookingReservation.starts_at >= now)
+        .where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.status == "booked", BookingReservation.starts_at >= now)
         .order_by(BookingReservation.starts_at).limit(10))).all()
     upcoming = []
     for consultation, reservation in upcoming_rows:
@@ -259,7 +297,7 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     return {"new_requests": int(orders_new or 0), "accepted_requests": int(accepted_requests or 0), "appointments_today": int(appointments_today or 0),
             "active_programs": int(active_programs or 0), "overdue_tasks": int(due_tasks or 0), "programs_ending_7_days": int(ending_soon or 0),
             "notification_errors": int(notification_errors or 0),
-            "today_appointments": int(appointments_today or 0), "upcoming_appointments": int(await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status == "scheduled", BookingReservation.starts_at >= now)) or 0),
+            "today_appointments": int(appointments_today or 0), "upcoming_appointments": int(await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.status == "booked", BookingReservation.starts_at >= now)) or 0),
             "free_slots_today": int(free_today or 0), "upcoming": upcoming}
 
 
@@ -328,6 +366,8 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
     if client is None or pair is None:
         raise HTTPException(status_code=404, detail="Клиент или опубликованная услуга не найдены")
     service, version = pair
+    if service.service_type == "accompaniment" and await unfinished_accompaniment_order(session, client.id, service.id):
+        raise HTTPException(status_code=409, detail="У клиента уже есть незавершённая заявка на это сопровождение")
     order_id = uuid.uuid4()
     order = Order(
         id=order_id,
@@ -374,18 +414,10 @@ async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, 
                 await ensure_pending_program(session, order)
     if payload.status in {"rejected", "canceled"}:
         consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
+        if consultation and consultation.status in {"done", "no_show"}:
+            raise HTTPException(status_code=409, detail="Завершённую консультацию нельзя отменить")
         if consultation and consultation.status in {"scheduled", "moved", "awaiting_booking", "time_review"}:
-            reservation = await session.get(BookingReservation, consultation.reservation_id, with_for_update=True) if consultation.reservation_id else None
-            if reservation and reservation.status in {"booked", "reserved"}:
-                reservation.status, reservation.expires_at = "canceled", None
-            consultation.status = "canceled"
-            consultation.updated_at = _utcnow()
-            session.add(ConsultationHistory(consultation_id=consultation.id, actor_admin_id=admin.id,
-                        action="canceled", old_reservation_id=consultation.reservation_id))
-            await session.execute(update(BackgroundJob).where(BackgroundJob.job_type == "consultation_reminder",
-                BackgroundJob.status.in_(("pending", "retry")),
-                BackgroundJob.payload["consultation_id"].astext == str(consultation.id)).values(status="canceled", updated_at=_utcnow()))
-            await _notify_consultation_change(session, consultation, "canceled", str(order.id))
+            await _cancel_consultation(session, consultation, admin, request_status=payload.status)
         program = await session.scalar(select(Program).where(Program.order_id == order.id).with_for_update())
         if program and program.status in {"awaiting_start", "active", "paused"}:
             program.status = "terminated"
@@ -637,33 +669,10 @@ async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: 
     reopen = payload.get("reopen_slot") if isinstance(payload, dict) else None
     if not isinstance(reopen, bool):
         raise HTTPException(status_code=400, detail="Укажите, нужно ли снова открыть время")
-    item = await session.scalar(select(Consultation).where(Consultation.id == consultation_id).with_for_update())
+    item = await _locked_consultation(session, consultation_id)
     if item is None or item.status not in {"scheduled", "moved"}:
         raise HTTPException(status_code=409, detail="Запись уже отменена или изменена")
-    reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == item.reservation_id).with_for_update()) if item.reservation_id else None
-    if reservation:
-        reservation.status = "canceled"
-        reservation.expires_at = None
-        if reservation.slot_id:
-            slot = await session.get(AvailabilitySlot, reservation.slot_id)
-            if slot:
-                slot.status = "free" if reopen else "closed"
-                slot.updated_at = _utcnow()
-    item.status = "canceled"
-    item.updated_at = _utcnow()
-    if item.order_id:
-        order = await session.get(Order, item.order_id)
-        if order:
-            order.service_state = "canceled"
-            order.updated_at = _utcnow()
-    session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action="canceled", old_reservation_id=item.reservation_id, detail={"reopen_slot": reopen}))
-    await session.execute(update(ConsultationChangeRequest).where(
-        ConsultationChangeRequest.consultation_id == item.id,
-        ConsultationChangeRequest.request_type == "cancel",
-        ConsultationChangeRequest.status == "pending",
-    ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
-    await session.execute(update(BackgroundJob).where(BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id)).values(status="canceled", updated_at=_utcnow()))
-    await _notify_consultation_change(session, item, "canceled", str(item.reservation_id))
+    await _cancel_consultation(session, item, admin, reopen_slot=reopen)
     _audit(session, admin, "consultation.cancel", "consultation", str(item.id), {"reopen_slot": reopen})
     await session.commit()
     return {"id": str(item.id), "status": item.status}
@@ -673,33 +682,19 @@ async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: 
 async def update_consultation_status(consultation_id: uuid.UUID, payload: ConsultationStatusPayload,
                                     admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    item = await session.scalar(select(Consultation).where(Consultation.id == consultation_id).with_for_update())
+    item = await _locked_consultation(session, consultation_id)
     if item is None or item.status not in {"scheduled", "moved", "awaiting_booking", "time_review"}:
         raise HTTPException(status_code=409, detail="Запись нельзя изменить в текущем статусе")
     old_reservation_id = item.reservation_id
-    if payload.status == "canceled" and item.reservation_id:
-        reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == item.reservation_id).with_for_update())
-        if reservation and reservation.status in {"booked", "reserved"}:
-            reservation.status = "canceled"
-            reservation.expires_at = None
     if payload.status == "canceled":
-        await session.execute(update(ConsultationChangeRequest).where(
-            ConsultationChangeRequest.consultation_id == item.id,
-            ConsultationChangeRequest.request_type == "cancel",
-            ConsultationChangeRequest.status == "pending",
-        ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
-        await session.execute(update(BackgroundJob).where(BackgroundJob.job_type == "consultation_reminder",
-            BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id)
-        ).values(status="canceled", updated_at=_utcnow()))
-        await _notify_consultation_change(session, item, "canceled", str(old_reservation_id))
-    item.status = payload.status
-    item.updated_at = _utcnow()
-    if item.order_id:
-        order = await session.scalar(select(Order).where(Order.id == item.order_id).with_for_update())
-        if order:
-            order.service_state = payload.status
-            order.updated_at = _utcnow()
-    session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action=payload.status, old_reservation_id=old_reservation_id))
+        await _cancel_consultation(session, item, admin)
+    else:
+        item.status, item.updated_at = payload.status, _utcnow()
+        if item.order_id:
+            order = await session.get(Order, item.order_id, with_for_update=True)
+            if order:
+                order.service_state, order.updated_at = payload.status, _utcnow()
+        session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action=payload.status, old_reservation_id=old_reservation_id))
     _audit(session, admin, "consultation.status", "consultation", str(item.id), {"status": payload.status})
     await session.commit()
     return {"id": str(item.id), "status": item.status}
@@ -709,7 +704,7 @@ async def update_consultation_status(consultation_id: uuid.UUID, payload: Consul
 async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultationPayload,
                            admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    item = await session.scalar(select(Consultation).where(Consultation.id == consultation_id).with_for_update())
+    item = await _locked_consultation(session, consultation_id)
     if item is None or item.status not in {"scheduled", "moved", "awaiting_booking", "time_review"}:
         raise HTTPException(status_code=409, detail="Запись нельзя перенести в текущем статусе")
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update())
@@ -1416,7 +1411,8 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
     cohort_accepted = sum(order.request_status == "accepted" for order in cohort_orders)
     consultation_count = int(await session.scalar(select(func.count(Consultation.id)).join(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
-    ).where(BookingReservation.starts_at >= start_at, BookingReservation.starts_at < end_at)) or 0)
+    ).where(Consultation.status.in_(("scheduled", "moved", "done", "no_show")),
+            BookingReservation.status == "booked", BookingReservation.starts_at >= start_at, BookingReservation.starts_at < end_at)) or 0)
     active_program_count = int(await session.scalar(select(func.count(Program.id)).where(
         Program.status == "active", Program.starts_on <= end, Program.ends_on >= start,
     )) or 0)

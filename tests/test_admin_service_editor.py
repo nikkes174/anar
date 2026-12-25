@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Response
 from sqlalchemy import delete, select
 
-from miniapp.admin import ServicePayload, update_service
+from miniapp.admin import ServicePayload, finish_program, update_service
 from miniapp.booking import CreateOrderPayload, create_order, list_services
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
@@ -87,6 +87,10 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
         old = await self.place_order("synthetic-old-order-key")
         async with self.factory() as session:
             admin = await session.get(AdminUser, self.admin_id)
+            # A second request for the same unfinished accompaniment is now deduplicated.
+            # Complete the first program so the new order represents a renewal.
+            program_id = await session.scalar(select(Program.id).where(Program.order_id == uuid.UUID(old["id"])))
+            await finish_program(program_id, admin, session)
             result = await update_service(self.service_id, self.payload(), admin, session)
             self.assertEqual(result["version"], 2)
             version = await session.scalar(select(ServiceVersion).where(

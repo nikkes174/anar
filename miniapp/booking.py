@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_client
-from miniapp.access import ensure_pending_program, grant_order_access
+from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
 from miniapp.models import (
@@ -261,6 +261,10 @@ async def create_order(
             elif service.service_type == "accompaniment":
                 if payload.slot_id is not None:
                     raise HTTPException(status_code=400, detail="Для сопровождения дата старта согласуется отдельно")
+                existing_request = await unfinished_accompaniment_order(session, user.id, service.id)
+                if existing_request is not None:
+                    response.status_code = 200
+                    return _order_payload(existing_request, reused=True)
                 if version.capacity is not None:
                     current_programs = await session.scalar(
                         select(func.count(Program.id)).join(Order, Order.id == Program.order_id).where(

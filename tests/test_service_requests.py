@@ -6,6 +6,7 @@ import os
 import unittest
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from unittest.mock import AsyncMock, Mock, patch
@@ -15,8 +16,9 @@ from fastapi import HTTPException, Response
 from sqlalchemy import select
 
 from miniapp.admin import (
-    ConsultationStatusPayload, MoveConsultationPayload, StartProgramPayload,
-    move_consultation, start_program, update_consultation_status,
+    ConsultationStatusPayload, MoveConsultationPayload, OrderStatusPayload, StartProgramPayload,
+    dashboard, financials, finish_program, legacy_admin_cancel, move_consultation, start_program,
+    update_consultation_status, update_order_status,
 )
 from miniapp.booking import CreateOrderPayload, create_order
 from miniapp.cabinet import cabinet_materials, download_material
@@ -266,6 +268,121 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 button = call.kwargs["reply_markup"].inline_keyboard[0][0]
                 self.assertEqual((button.text, button.url, button.web_app), ("Открыть диалог", expected_url, None))
             self.assertEqual(len(await self.rows("SELECT id FROM notification_deliveries WHERE job_id=$1 AND status='sent'", job["id"])), 3)
+
+    async def test_all_admin_cancellation_paths_sync_request_reservation_and_statistics(self):
+        starts = (await self.rows("SELECT starts_at FROM availability_slots WHERE id=$1", self.slot_id))[0]["starts_at"]
+        day = starts.date()
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
+        for path, expected_request in (("status", "canceled"), ("legacy", "canceled"),
+                                       ("order", "canceled"), ("reject", "rejected")):
+            with self.subTest(path=path):
+                result, _ = await self.place(key=f"synthetic-cancel-{path}-key")
+                order_id = uuid.UUID(result["id"])
+                row = (await self.rows("SELECT id,reservation_id FROM consultations WHERE order_id=$1", order_id))[0]
+                async with self.factory() as session:
+                    admin = await session.get(AdminUser, self.admin_id)
+                    before = await financials(day, day, admin, session)
+                    if path == "status":
+                        await update_consultation_status(row["id"], ConsultationStatusPayload(status="canceled"), admin, session)
+                    elif path == "legacy":
+                        await legacy_admin_cancel(row["id"], {"reopen_slot": True}, admin, session)
+                    else:
+                        await update_order_status(order_id, OrderStatusPayload(status=expected_request), admin, session)
+                    after = await financials(day, day, admin, session)
+                    summary = await dashboard(request, admin, session)
+                self.assertEqual(after["consultations"], before["consultations"] - 1)
+                self.assertNotIn(str(row["id"]), [item["id"] for item in summary["upcoming"]])
+                state = (await self.rows(
+                    "SELECT o.request_status,o.service_state,o.payment_state,c.status AS consultation_status,"
+                    "r.status AS reservation_status FROM orders o JOIN consultations c ON c.order_id=o.id "
+                    "JOIN booking_reservations r ON r.id=c.reservation_id WHERE o.id=$1", order_id))[0]
+                self.assertEqual(tuple(state.values()), (expected_request, "canceled", "unpaid", "canceled", "canceled"))
+                self.assertEqual(len(await self.rows(
+                    "SELECT id FROM background_jobs WHERE job_type='consultation_reminder' "
+                    "AND payload->>'consultation_id'=$1 AND status IN ('pending','retry')", str(row["id"]))), 0)
+
+    async def test_concurrent_accompaniment_requests_are_unique_and_completed_can_renew(self):
+        results = await asyncio.gather(
+            self.place(service_index=1, slot=False, key="synthetic-accompany-key-one"),
+            self.place(service_index=1, slot=False, key="synthetic-accompany-key-two"),
+            return_exceptions=True,
+        )
+        successful = [result[0] for result in results if isinstance(result, tuple)]
+        rejected = [result for result in results if isinstance(result, HTTPException)]
+        self.assertTrue(successful, results)
+        self.assertEqual(len(successful) + len(rejected), 2, results)
+        self.assertTrue(all(error.status_code == 409 for error in rejected), results)
+        self.assertEqual(len({result["id"] for result in successful}), 1)
+        order_id = uuid.UUID(successful[0]["id"])
+        rows = await self.rows("SELECT id FROM orders WHERE client_id=$1 AND service_id=$2", self.users[0], self.services[1])
+        self.assertEqual([row["id"] for row in rows], [order_id])
+        self.assertEqual(len(await self.rows("SELECT id FROM background_jobs WHERE job_type='admin_service_request' AND payload->>'order_id'=$1", str(order_id))), 1)
+        program = (await self.rows("SELECT id FROM programs WHERE order_id=$1", order_id))[0]["id"]
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            await finish_program(program, admin, session)
+        renewed, _ = await self.place(service_index=1, slot=False, key="synthetic-accompany-renewal")
+        self.assertNotEqual(renewed["id"], str(order_id))
+        self.assertEqual((await self.rows("SELECT status FROM programs WHERE order_id=$1", uuid.UUID(renewed["id"])))[0]["status"], "awaiting_start")
+
+    async def test_admin_notification_uses_clinic_timezone_and_falls_back_without_button(self):
+        from aiogram.exceptions import TelegramBadRequest
+        from aiogram.methods import SendMessage
+        from miniapp.models import AppSetting
+
+        result, _ = await self.place()
+        order_id = uuid.UUID(result["id"])
+        job_id = (await self.rows("SELECT id FROM background_jobs WHERE job_type='admin_service_request' AND payload->>'order_id'=$1", str(order_id)))[0]["id"]
+        job = {"id": job_id, "job_type": "admin_service_request", "payload": {"order_id": str(order_id)}}
+        starts = (await self.rows("SELECT starts_at FROM availability_slots WHERE id=$1", self.slot_id))[0]["starts_at"]
+        async with self.factory() as session:
+            previous = await session.get(AppSetting, "clinic.timezone")
+            saved = dict(previous.setting_value) if previous else None
+            if previous:
+                previous.setting_value = {"name": "Europe/Moscow"}
+            else:
+                session.add(AppSetting(setting_key="clinic.timezone", setting_value={"name": "Europe/Moscow"}))
+            await session.commit()
+        try:
+            bot = Mock()
+            bad_button = TelegramBadRequest(method=SendMessage(chat_id=111111111, text="synthetic"), message="Bad Request: BUTTON_URL_INVALID")
+            bot.send_message = AsyncMock(side_effect=[bad_button, Mock(message_id=11), Mock(message_id=22), Mock(message_id=33)])
+            await execute_job(self.factory, bot, self.settings, job)
+            calls = bot.send_message.await_args_list
+            self.assertEqual([call.args[0] for call in calls], [111111111, 111111111, 222222222, 333333333])
+            self.assertIn("reply_markup", calls[0].kwargs)
+            self.assertIsNone(calls[1].kwargs.get("reply_markup"))
+            self.assertIn("Новая запись на консультацию", calls[1].args[1])
+            self.assertIn("приватност", calls[1].args[1].lower())
+            for call in calls:
+                self.assertIn("Europe/Moscow", call.args[1])
+                self.assertIn(starts.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M"), call.args[1])
+            await execute_job(self.factory, bot, self.settings, job)
+            self.assertEqual(bot.send_message.await_count, 4)
+            self.assertEqual(len(await self.rows("SELECT id FROM notification_deliveries WHERE job_id=$1 AND status='sent'", job_id)), 3)
+            async with self.factory() as session:
+                setting = await session.get(AppSetting, "clinic.timezone")
+                await session.delete(setting)
+                from miniapp.models import NotificationDelivery
+                from sqlalchemy import delete
+                await session.execute(delete(NotificationDelivery).where(NotificationDelivery.job_id == job_id))
+                await session.commit()
+            bot.send_message = AsyncMock(return_value=Mock(message_id=44))
+            await execute_job(self.factory, bot, self.settings, job)
+            for call in bot.send_message.await_args_list:
+                self.assertIn("Asia/Tokyo", call.args[1])
+                self.assertIn(starts.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%H:%M"), call.args[1])
+        finally:
+            async with self.factory() as session:
+                setting = await session.get(AppSetting, "clinic.timezone")
+                if saved is None:
+                    if setting:
+                        await session.delete(setting)
+                elif setting:
+                    setting.setting_value = saved
+                else:
+                    session.add(AppSetting(setting_key="clinic.timezone", setting_value=saved))
+                await session.commit()
 
     async def test_legacy_payment_jobs_do_not_send_or_modify_history(self):
         result, _ = await self.place()

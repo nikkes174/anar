@@ -9,7 +9,7 @@ import asyncpg
 from decimal import Decimal
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -279,7 +279,15 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
         await session.commit()
     try:
         options = {"reply_markup": markup} if markup else {}
-        message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True, **options)
+        try:
+            message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True, **options)
+        except TelegramBadRequest:
+            if markup is None:
+                raise
+            # Telegram explicitly rejected the request, so retrying without the
+            # keyboard cannot duplicate a delivered message.
+            fallback_text = text if "настройки приватности" in text else text + "\n\nКнопка диалога недоступна. Проверьте настройки приватности клиента."
+            message = await bot.send_message(admin_telegram_id, fallback_text, disable_web_page_preview=True)
     except (TelegramRetryAfter, TelegramServerError) as error:
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
@@ -366,7 +374,12 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
             if service.service_type == "consultation":
                 if not consultation or consultation.status != "scheduled" or not reservation or reservation.status != "booked":
                     return
-                zone = ZoneInfo(settings.clinic_timezone)
+                timezone_setting = await session.get(AppSetting, "clinic.timezone")
+                name = timezone_setting.setting_value.get("name") if timezone_setting and isinstance(timezone_setting.setting_value, dict) else None
+                try:
+                    zone = ZoneInfo(name) if isinstance(name, str) and name else ZoneInfo(settings.clinic_timezone)
+                except (ZoneInfoNotFoundError, ValueError):
+                    zone = ZoneInfo(settings.clinic_timezone)
                 start, end = reservation.starts_at.astimezone(zone), reservation.ends_at.astimezone(zone)
                 text = (f"📅 Новая запись на консультацию\n\n{details}Дата: {start:%d.%m.%Y}\n"
                         f"Время: {start:%H:%M}–{end:%H:%M}\nЧасовой пояс: {zone.key}\nСтоимость: {formatted_amount} ₽")
