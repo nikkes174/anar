@@ -35,7 +35,6 @@
         <button type="button" data-console-view="services">Услуги</button>
         <button type="button" data-console-view="programs">Сопровождение</button>
         <button type="button" data-console-view="materials">Материалы</button>
-        <button type="button" data-console-view="payments">Оплаты</button>
         <button type="button" data-console-view="settings">Настройки</button>
         <button type="button" data-console-view="analytics">Аналитика</button>
         <button type="button" data-console-view="audit">Журнал действий</button>
@@ -113,10 +112,10 @@
         </section>
         <section class="admin-view" data-view="orders" hidden>
           <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Заявки и заказы</h2><p class="admin-form-hint">Статус платежа обновляется только после подтверждения ЮKassa.</p></div></div>
+            <div class="admin-panel__heading"><div><h2>Заявки и заказы</h2><p class="admin-form-hint">Управляйте статусами заявок и назначайте время консультаций.</p></div></div>
             <form class="admin-console-toolbar" data-order-search>
               <label class="admin-console-grow">Поиск<input name="q" type="search" maxlength="100" placeholder="ID заказа, имя или username"></label>
-              <label>Статус<select name="status"><option value="">Все</option><option value="new">Новая</option><option value="review">На согласовании</option><option value="accepted">Принята</option><option value="rejected">Отклонена</option><option value="canceled">Отменена</option><option value="unpaid">Не оплачена</option><option value="paid">Оплачена</option></select></label>
+              <label>Статус<select name="status"><option value="">Все</option><option value="new">Новая</option><option value="review">На согласовании</option><option value="accepted">Принята</option><option value="rejected">Отклонена</option><option value="canceled">Отменена</option></select></label>
               <button type="submit" class="admin-button admin-button--primary">Применить</button>
             </form>
             <form class="admin-console-toolbar" data-manual-order>
@@ -151,7 +150,7 @@
         </section>
         <section class="admin-view" data-view="programs" hidden>
           <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Сопровождение</h2><p class="admin-form-hint">Запуск периода не связан автоматически с оплатой.</p></div></div>
+            <div class="admin-panel__heading"><div><h2>Сопровождение</h2><p class="admin-form-hint">Период запускается администратором после согласования условий.</p></div></div>
             <div data-program-list></div>
           </section>
           <section class="admin-panel">
@@ -167,19 +166,6 @@
             <div data-material-list></div>
           </section>
         </section>
-        <section class="admin-view" data-view="payments" hidden>
-          <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Оплаты и возвраты</h2></div></div>
-              <form class="admin-console-toolbar" data-payment-search>
-                <label>Заказ, клиент или ID ЮKassa<input name="q" type="search" maxlength="120"></label>
-                <label>Статус<select name="status"><option value="">Все</option><option value="pending">Ожидает</option><option value="waiting_for_capture">Ожидает подтверждения</option><option value="succeeded">Оплачено</option><option value="canceled">Отменено</option><option value="reconciliation">Сверка</option></select></label>
-                <button type="submit" class="admin-button admin-button--primary">Найти</button>
-              </form>
-            <div data-payment-list></div>
-            <h3 class="admin-console-subtitle">История возвратов</h3>
-            <div data-refund-list></div>
-          </section>
-        </section>
         <section class="admin-view" data-view="settings" hidden>
           <section class="admin-panel">
             <div class="admin-panel__heading"><div><h2>Настройки</h2></div></div>
@@ -193,7 +179,7 @@
         </section>
         <section class="admin-view" data-view="analytics" hidden>
           <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Финансовые показатели</h2><p class="admin-form-hint">Денежный поток — поступления минус подтверждённые возвраты, не прибыль.</p></div></div>
+            <div class="admin-panel__heading"><div><h2>Заявки и записи</h2><p class="admin-form-hint">Статистика за выбранный период.</p></div></div>
             <form class="admin-console-toolbar" data-financials-form>
               <label>С<input name="start" type="date" required></label>
               <label>По<input name="end" type="date" required></label>

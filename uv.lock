@@ -218,7 +218,6 @@ dependencies = [
     { name = "aiogram" },
     { name = "asyncpg" },
     { name = "fastapi" },
-    { name = "httpx" },
     { name = "sqlalchemy", extra = ["asyncio"] },
     { name = "tzdata" },
     { name = "uvicorn" },
@@ -226,6 +225,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "httpx" },
     { name = "playwright" },
 ]
 
@@ -234,14 +234,16 @@ requires-dist = [
     { name = "aiogram", specifier = ">=3.13,<4" },
     { name = "asyncpg", specifier = ">=0.29,<1" },
     { name = "fastapi", specifier = ">=0.115,<1" },
-    { name = "httpx", specifier = ">=0.27,<1" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0,<3" },
     { name = "tzdata", specifier = ">=2025.2" },
     { name = "uvicorn", specifier = ">=0.30,<1" },
 ]
 
 [package.metadata.requires-dev]
-dev = [{ name = "playwright", specifier = ">=1.66.1" }]
+dev = [
+    { name = "httpx", specifier = ">=0.27,<1" },
+    { name = "playwright", specifier = ">=1.66.1" },
+]
 
 [[package]]
 name = "annotated-doc"

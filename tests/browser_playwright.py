@@ -29,7 +29,7 @@ DSN = os.environ.get("MINIAPP_DATABASE_URL", "").replace("postgresql+asyncpg://"
 OUTPUT = Path(os.environ.get("BROWSER_TEST_OUTPUT", "docs/qa/mobile-shell"))
 WIDTHS = (320, 360, 375, 390, 414, 430, 768, 1024, 1440, 1920)
 SECTIONS = ("overview", "schedule", "appointments", "clients", "orders", "consultations", "services",
-            "programs", "materials", "payments", "settings", "analytics", "audit")
+            "programs", "materials", "settings", "analytics", "audit")
 CLINIC = ZoneInfo("Europe/Moscow")
 
 
@@ -406,9 +406,9 @@ def console_forms(page: Page) -> None:
     edit.locator('button[type="submit"]').tap()
     expect(page.locator("[data-material-list] form").filter(has=page.get_by_role("heading", name="Изменённый материал")).locator('[name="title"]')).to_have_value("Изменённый материал")
     navigate_section(page, "settings", mobile=True)
-    ttl = page.locator('[data-settings-form] [name="reservation_ttl_seconds"]')
-    expect(ttl).to_be_visible()
-    ttl.fill(str(int(ttl.input_value()) + 1))
+    zone = page.locator('[data-settings-form] [name="clinic_timezone"]')
+    expect(zone).to_be_visible()
+    zone.fill("Europe/Moscow")
     page.locator('[data-settings-form] button[type="submit"]').tap()
     expect(page.locator('[data-console-notification]')).to_contain_text("Настройки сохранены")
 
@@ -456,6 +456,8 @@ def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
         available.tap()
         expect(page.get_by_text("Тестовая ошибка", exact=False).first).to_be_visible()
         page.unroute("**/api/miniapp/slots?*")
+        booking_day = (datetime.now(CLINIC).date() + timedelta(days=5)).isoformat()
+        available = calendar.locator(f'[data-booking-focus="date-{booking_day}"]')
     available.tap() if mobile else available.click()
     expect(page.locator(".miniapp-slot").first).to_be_visible()
     slot = page.locator(".miniapp-slot").first
@@ -471,9 +473,34 @@ def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
         calendar_screenshot(page, engine, f"client-selected-{width}")
     proceed = page.get_by_role("button", name="Продолжить")
     proceed.tap() if mobile else proceed.click()
-    expect(page.get_by_role("heading", name="Проверьте заказ")).to_be_visible()
+    expect(page.get_by_role("heading", name="Проверьте запись")).to_be_visible()
     assert "1 234,56 ₽" in normalized_money(page.locator(".miniapp-main").inner_text())
     assert not order_requests and count_reservations() == before, "Selection/continue must not reserve a slot"
+    if width == 390:
+        # The explicit confirmation creates a real booking without a payment redirect.
+        page.locator('[name="age_confirmed"]').check()
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/miniapp/orders")) as pending:
+            page.get_by_role("button", name="Подтвердить запись").tap()
+        response = pending.value
+        assert response.status == 201, response.text()
+        order_id = uuid.UUID(response.json()["id"])
+        expect(page.get_by_role("heading", name="Вы успешно записались на консультацию")).to_be_visible()
+        assert count_reservations() == before + 1
+        async def verify():
+            conn = await asyncpg.connect(DSN)
+            try:
+                row = await conn.fetchrow(
+                    "SELECT o.payment_state, c.status AS consultation_status, r.status AS reservation_status "
+                    "FROM orders o JOIN consultations c ON c.order_id=o.id "
+                    "JOIN booking_reservations r ON r.id=c.reservation_id WHERE o.id=$1", order_id)
+                assert tuple(row) == ("unpaid", "scheduled", "booked"), row
+                assert await conn.fetchval("SELECT count(*) FROM consent_acceptances WHERE order_id=$1", order_id) == 0
+                assert await conn.fetchval("SELECT count(*) FROM payment_attempts WHERE order_id=$1", order_id) == 0
+            finally:
+                await conn.close()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(asyncio.run, verify()).result()
+        calendar_screenshot(page, engine, f"client-booking-success-{width}")
     page.remove_listener("request", track_order)
 
 
@@ -587,13 +614,8 @@ def run_engine(browser: Browser, engine: str) -> None:
             screenshot(page, directory, f"schedule-{width}")
             if width in (390, 1440):
                 admin_calendar(page, engine, width, mobile)
-                navigate_section(page, "payments", mobile=mobile)
-                expect(page.locator("[data-payment-list]")).to_contain_text(re.compile(r"1\s234,56\s₽"))
-                expect(page.locator("[data-refund-list]")).to_contain_text(re.compile(r"123,45\s₽"))
-                payment_text = normalized_money(page.locator("[data-payment-list]").inner_text())
-                refund_text = normalized_money(page.locator("[data-refund-list]").inner_text())
-                assert "1 234,56 ₽" in payment_text, payment_text
-                assert "123,45 ₽" in refund_text, refund_text
+                navigate_section(page, "orders", mobile=mobile)
+                expect(page.locator("[data-order-list]")).to_contain_text(re.compile(r"1\s234,56\s₽"))
                 navigate_section(page, "schedule", mobile=mobile)
             if width == 390:
                 interact(page, "[data-sidebar-toggle]", touch=True)
@@ -617,12 +639,13 @@ def main() -> None:
     with sync_playwright() as playwright:
         engines = (os.environ["BROWSER_TEST_ENGINE"],) if os.environ.get("BROWSER_TEST_ENGINE") else ("chromium", "webkit")
         for name in engines:
-            browser = getattr(playwright, name).launch()
+            executable = os.environ.get(f"BROWSER_TEST_{name.upper()}_EXECUTABLE")
+            browser = getattr(playwright, name).launch(executable_path=executable or None)
             try:
                 run_engine(browser, name)
             finally:
                 browser.close()
-    print(f"Playwright Chromium and WebKit passed. Screenshots: {OUTPUT}")
+    print(f"Playwright {', '.join(engines)} passed. Screenshots: {OUTPUT}")
 
 
 if __name__ == "__main__":

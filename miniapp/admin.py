@@ -5,7 +5,6 @@ import hashlib
 from pathlib import Path
 from datetime import date, datetime, time, timedelta, timezone
 from datetime import date as Date
-from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -37,7 +36,6 @@ from miniapp.models import (
     PauseInterval,
     Program,
     Refund,
-    RefundEvent,
     Resource,
     ResourceAssignment,
     Service,
@@ -47,7 +45,7 @@ from miniapp.models import (
     TaskTemplate,
     User,
 )
-from miniapp.payments import YooKassaClient, YooKassaError, _amount_cents, _format_amount
+from miniapp.access import ensure_pending_program, grant_order_access
 from miniapp.jobs import enqueue_job
 from miniapp.schedule import generate_slot_candidates
 
@@ -83,7 +81,7 @@ def _audit(session: AsyncSession, admin: AdminUser, action: str, object_type: st
 
 def _order_data(order: Order) -> dict[str, object]:
     return {"id": str(order.id), "client_id": order.client_id, "service_id": order.service_id, "service_version": order.service_version,
-            "request_status": order.request_status, "payment_status": order.payment_state, "service_status": order.service_state,
+            "request_status": order.request_status, "service_status": order.service_state,
             "amount_cents": order.amount_cents, "currency": order.currency, "source": order.source,
             "created_at": order.created_at.isoformat() if order.created_at else None}
 
@@ -102,6 +100,21 @@ async def _cancel_program_reminders(session: AsyncSession, program_id: uuid.UUID
             BackgroundJob.job_type == "task_reminder",
             BackgroundJob.payload["task_id"].astext.in_([str(task_id) for task_id in task_ids]),
         ).values(status="canceled", updated_at=_utcnow()))
+
+
+async def _notify_consultation_change(session: AsyncSession, item: Consultation, action: str, event_id: str) -> None:
+    if item.client_id is not None:
+        message = "Запись на консультацию отменена." if action == "canceled" else "Время консультации изменено. Подробности доступны в личном кабинете."
+        await enqueue_job(session, job_type="notification", payload={"user_id": item.client_id, "text": message},
+                          run_at=_utcnow(), idempotency_key=f"consultation-{action}:{item.id}:{event_id}")
+
+
+async def _flush_booking(session: AsyncSession) -> None:
+    try:
+        await session.flush()
+    except IntegrityError as error:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Это время уже занято. Обновите расписание") from error
 
 
 async def _enqueue_task_reminder(session: AsyncSession, task: TaskInstance, *, suffix: str) -> None:
@@ -187,10 +200,6 @@ class ResourcePayload(BaseModel):
     published: bool = False
 
 
-class RefundPayload(BaseModel):
-    amount_cents: int = Field(gt=0, le=100_000_000)
-
-
 class DocumentPayload(BaseModel):
     document_key: str = Field(min_length=1, max_length=100, pattern="^[a-z0-9_-]+$")
     version: str = Field(min_length=1, max_length=100)
@@ -200,9 +209,7 @@ class DocumentPayload(BaseModel):
 
 
 class SettingsPayload(BaseModel):
-    booking_allow_without_slot: bool | None = None
     clinic_timezone: str | None = Field(default=None, min_length=1, max_length=100)
-    reservation_ttl_seconds: int | None = Field(default=None, ge=60, le=3600)
     clinic_contacts: dict[str, str] | None = None
     notification_templates: dict[str, str] | None = None
 
@@ -233,7 +240,7 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     appointments_today = await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status == "scheduled", BookingReservation.starts_at >= today_start, BookingReservation.starts_at < today_end))
     active_programs = await session.scalar(select(func.count(Program.id)).where(Program.status.in_(("active", "paused"))))
     orders_new = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "new"))
-    paid_orders = await session.scalar(select(func.count(Order.id)).where(Order.payment_state.in_(("paid", "partial_refund"))))
+    accepted_requests = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "accepted"))
     due_tasks = await session.scalar(select(func.count(TaskInstance.id)).where(TaskInstance.due_at <= now, TaskInstance.status == "pending"))
     ending_soon = await session.scalar(select(func.count(Program.id)).where(Program.status == "active", Program.ends_on >= today, Program.ends_on <= today + timedelta(days=7)))
     notification_errors = await session.scalar(select(func.count(NotificationDelivery.id)).where(NotificationDelivery.status.in_(("failed", "unknown"))))
@@ -249,7 +256,7 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     free_today = await session.scalar(select(func.count(AvailabilitySlot.id)).where(AvailabilitySlot.status == "free",
         AvailabilitySlot.starts_at >= today_start, AvailabilitySlot.starts_at < today_end, AvailabilitySlot.starts_at > now,
         ~select(BookingReservation.id).where(BookingReservation.status.in_(("reserved", "booked")), BookingReservation.starts_at < AvailabilitySlot.ends_at, BookingReservation.ends_at > AvailabilitySlot.starts_at).exists()))
-    return {"new_requests": int(orders_new or 0), "paid_orders": int(paid_orders or 0), "appointments_today": int(appointments_today or 0),
+    return {"new_requests": int(orders_new or 0), "accepted_requests": int(accepted_requests or 0), "appointments_today": int(appointments_today or 0),
             "active_programs": int(active_programs or 0), "overdue_tasks": int(due_tasks or 0), "programs_ending_7_days": int(ending_soon or 0),
             "notification_errors": int(notification_errors or 0),
             "today_appointments": int(appointments_today or 0), "upcoming_appointments": int(await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status == "scheduled", BookingReservation.starts_at >= now)) or 0),
@@ -280,18 +287,11 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     consultations = (await session.execute(select(Consultation, BookingReservation).join(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
     ).where(Consultation.client_id == client_id).order_by(BookingReservation.starts_at.desc()).limit(100))).all()
-    order_ids = [order.id for order in orders]
-    payments = (await session.scalars(select(PaymentAttempt).where(PaymentAttempt.order_id.in_(order_ids)).order_by(PaymentAttempt.created_at.desc()))).all() if order_ids else []
-    refunds = (await session.scalars(select(Refund).where(Refund.order_id.in_(order_ids)).order_by(Refund.created_at.desc()))).all() if order_ids else []
     program_ids = [program.id for program in programs]
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at))).all() if program_ids else []
     return {"client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
                         "last_name": user.last_name, "timezone": user.timezone, "notifications_enabled": user.notifications_enabled},
             "orders": [_order_data(order) for order in orders],
-            "payments": [{"id": str(item.id), "order_id": str(item.order_id), "provider_payment_id": item.provider_payment_id, "status": item.status,
-                          "amount_cents": item.amount_cents, "currency": item.currency, "created_at": item.created_at.isoformat()} for item in payments],
-            "refunds": [{"id": str(item.id), "order_id": str(item.order_id), "status": item.status, "amount_cents": item.amount_cents,
-                         "currency": item.currency, "created_at": item.created_at.isoformat()} for item in refunds],
             "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat(),
                                "ends_at": reservation.ends_at.isoformat(), "patient_name": item.patient_name, "contact_phone": item.contact_phone}
                               for item, reservation in consultations],
@@ -305,7 +305,7 @@ async def orders(status: str | None = Query(default=None, max_length=40), q: str
     _owner(admin)
     query = select(Order)
     if status:
-        query = query.where(or_(Order.payment_state == status, Order.request_status == status, Order.service_state == status))
+        query = query.where(or_(Order.request_status == status, Order.service_state == status))
     if q:
         try:
             query = query.where(Order.id == uuid.UUID(q))
@@ -337,7 +337,7 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
         source="admin",
         request_status="new",
         payment_state="unpaid",
-        service_state="awaiting_booking",
+        service_state="awaiting_start" if service.service_type == "accompaniment" else "awaiting_booking",
         amount_cents=version.price_cents,
         currency=version.currency,
         terms_version=version.terms_version,
@@ -346,6 +346,10 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
         request_fingerprint=hashlib.sha256(f"admin:{admin.id}:{order_id}".encode()).hexdigest(),
     )
     session.add(order)
+    await session.flush()
+    await grant_order_access(session, order, "cabinet")
+    if service.service_type == "accompaniment":
+        await ensure_pending_program(session, order)
     _audit(session, admin, "order.manual_create", "order", str(order.id), {"client_id": client.id, "service_id": service.id})
     await session.commit()
     return _order_data(order)
@@ -357,11 +361,42 @@ async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, 
     order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(status_code=404, detail="Заявка не найдена")
-    if payload.status == "accepted" and order.payment_state != "paid":
-        raise HTTPException(status_code=409, detail="Нельзя принять неоплаченный заказ")
-    if payload.status == "canceled" and order.payment_state in {"paid", "partial_refund"}:
-        raise HTTPException(status_code=409, detail="Сначала обработайте возврат через ЮKassa")
     before = order.request_status
+    if before == payload.status:
+        return _order_data(order)
+    if before in {"rejected", "canceled"}:
+        raise HTTPException(status_code=409, detail="Заявка уже закрыта")
+    if payload.status == "accepted":
+        service = await session.get(Service, order.service_id)
+        if order.client_id:
+            await grant_order_access(session, order, "cabinet")
+            if service and service.service_type == "accompaniment":
+                await ensure_pending_program(session, order)
+    if payload.status in {"rejected", "canceled"}:
+        consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
+        if consultation and consultation.status in {"scheduled", "moved", "awaiting_booking", "time_review"}:
+            reservation = await session.get(BookingReservation, consultation.reservation_id, with_for_update=True) if consultation.reservation_id else None
+            if reservation and reservation.status in {"booked", "reserved"}:
+                reservation.status, reservation.expires_at = "canceled", None
+            consultation.status = "canceled"
+            consultation.updated_at = _utcnow()
+            session.add(ConsultationHistory(consultation_id=consultation.id, actor_admin_id=admin.id,
+                        action="canceled", old_reservation_id=consultation.reservation_id))
+            await session.execute(update(BackgroundJob).where(BackgroundJob.job_type == "consultation_reminder",
+                BackgroundJob.status.in_(("pending", "retry")),
+                BackgroundJob.payload["consultation_id"].astext == str(consultation.id)).values(status="canceled", updated_at=_utcnow()))
+            await _notify_consultation_change(session, consultation, "canceled", str(order.id))
+        program = await session.scalar(select(Program).where(Program.order_id == order.id).with_for_update())
+        if program and program.status in {"awaiting_start", "active", "paused"}:
+            program.status = "terminated"
+            program.updated_at = _utcnow()
+            await _cancel_program_reminders(session, program.id)
+            await session.execute(update(AccessGrant).where(AccessGrant.order_id == order.id,
+                AccessGrant.grant_type == "accompaniment").values(status="revoked", revoked_at=_utcnow()))
+        if program and program.status == "terminated":
+            order.service_state = "terminated"
+        else:
+            order.service_state = "canceled"
     order.request_status = payload.status
     order.assigned_admin_id = admin.id
     order.updated_at = _utcnow()
@@ -412,8 +447,8 @@ async def schedule(request: Request, start: date = Query(alias="from"), end: dat
 async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
-    if order is None or order.payment_state not in {"paid", "partial_refund"}:
-        raise HTTPException(status_code=409, detail="Заказ не найден или не оплачен")
+    if order is None or order.client_id is None or order.request_status in {"canceled", "rejected"}:
+        raise HTTPException(status_code=409, detail="Заявка не найдена или отменена")
     service = await session.get(Service, order.service_id)
     if service is None or service.service_type != "consultation":
         raise HTTPException(status_code=409, detail="Заказ не относится к консультации")
@@ -422,6 +457,11 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
         raise HTTPException(status_code=409, detail="Свободное время не найдено")
     consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
     old_reservation_id = consultation.reservation_id if consultation is not None else None
+    await session.execute(update(BookingReservation).where(
+        BookingReservation.specialist_id == slot.specialist_id, BookingReservation.status == "reserved",
+        BookingReservation.expires_at <= _utcnow(), BookingReservation.starts_at < slot.ends_at,
+        BookingReservation.ends_at > slot.starts_at,
+    ).values(status="released", expires_at=None))
     overlap_query = select(BookingReservation.id).where(
         BookingReservation.specialist_id == slot.specialist_id,
         BookingReservation.status.in_(("reserved", "booked")),
@@ -450,7 +490,9 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     reservation = BookingReservation(id=uuid.uuid4(), slot_id=slot.id, order_id=order.id, client_id=order.client_id,
         specialist_id=slot.specialist_id, starts_at=slot.starts_at, ends_at=slot.ends_at, status="booked", source="telegram")
     session.add(reservation)
-    await session.flush()
+    await _flush_booking(session)
+    await grant_order_access(session, order, "cabinet")
+    await grant_order_access(session, order, "consultation")
     if consultation is None:
         consultation = Consultation(id=uuid.uuid4(), order_id=order.id, reservation_id=reservation.id, client_id=order.client_id,
                                     status="scheduled", meeting_instructions=payload.meeting_instructions.strip(), source="telegram")
@@ -465,6 +507,8 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     order.service_state = "scheduled"
     order.request_status = "accepted"
     order.updated_at = _utcnow()
+    if old_reservation_id is not None:
+        await _notify_consultation_change(session, consultation, "moved", str(reservation.id))
     for hours_before in (24, 1):
         run_at = reservation.starts_at - timedelta(hours=hours_before)
         if run_at > _utcnow():
@@ -619,6 +663,7 @@ async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: 
         ConsultationChangeRequest.status == "pending",
     ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
     await session.execute(update(BackgroundJob).where(BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id)).values(status="canceled", updated_at=_utcnow()))
+    await _notify_consultation_change(session, item, "canceled", str(item.reservation_id))
     _audit(session, admin, "consultation.cancel", "consultation", str(item.id), {"reopen_slot": reopen})
     await session.commit()
     return {"id": str(item.id), "status": item.status}
@@ -643,6 +688,10 @@ async def update_consultation_status(consultation_id: uuid.UUID, payload: Consul
             ConsultationChangeRequest.request_type == "cancel",
             ConsultationChangeRequest.status == "pending",
         ).values(status="approved", reviewed_by_admin_id=admin.id, reviewed_at=_utcnow()))
+        await session.execute(update(BackgroundJob).where(BackgroundJob.job_type == "consultation_reminder",
+            BackgroundJob.status.in_(("pending", "retry")), BackgroundJob.payload["consultation_id"].astext == str(item.id)
+        ).values(status="canceled", updated_at=_utcnow()))
+        await _notify_consultation_change(session, item, "canceled", str(old_reservation_id))
     item.status = payload.status
     item.updated_at = _utcnow()
     if item.order_id:
@@ -687,7 +736,7 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
     new_reservation = BookingReservation(id=uuid.uuid4(), slot_id=slot.id, order_id=item.order_id, client_id=item.client_id,
         specialist_id=slot.specialist_id, starts_at=slot.starts_at, ends_at=slot.ends_at, status="booked", source=item.source)
     session.add(new_reservation)
-    await session.flush()
+    await _flush_booking(session)
     item.reservation_id = new_reservation.id
     item.status = "scheduled"
     if payload.meeting_instructions is not None:
@@ -706,6 +755,7 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
         if run_at > _utcnow():
             await enqueue_job(session, job_type="consultation_reminder", payload={"consultation_id": str(item.id), "hours_before": hours},
                               run_at=run_at, idempotency_key=f"consultation-reminder:{item.id}:{new_reservation.id}:{hours}")
+    await _notify_consultation_change(session, item, "moved", str(new_reservation.id))
     if item.order_id:
         order = await session.get(Order, item.order_id)
         if order:
@@ -849,9 +899,7 @@ async def admin_settings(admin: AdminUser = Depends(current_admin), session: Asy
     _owner(admin)
     rows = (await session.scalars(select(AppSetting))).all()
     values = {item.setting_key: item.setting_value for item in rows}
-    return {"booking_allow_without_slot": bool(values.get("booking.allow_without_slot", {}).get("enabled", False)),
-            "clinic_timezone": values.get("clinic.timezone", {}).get("name", "Europe/Moscow"),
-            "reservation_ttl_seconds": int(values.get("booking.reservation_ttl_seconds", {}).get("value", 900)),
+    return {"clinic_timezone": values.get("clinic.timezone", {}).get("name", "Europe/Moscow"),
             "clinic_contacts": values.get("clinic.contacts", {}),
             "notification_templates": values.get("notification.templates", {})}
 
@@ -873,12 +921,8 @@ async def update_settings(payload: SettingsPayload, admin: AdminUser = Depends(r
         if set(payload.notification_templates) - allowed_templates or any(not isinstance(value, str) or len(value) > 500 for value in payload.notification_templates.values()):
             raise HTTPException(status_code=400, detail="Некорректные шаблоны уведомлений")
     updates: dict[str, dict[str, object]] = {}
-    if payload.booking_allow_without_slot is not None:
-        updates["booking.allow_without_slot"] = {"enabled": payload.booking_allow_without_slot}
     if payload.clinic_timezone is not None:
         updates["clinic.timezone"] = {"name": payload.clinic_timezone}
-    if payload.reservation_ttl_seconds is not None:
-        updates["booking.reservation_ttl_seconds"] = {"value": payload.reservation_ttl_seconds}
     if payload.clinic_contacts is not None:
         updates["clinic.contacts"] = {key: value.strip() for key, value in payload.clinic_contacts.items()}
     if payload.notification_templates is not None:
@@ -949,7 +993,12 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload, adm
     program.updated_at = _utcnow()
     order = await session.get(Order, program.order_id)
     if order is not None:
+        if order.request_status in {"rejected", "canceled"}:
+            raise HTTPException(status_code=409, detail="Заявка закрыта")
+        await grant_order_access(session, order, "cabinet")
+        await grant_order_access(session, order, "accompaniment")
         order.service_state = "active"
+        order.request_status = "accepted"
         order.updated_at = _utcnow()
     templates = (await session.scalars(select(TaskTemplate).where(TaskTemplate.active.is_(True)).order_by(TaskTemplate.due_offset_days))).all()
     for template in templates:
@@ -963,7 +1012,7 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload, adm
             if recurrence <= 0:
                 break
             due += timedelta(days=recurrence)
-    user = await session.get(User, program.client_id)
+    user = await session.scalar(select(User).where(User.id == program.client_id).with_for_update())
     if user is not None:
         zone = _zone(user.timezone)
         program.next_review_at = datetime.combine(payload.starts_on + timedelta(days=6), time(hour=10), tzinfo=zone).astimezone(timezone.utc)
@@ -1314,121 +1363,6 @@ async def assign_material(resource_id: uuid.UUID, client_id: int, admin: AdminUs
     return {"id": str(assignment.id), "reused": False}
 
 
-@router.get("/payments")
-async def payments(status: str | None = Query(default=None, max_length=40), q: str = Query(default="", max_length=120),
-                   limit: int = Query(default=100, ge=1, le=500), admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    query = select(PaymentAttempt, Order).join(Order, Order.id == PaymentAttempt.order_id)
-    if status:
-        query = query.where(PaymentAttempt.status == status)
-    if q.strip():
-        term = q.strip()
-        try:
-            identity = uuid.UUID(term)
-            query = query.where(or_(PaymentAttempt.id == identity, Order.id == identity))
-        except ValueError:
-            query = query.join(User, User.id == Order.client_id, isouter=True).where(or_(
-                PaymentAttempt.provider_payment_id.ilike(f"%{term}%"),
-                User.username.ilike(f"%{term}%"), User.first_name.ilike(f"%{term}%"), User.last_name.ilike(f"%{term}%"),
-                Order.client_id == int(term) if term.isdigit() else text("false"),
-            ))
-    rows = (await session.execute(query.order_by(PaymentAttempt.created_at.desc()).limit(limit))).all()
-    return {"payments": [{"id": str(payment.id), "order": _order_data(order), "provider_payment_id": payment.provider_payment_id, "status": payment.status,
-                          "amount_cents": payment.amount_cents, "currency": payment.currency, "created_at": payment.created_at.isoformat()} for payment, order in rows]}
-
-
-@router.get("/refunds")
-async def list_refunds(status: str | None = Query(default=None, max_length=40), limit: int = Query(default=100, ge=1, le=500),
-                       admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    query = select(Refund)
-    if status:
-        query = query.where(Refund.status == status)
-    rows = (await session.scalars(query.order_by(Refund.created_at.desc()).limit(limit))).all()
-    return {"refunds": [{"id": str(refund.id), "order_id": str(refund.order_id), "payment_attempt_id": str(refund.payment_attempt_id),
-                         "provider_refund_id": refund.provider_refund_id, "status": refund.status, "amount_cents": refund.amount_cents,
-                         "currency": refund.currency, "created_at": refund.created_at.isoformat()} for refund in rows]}
-
-
-@router.post("/payments/{attempt_id}/reconcile")
-async def reconcile_payment(attempt_id: uuid.UUID, request: Request, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, str]:
-    _owner(admin)
-    attempt = await session.get(PaymentAttempt, attempt_id)
-    if not attempt or not attempt.provider_payment_id:
-        raise HTTPException(status_code=404, detail="Попытка оплаты не найдена")
-    from miniapp.payments import verify_and_apply_payment
-
-    status = await verify_and_apply_payment(request.app.state.settings, session, attempt.id, "admin.reconciliation")
-    _audit(session, admin, "payment.reconcile", "payment_attempt", str(attempt.id), {"status": status})
-    await session.commit()
-    return {"status": status}
-
-
-@router.post("/orders/{order_id}/refunds", status_code=201)
-async def create_refund(order_id: uuid.UUID, payload: RefundPayload, request: Request, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    await session.commit()
-    try:
-        async with session.begin():
-            order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
-            if not order or order.payment_state not in {"paid", "partial_refund"}:
-                raise HTTPException(status_code=409, detail="Заказ не оплачен или уже полностью возвращён")
-            attempt = await session.scalar(select(PaymentAttempt).where(PaymentAttempt.order_id == order.id, PaymentAttempt.status == "succeeded").order_by(PaymentAttempt.created_at.desc()).limit(1))
-            if not attempt or not attempt.provider_payment_id:
-                raise HTTPException(status_code=409, detail="Подтверждённый платёж не найден")
-            refunded = await session.scalar(select(func.coalesce(func.sum(Refund.amount_cents), 0)).where(Refund.order_id == order.id, Refund.status.in_(("creating", "pending", "reconciliation", "succeeded"))))
-            if payload.amount_cents + int(refunded or 0) > order.amount_cents:
-                raise HTTPException(status_code=400, detail="Сумма возвратов превышает оплату")
-            refund = Refund(order_id=order.id, payment_attempt_id=attempt.id, idempotence_key=uuid.uuid4(), amount_cents=payload.amount_cents,
-                            currency=order.currency, status="creating", created_by_admin_id=admin.id)
-            session.add(refund)
-            await session.flush()
-            refund_id, key, payment_id, currency = refund.id, refund.idempotence_key, attempt.provider_payment_id, order.currency
-            await enqueue_job(session, job_type="refund_reconcile", payload={"refund_id": str(refund.id)}, run_at=_utcnow() + timedelta(minutes=2),
-                              idempotency_key=f"refund-reconcile:{refund.id}:initial")
-    except IntegrityError as error:
-        await session.rollback()
-        raise HTTPException(status_code=409, detail="Возврат уже создан") from error
-    settings = request.app.state.settings
-    try:
-        provider = YooKassaClient(settings)
-        result = await provider.create_refund(payment_id=payment_id, amount_cents=payload.amount_cents, order_id=order_id, idempotence_key=key)
-        if _amount_cents(result.get("amount", {}).get("value")) != payload.amount_cents or result.get("amount", {}).get("currency") != currency:
-            raise YooKassaError("Сумма возврата провайдера не совпадает")
-        provider_refund_id = result.get("id")
-        if not provider_refund_id:
-            raise YooKassaError("ЮKassa не вернула идентификатор возврата")
-    except (YooKassaError, ValueError) as error:
-        async with session.begin():
-            refund = await session.scalar(select(Refund).where(Refund.id == refund_id).with_for_update())
-            if refund:
-                refund.status = "reconciliation"
-                await enqueue_job(session, job_type="refund_reconcile", payload={"refund_id": str(refund.id)}, run_at=_utcnow() + timedelta(minutes=1),
-                                  idempotency_key=f"refund-reconcile:{refund.id}:1")
-                _audit(session, admin, "payment.refund.reconciliation", "refund", str(refund.id), {"error": type(error).__name__})
-        raise HTTPException(status_code=503, detail="Состояние возврата будет сверено повторно") from error
-    async with session.begin():
-        refund = await session.scalar(select(Refund).where(Refund.id == refund_id).with_for_update())
-        if refund is None:
-            raise HTTPException(status_code=404, detail="Возврат не найден")
-        refund.provider_refund_id = str(provider_refund_id)
-        refund.status = "reconciliation"
-        refund.updated_at = _utcnow()
-        _audit(session, admin, "payment.refund.create", "refund", str(refund.id), {"status": "reconciliation", "amount_cents": refund.amount_cents})
-    from miniapp.payments import verify_and_apply_refund
-
-    try:
-        status = await verify_and_apply_refund(request.app.state.settings, session, refund_id, "admin.refund.create")
-    except HTTPException:
-        async with session.begin():
-            await enqueue_job(session, job_type="refund_reconcile", payload={"refund_id": str(refund_id)}, run_at=_utcnow() + timedelta(minutes=2),
-                              idempotency_key=f"refund-reconcile:{refund_id}:2")
-        raise
-    refund = await session.get(Refund, refund_id)
-    status = refund.status if refund else status
-    return {"id": str(refund_id), "provider_refund_id": str(provider_refund_id), "status": status}
-
-
 @router.get("/documents")
 async def admin_documents(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
@@ -1479,7 +1413,7 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
         .join(PaymentAttempt, PaymentAttempt.order_id == Order.id).join(PaymentEvent, PaymentEvent.payment_attempt_id == PaymentAttempt.id)
         .where(*successful_events)) or 0)
     cohort_orders = (await session.scalars(select(Order).where(Order.created_at >= start_at, Order.created_at < end_at))).all()
-    cohort_paid = sum(order.payment_state in {"paid", "partial_refund", "refunded"} for order in cohort_orders)
+    cohort_accepted = sum(order.request_status == "accepted" for order in cohort_orders)
     consultation_count = int(await session.scalar(select(func.count(Consultation.id)).join(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
     ).where(BookingReservation.starts_at >= start_at, BookingReservation.starts_at < end_at)) or 0)
@@ -1500,7 +1434,7 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
     attribution_source = func.coalesce(Order.source_attribution, User.first_source, Order.source, "unknown")
     attribution_rows = (await session.execute(select(
         attribution_source,
-        func.count(func.distinct(Order.id)), func.coalesce(func.sum(Order.amount_cents), 0),
+        func.count(func.distinct(Order.id)),
     ).join(User, User.id == Order.client_id, isouter=True).where(
         Order.created_at >= start_at, Order.created_at < end_at,
     ).group_by(attribution_source).order_by(func.count(Order.id).desc()))).all()
@@ -1514,9 +1448,9 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
             "cash_flow_cents": int(receipts or 0) - int(refunds or 0), "requests": request_count,
             "paid_orders": paid_order_count, "consultations": consultation_count,
             "active_programs": active_program_count, "completed_programs": completed_program_count,
-            "renewals": renewal_count, "conversion_percent": round(cohort_paid * 100 / len(cohort_orders), 2) if cohort_orders else 0,
+            "renewals": renewal_count, "conversion_percent": round(cohort_accepted * 100 / len(cohort_orders), 2) if cohort_orders else 0,
             "service_receipts": [{"service_type": kind, "amount_cents": int(amount or 0)} for kind, amount in service_rows],
-            "attribution": [{"source": source, "orders": int(count), "amount_cents": int(amount or 0)} for source, count, amount in attribution_rows]}
+            "attribution": [{"source": source, "orders": int(count)} for source, count in attribution_rows]}
 
 
 @router.get("/orders/export.csv")
@@ -1525,18 +1459,15 @@ async def export_orders(start: date, end: date, admin: AdminUser = Depends(curre
     if end < start or (end - start).days > 366:
         raise HTTPException(status_code=400, detail="Диапазон должен быть не больше года")
     rows = (await session.scalars(select(Order).where(Order.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc), Order.created_at < datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc)).order_by(Order.created_at))).all()
-    refund_totals = dict((await session.execute(select(Refund.order_id, func.sum(Refund.amount_cents)).where(
-        Refund.status == "succeeded", Refund.order_id.in_([order.id for order in rows]),
-    ).group_by(Refund.order_id))).all()) if rows else {}
     import csv
     import io
     from fastapi.responses import StreamingResponse
 
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["created_at", "order_id", "client_id", "service_id", "request_status", "payment_status", "service_status", "amount_cents", "refunded_cents", "currency", "source", "source_attribution"])
+    writer.writerow(["created_at", "order_id", "client_id", "service_id", "request_status", "service_status", "amount_cents", "currency", "source", "source_attribution"])
     for order in rows:
-        writer.writerow([order.created_at.isoformat(), str(order.id), order.client_id, order.service_id, order.request_status, order.payment_state, order.service_state, order.amount_cents, int(refund_totals.get(order.id) or 0), order.currency, order.source, order.source_attribution or ""])
+        writer.writerow([order.created_at.isoformat(), str(order.id), order.client_id, order.service_id, order.request_status, order.service_state, order.amount_cents, order.currency, order.source, order.source_attribution or ""])
     _audit(session, admin, "orders.export", "orders", f"{start.isoformat()}:{end.isoformat()}")
     await session.commit()
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=orders.csv"})

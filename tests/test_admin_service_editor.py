@@ -11,12 +11,12 @@ from fastapi import HTTPException, Response
 from sqlalchemy import delete, select
 
 from miniapp.admin import ServicePayload, update_service
-from miniapp.booking import ConsentSelection, CreateOrderPayload, create_order, list_services
+from miniapp.booking import CreateOrderPayload, create_order, list_services
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.migrate import apply_migrations
 from miniapp.models import (
-    AdminUser, AuditLog, ConsentAcceptance, ConsentVersion, Order, RateLimit,
+    AccessGrant, AdminUser, AuditLog, BackgroundJob, Order, Program, RateLimit,
     Service, ServiceVersion, User,
 )
 
@@ -37,33 +37,32 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
         settings = CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": self.database_url})
         self.engine = create_engine(settings)
         self.factory = create_session_factory(self.engine)
-        self.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-            settings=SimpleNamespace(reservation_ttl_seconds=900))))
+        self.request = SimpleNamespace()
         suffix = uuid.uuid4().hex
         async with self.factory() as session:
             admin = AdminUser(username=f"service-test-{suffix}", password_hash="synthetic", role="owner")
             user = User(first_name="Synthetic")
-            document = ConsentVersion(document_key=f"service-test-{suffix}", version="test-v1",
-                                      title="Synthetic consent", url="https://example.test/consent", published=True)
             service = Service(slug=f"service-test-{suffix}", service_type="accompaniment", current_version=1, published=True)
-            session.add_all([admin, user, document, service])
+            session.add_all([admin, user, service])
             await session.flush()
             session.add(ServiceVersion(service_id=service.id, version=1, title="Synthetic service", description="Test",
                                        price_cents=10001, currency="RUB", terms_version="test-terms",
                                        duration_days=30, consultation_minutes=500, capacity=None, published=True))
             await session.commit()
-            self.admin_id, self.user_id, self.service_id, self.document_id = admin.id, user.id, service.id, document.id
+            self.admin_id, self.user_id, self.service_id = admin.id, user.id, service.id
 
     async def asyncTearDown(self) -> None:
         try:
             async with self.factory() as session:
                 order_ids = select(Order.id).where(Order.service_id == self.service_id)
-                await session.execute(delete(ConsentAcceptance).where(ConsentAcceptance.order_id.in_(order_ids)))
+                ids = [str(value) for value in (await session.scalars(order_ids)).all()]
+                await session.execute(delete(BackgroundJob).where(BackgroundJob.payload["order_id"].astext.in_(ids)))
+                await session.execute(delete(Program).where(Program.order_id.in_(order_ids)))
+                await session.execute(delete(AccessGrant).where(AccessGrant.order_id.in_(order_ids)))
                 await session.execute(delete(Order).where(Order.service_id == self.service_id))
                 await session.execute(delete(AuditLog).where(AuditLog.admin_id == self.admin_id))
                 await session.execute(delete(ServiceVersion).where(ServiceVersion.service_id == self.service_id))
                 await session.execute(delete(Service).where(Service.id == self.service_id))
-                await session.execute(delete(ConsentVersion).where(ConsentVersion.id == self.document_id))
                 await session.execute(delete(User).where(User.id == self.user_id))
                 await session.execute(delete(AdminUser).where(AdminUser.id == self.admin_id))
                 key = hashlib.sha256(f"miniapp-order:{self.user_id}".encode()).hexdigest()
@@ -81,9 +80,7 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
     async def place_order(self, key: str) -> dict:
         async with self.factory() as session:
             user = await session.get(User, self.user_id)
-            documents = (await session.scalars(select(ConsentVersion).where(ConsentVersion.published.is_(True)))).all()
-            payload = CreateOrderPayload(service_id=self.service_id, timezone="Europe/Moscow", age_confirmed=True,
-                                        consents=[ConsentSelection(document_id=d.id, version=d.version) for d in documents])
+            payload = CreateOrderPayload(service_id=self.service_id, timezone="Europe/Moscow", age_confirmed=True)
             return await create_order(payload, self.request, Response(), user, session, key)
 
     async def test_new_orders_use_new_version_and_disabled_service_is_hidden(self) -> None:

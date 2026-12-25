@@ -8,7 +8,6 @@
     services: "Услуги",
     programs: "Сопровождение",
     materials: "Материалы",
-    payments: "Оплаты",
     settings: "Настройки",
     analytics: "Аналитика",
     audit: "Журнал действий"
@@ -23,13 +22,11 @@
   const all = selector => [...document.querySelectorAll(selector)];
   const statusLabels = {
     request: { new: "Новая", review: "На согласовании", accepted: "Принята", rejected: "Отклонена", canceled: "Отменена" },
-    payment: { creating: "Создаётся", unpaid: "Не оплачено", paid: "Оплачено", pending: "Ожидает оплаты", waiting_for_capture: "Ожидает подтверждения", succeeded: "Оплачено", canceled: "Отменено", reconciliation: "На сверке", partial_refund: "Частичный возврат", refunded: "Возврат выполнен" },
     service: { awaiting_booking: "Ожидает записи", scheduled: "Запланировано", done: "Завершено", moved: "Перенесено", canceled: "Отменено", no_show: "Не состоялось", time_review: "Согласуется время", awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
     consultation: { awaiting_booking: "Ожидает записи", scheduled: "Запланирована", done: "Завершена", moved: "Перенесена", canceled: "Отменена", no_show: "Не состоялась", time_review: "Согласуется время" },
     program: { awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
     task: { pending: "Ожидает выполнения", done: "Выполнено", not_done: "Не выполнено", skipped: "Пропущено", canceled: "Отменено" },
-    grant: { active: "Действует", revoked: "Отозвано", expired: "Истекло" },
-    refund: { creating: "Создаётся", pending: "Ожидает", succeeded: "Возврат выполнен", canceled: "Отменён", reconciliation: "На сверке" }
+    grant: { active: "Действует", revoked: "Отозвано", expired: "Истекло" }
   };
   const statusLabel = (value, type) => statusLabels[type]?.[value] || "Неизвестный статус";
   const timezoneLabel = value => value === "Europe/Moscow" ? "Московское время" : value;
@@ -302,19 +299,12 @@
             detail.replaceChildren(make("h3", "", "Карточка клиента · " + ([data.client.first_name, data.client.last_name].filter(Boolean).join(" ") || "Без имени")));
             detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + timezoneLabel(data.client.timezone)));
             detail.append(make("h3", "", "Заказы"));
-            detail.append(table(["ID", "Услуга", "Сумма", "Заявка", "Оплата", "Услуга"], (data.orders || []).map(order => [
-              order.id, order.service_id, money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.payment_status, "payment"), statusLabel(order.service_status, "service")
+            detail.append(table(["ID", "Услуга", "Стоимость", "Заявка", "Оказание"], (data.orders || []).map(order => [
+              order.id, order.service_id, money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.service_status, "service")
             ])));
             detail.append(make("h3", "", "Права доступа"));
             detail.append(table(["Тип", "Статус", "Начало", "Окончание"], (data.grants || []).map(grant => [
               ({ cabinet: "Кабинет", consultation: "Консультация", accompaniment: "Сопровождение" })[grant.type] || "Доступ", statusLabel(grant.status, "grant"), displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
-            ])));
-            detail.append(make("h3", "", "Оплаты и возвраты"));
-            detail.append(table(["Заказ", "Сумма", "Статус", "Дата"], (data.payments || []).map(payment => [
-              payment.order_id, money(payment.amount_cents, payment.currency), statusLabel(payment.status, "payment"), displayDateTime(payment.created_at)
-            ])));
-            detail.append(table(["Возврат", "Заказ", "Сумма", "Статус", "Дата"], (data.refunds || []).map(refund => [
-              refund.id, refund.order_id, money(refund.amount_cents, refund.currency), statusLabel(refund.status, "refund"), displayDateTime(refund.created_at)
             ])));
             detail.append(make("h3", "", "Записи"));
             detail.append(table(["Статус", "Начало", "Имя", "Телефон"], (data.consultations || []).map(consultation => [
@@ -377,7 +367,7 @@
             await loadOrders();
           } catch (error) { notify(error.message, true); }
         }));
-        if (order.payment_status === "paid" && service && service.type === "consultation" && order.service_status !== "scheduled") {
+        if (service && service.type === "consultation" && !["scheduled", "moved", "done", "canceled", "no_show"].includes(order.service_status) && !["rejected", "canceled"].includes(order.request_status)) {
           const details = make("details");
           details.append(make("summary", "", "Назначить время"));
           const slotSelect = make("select");
@@ -406,12 +396,11 @@
           service ? service.title : "Услуга " + order.service_id,
           money(order.amount_cents, order.currency),
           statusLabel(order.request_status, "request"),
-          statusLabel(order.payment_status, "payment"),
           statusLabel(order.service_status, "service"),
           actions
         ]);
       }
-      target.replaceChildren(table(["ID заказа", "Клиент ID", "Услуга", "Сумма", "Заявка", "Платёж", "Оказание", "Действия"], rows));
+      target.replaceChildren(table(["ID заявки", "Клиент ID", "Услуга", "Стоимость", "Заявка", "Оказание", "Действия"], rows));
     } catch (error) { errorBox(target, error); }
   }
 
@@ -864,49 +853,6 @@
     } catch (error) { errorBox(target, error); }
   }
 
-  async function loadPayments() {
-    const target = one("[data-payment-list]");
-    const refunds = one("[data-refund-list]");
-    try {
-      const filter = new FormData(one("[data-payment-search]"));
-      const params = new URLSearchParams();
-      if (filter.get("q")) params.set("q", filter.get("q"));
-      if (filter.get("status")) params.set("status", filter.get("status"));
-      const query = params.toString();
-      const results = await Promise.all([api("/payments" + (query ? "?" + query : "")), api("/refunds")]);
-      const rows = (results[0].payments || []).map(payment => {
-        const actions = make("div", "admin-console-row-actions");
-        actions.append(action("Сверить", async () => {
-          try { await api("/payments/" + encodeURIComponent(payment.id) + "/reconcile", { method: "POST" }); await loadPayments(); }
-          catch (error) { notify(error.message, true); }
-        }));
-        if (payment.status === "succeeded") {
-          const amount = make("input");
-          amount.type = "number";
-          amount.min = "0.01";
-          amount.step = "0.01";
-          amount.placeholder = "Сумма возврата, ₽";
-          const refund = action("Оформить возврат", async () => {
-            const cents = Math.round(Number(amount.value) * 100);
-            if (!cents || !await window.AdminUI.confirmAction("Создать возврат " + money(cents, payment.currency) + " через ЮKassa?", {
-              title: "Возврат платежа", accept: "Оформить возврат", danger: true
-            })) return;
-            try {
-              await api("/orders/" + encodeURIComponent(payment.order.id) + "/refunds", { method: "POST", body: { amount_cents: cents } });
-              await loadPayments();
-            } catch (error) { notify(error.message, true); }
-          }, false);
-          actions.append(amount, refund);
-        }
-        return [payment.order.id, payment.provider_payment_id || "—", statusLabel(payment.status, "payment"), money(payment.amount_cents, payment.currency), displayDateTime(payment.created_at), actions];
-      });
-      target.replaceChildren(table(["Заказ", "ID ЮKassa", "Статус", "Сумма", "Создан", "Действия"], rows));
-      refunds.replaceChildren(table(["ID", "Заказ", "Статус", "Сумма", "Создан"], (results[1].refunds || []).map(item => [
-        item.id, item.order_id, statusLabel(item.status, "refund"), money(item.amount_cents, item.currency), displayDateTime(item.created_at)
-      ])));
-    } catch (error) { errorBox(target, error); }
-  }
-
   async function loadSettings() {
     const form = one("[data-settings-form]");
     const documents = one("[data-document-list]");
@@ -915,8 +861,6 @@
       const result = await api("/settings");
       form.replaceChildren();
       formField(form, "Часовой пояс клиники", "clinic_timezone", "text", timezoneLabel(result.clinic_timezone), { required: true, maxlength: 100 });
-      formField(form, "Время резерва, секунд", "reservation_ttl_seconds", "number", result.reservation_ttl_seconds, { min: 60, max: 3600, required: true });
-      checkField(form, "Разрешить заявку на консультацию без выбранного слота", "booking_allow_without_slot", result.booking_allow_without_slot);
       formField(form, "Контактный телефон", "contact_phone", "tel", result.clinic_contacts?.phone || "", { maxlength: 100 });
       formField(form, "Контактная почта", "contact_email", "email", result.clinic_contacts?.email || "", { maxlength: 254 });
       formField(form, "Сайт", "contact_website", "url", result.clinic_contacts?.website || "", { maxlength: 500 });
@@ -933,8 +877,6 @@
             method: "PATCH",
             body: {
               clinic_timezone: timezoneValue(String(data.get("clinic_timezone") || "").trim()),
-              reservation_ttl_seconds: Number(data.get("reservation_ttl_seconds")),
-              booking_allow_without_slot: data.has("booking_allow_without_slot"),
               clinic_contacts: { phone: data.get("contact_phone"), email: data.get("contact_email"), website: data.get("contact_website") },
               notification_templates: {
                 consultation_reminder: data.get("template_consultation_reminder"),
@@ -987,24 +929,13 @@
       const params = new URLSearchParams({ start: startInput.value, end: endInput.value });
       const result = await api("/financials?" + params);
       const tableRows = [
-        ["Поступления", money(result.confirmed_receipts_cents)],
-        ["Возвраты", money(result.confirmed_refunds_cents)],
-        ["Денежный поток", money(result.cash_flow_cents)],
-        ["Заявки", result.requests || 0], ["Оплаченные заказы", result.paid_orders || 0],
-        ["Консультации", result.consultations || 0], ["Активные периоды", result.active_programs || 0],
-        ["Завершённые периоды", result.completed_programs || 0], ["Продления", result.renewals || 0],
-        ["Конверсия заявки в оплату", (result.conversion_percent || 0) + "%"]
+        ["Заявки", result.requests || 0], ["Консультации", result.consultations || 0],
+        ["Активные периоды", result.active_programs || 0],
+        ["Завершённые периоды", result.completed_programs || 0], ["Продления", result.renewals || 0]
       ];
       const exportLink = make("a", "admin-button admin-button--quiet", "Скачать CSV заказов");
       exportLink.href = API + "/orders/export.csv?" + params;
-      const kindLabel = { consultation: "Консультации", program: "Сопровождение" };
-      target.replaceChildren(
-        table(["Показатель", "Значение"], tableRows),
-        make("h3", "admin-console-subtitle", "Поступления по услугам"),
-        table(["Тип услуги", "Сумма"], (result.service_receipts || []).map(row => [kindLabel[row.service_type] || row.service_type, money(row.amount_cents)])),
-        make("h3", "admin-console-subtitle", "Источники заказов"),
-        table(["Источник", "Заказы", "Сумма заказов"], (result.attribution || []).map(row => [row.source, row.orders, money(row.amount_cents)])),
-        exportLink
+      target.replaceChildren(table(["Показатель", "Значение"], tableRows), exportLink
       );
     } catch (error) { errorBox(target, error); }
   }
@@ -1028,7 +959,6 @@
       services: loadServices,
       programs: async () => { await Promise.all([loadPrograms(), loadTemplates()]); },
       materials: loadMaterials,
-      payments: loadPayments,
       settings: loadSettings,
       analytics: loadAnalytics,
       audit: loadAudit
@@ -1039,7 +969,6 @@
   one("[data-client-search]").addEventListener("submit", event => { event.preventDefault(); void loadClients(); });
   one("[data-order-search]").addEventListener("submit", event => { event.preventDefault(); void loadOrders(); });
   one("[data-consultation-search]").addEventListener("submit", event => { event.preventDefault(); void loadConsultations(); });
-  one("[data-payment-search]").addEventListener("submit", event => { event.preventDefault(); void loadPayments(); });
   one("[data-financials-form]").addEventListener("submit", event => { event.preventDefault(); void loadAnalytics(); });
   one("[data-manual-order]").addEventListener("submit", async event => {
     event.preventDefault();

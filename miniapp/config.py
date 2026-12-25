@@ -49,10 +49,6 @@ class CoreSettings:
     session_ttl_seconds: int
     session_cookie_name: str
     session_cookie_secure: bool
-    reservation_ttl_seconds: int
-    yookassa_shop_id: str
-    yookassa_secret_key: str
-    yookassa_api_url: str
     admin_session_ttl_seconds: int
     private_materials_dir: Path
     privacy_policy_url: str
@@ -93,10 +89,6 @@ class CoreSettings:
             session_ttl_seconds=_integer(values, "MINIAPP_SESSION_TTL_SECONDS", 86400, 300, 604800),
             session_cookie_name=values.get("MINIAPP_SESSION_COOKIE", "anar_miniapp_session").strip(),
             session_cookie_secure=values.get("MINIAPP_SESSION_COOKIE_SECURE", "false").strip().lower() in {"1", "true", "yes"},
-            reservation_ttl_seconds=_integer(values, "BOOKING_RESERVATION_TTL_SECONDS", 900, 60, 3600),
-            yookassa_shop_id=values.get("YOOKASSA_SHOP_ID", "").strip(),
-            yookassa_secret_key=values.get("YOOKASSA_SECRET_KEY", "").strip(),
-            yookassa_api_url=values.get("YOOKASSA_API_URL", "https://api.yookassa.ru/v3").strip().rstrip("/"),
             admin_session_ttl_seconds=_integer(values, "MINIAPP_ADMIN_SESSION_TTL_SECONDS", 28800, 300, 604800),
             private_materials_dir=Path(values.get("MINIAPP_PRIVATE_MATERIALS_DIR", str(project_root / "var" / "private-materials"))).resolve(),
             privacy_policy_url=values.get("PRIVACY_POLICY_URL", "").strip(),

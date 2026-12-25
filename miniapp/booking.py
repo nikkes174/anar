@@ -15,16 +15,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_client
+from miniapp.access import ensure_pending_program, grant_order_access
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
 from miniapp.models import (
-    AccessGrant,
     RateLimit,
     AvailabilitySlot,
     AppSetting,
     BookingReservation,
-    ConsentAcceptance,
     ConsentVersion,
+    Consultation,
     Order,
     Program,
     Service,
@@ -169,7 +169,6 @@ def _order_payload(order: Order, reused: bool = False) -> dict[str, object]:
         "id": str(order.id),
         "service_id": order.service_id,
         "request_status": order.request_status,
-        "payment_status": order.payment_state,
         "service_status": order.service_state,
         "amount_cents": order.amount_cents,
         "currency": order.currency,
@@ -207,12 +206,6 @@ async def create_order(
                       "window_start": case((RateLimit.window_start <= now - timedelta(minutes=15), now), else_=RateLimit.window_start)},
             ).returning(RateLimit.attempts)
             attempts = (await session.execute(rate_statement)).scalar_one()
-            if attempts > 8:
-                raise HTTPException(status_code=429, detail="Слишком много заказов. Попробуйте позже")
-            reservation_ttl_setting = await session.get(AppSetting, "booking.reservation_ttl_seconds")
-            reservation_ttl_seconds = request.app.state.settings.reservation_ttl_seconds
-            if reservation_ttl_setting is not None:
-                reservation_ttl_seconds = int(reservation_ttl_setting.setting_value.get("value", reservation_ttl_seconds))
             existing = await session.scalar(
                 select(Order).where(Order.client_id == user.id, Order.idempotency_key == idempotency_key).with_for_update()
             )
@@ -221,6 +214,8 @@ async def create_order(
                     raise HTTPException(status_code=409, detail="Ключ заказа уже использован с другими данными")
                 response.status_code = 200
                 return _order_payload(existing, reused=True)
+            if attempts > 8:
+                raise HTTPException(status_code=429, detail="Слишком много заказов. Попробуйте позже")
 
             selected_service = await session.execute(
                 select(Service, ServiceVersion)
@@ -233,22 +228,10 @@ async def create_order(
                 raise HTTPException(status_code=404, detail="Услуга недоступна")
             service, version = pair
 
-            current_docs = (await session.scalars(
-                select(ConsentVersion).where(ConsentVersion.published.is_(True)).order_by(ConsentVersion.id)
-            )).all()
-            if not current_docs:
-                raise HTTPException(status_code=503, detail="Документы для оформления ещё не настроены")
-            supplied = {(item.document_id, item.version) for item in payload.consents}
-            required = {(item.id, item.version) for item in current_docs}
-            if supplied != required:
-                raise HTTPException(status_code=409, detail="Обновите и подтвердите актуальные документы")
-
             slot: AvailabilitySlot | None = None
             if service.service_type == "consultation":
                 if payload.slot_id is None:
-                    allow_without_slot = await session.get(AppSetting, "booking.allow_without_slot")
-                    if allow_without_slot is None or allow_without_slot.setting_value.get("enabled") is not True:
-                        raise HTTPException(status_code=409, detail="Выберите свободное время для консультации")
+                    raise HTTPException(status_code=409, detail="Выберите свободное время для консультации")
                 else:
                     slot = await session.scalar(
                         select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update()
@@ -280,16 +263,10 @@ async def create_order(
                     raise HTTPException(status_code=400, detail="Для сопровождения дата старта согласуется отдельно")
                 if version.capacity is not None:
                     current_programs = await session.scalar(
-                        select(func.count(Program.id)).where(Program.status.in_(("awaiting_start", "active", "paused")))
+                        select(func.count(Program.id)).join(Order, Order.id == Program.order_id).where(
+                            Order.service_id == service.id, Program.status.in_(("awaiting_start", "active", "paused")))
                     )
-                    recent_unpaid = await session.scalar(
-                        select(func.count(Order.id)).where(
-                            Order.service_id == service.id,
-                            Order.payment_state == "unpaid",
-                            Order.created_at > now - timedelta(seconds=reservation_ttl_seconds),
-                        )
-                    )
-                    if int(current_programs or 0) + int(recent_unpaid or 0) >= version.capacity:
+                    if int(current_programs or 0) >= version.capacity:
                         raise HTTPException(status_code=409, detail="Мест для сопровождения пока нет")
             else:
                 raise HTTPException(status_code=500, detail="Услуга настроена некорректно")
@@ -302,7 +279,7 @@ async def create_order(
                 source="telegram",
                 request_status="new",
                 payment_state="unpaid",
-                service_state="awaiting_booking" if service.service_type == "consultation" else "awaiting_start",
+                service_state="scheduled" if slot is not None else ("awaiting_booking" if service.service_type == "consultation" else "awaiting_start"),
                 amount_cents=version.price_cents,
                 currency=version.currency,
                 terms_version=version.terms_version,
@@ -313,9 +290,7 @@ async def create_order(
             session.add(order)
             await session.flush()
 
-            for document in current_docs:
-                session.add(ConsentAcceptance(user_id=user.id, consent_version_id=document.id, order_id=order.id))
-
+            await grant_order_access(session, order, "cabinet")
             if slot is not None:
                 reservation = BookingReservation(
                     id=uuid.uuid4(),
@@ -325,19 +300,25 @@ async def create_order(
                     specialist_id=slot.specialist_id,
                     starts_at=slot.starts_at,
                     ends_at=slot.ends_at,
-                    status="reserved",
-                    expires_at=now + timedelta(seconds=reservation_ttl_seconds),
+                    status="booked",
                     source="telegram",
                 )
                 session.add(reservation)
                 await session.flush()
-                await enqueue_job(
-                    session,
-                    job_type="reservation_expire",
-                    payload={"reservation_id": str(reservation.id), "order_id": str(order.id)},
-                    run_at=reservation.expires_at,
-                    idempotency_key=f"reservation-expire:{reservation.id}",
-                )
+                consultation = Consultation(id=uuid.uuid4(), order_id=order.id, reservation_id=reservation.id,
+                                            client_id=user.id, status="scheduled", source="telegram")
+                session.add(consultation)
+                await grant_order_access(session, order, "consultation")
+                for hours in (24, 1):
+                    run_at = slot.starts_at - timedelta(hours=hours)
+                    if run_at > now:
+                        await enqueue_job(session, job_type="consultation_reminder",
+                            payload={"consultation_id": str(consultation.id), "hours_before": hours}, run_at=run_at,
+                            idempotency_key=f"consultation-reminder:{consultation.id}:{reservation.id}:{hours}")
+            elif service.service_type == "accompaniment":
+                await ensure_pending_program(session, order)
+            await enqueue_job(session, job_type="admin_service_request", payload={"order_id": str(order.id)},
+                              run_at=now, idempotency_key=f"admin-service-request:{order.id}")
             await session.flush()
             result = _order_payload(order)
         return result

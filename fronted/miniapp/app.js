@@ -11,11 +11,9 @@
     client: null,
     isAdmin: false,
     access: { cabinet: false, accompaniment: false },
-    booking: { allow_without_slot: false },
     contacts: {},
     services: [],
     serviceTypeFilter: null,
-    documents: [],
     service: null,
     month: new Date().toISOString().slice(0, 7),
     availableDays: new Map(),
@@ -30,22 +28,13 @@
     orderFingerprint: "",
     orderId: "",
     order: null,
-    payment: null,
     notice: null,
     cabinetData: Object.create(null),
     busy: false
   };
-  const paymentStatusLabels = {
-    creating: "Создаётся платёж",
-    paid: "Оплачено",
-    unpaid: "Ожидает оплаты",
-    pending: "Ожидает оплаты",
-    waiting_for_capture: "Проверяется",
-    succeeded: "Оплачено",
-    canceled: "Оплата отменена",
-    partial_refund: "Частичный возврат",
-    refunded: "Возврат выполнен",
-    reconciliation: "Проверяем оплату"
+  const requestStatusLabels = {
+    new: "Новая", review: "На согласовании", accepted: "Принята",
+    rejected: "Отклонена", canceled: "Отменена"
   };
   const consultationStatusLabels = {
     scheduled: "Запланирована",
@@ -196,7 +185,6 @@
     state.client = data.client;
     state.isAdmin = data.is_admin === true;
     state.access = data.access || { cabinet: false, accompaniment: false };
-    state.booking = data.booking || { allow_without_slot: false };
     state.contacts = data.contacts || {};
     state.timezone = data.client && data.client.timezone || state.timezone;
   }
@@ -246,7 +234,7 @@
   function renderServices(main) {
     const services = state.serviceTypeFilter ? state.services.filter(service => service.type === state.serviceTypeFilter) : state.services;
     main.append(...title(state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения" : "Выберите услугу",
-      state.serviceTypeFilter === "accompaniment" ? "Новый период начнётся после согласования с администратором." : ""));
+      state.serviceTypeFilter === "accompaniment" ? "Оставьте заявку для согласования условий." : ""));
     if (state.serviceTypeFilter) main.append(node("div", { className: "miniapp-actions" }, [
       button("Все услуги", () => { state.serviceTypeFilter = null; render(); }, true)
     ]));
@@ -267,7 +255,7 @@
       ]));
       card.append(node("p", { text: service.description }));
       if (facts.length) card.append(node("div", { className: "miniapp-meta", text: facts.join(" · ") }));
-      const chooseButton = button("Выбрать", () => {
+      const chooseButton = button(service.type === "accompaniment" ? "Оставить заявку" : "Выбрать", () => {
           state.serviceTypeFilter = null;
           state.service = service;
           state.selectedSlot = null;
@@ -480,16 +468,6 @@
       }
       main.append(section);
     }
-    const actions = [];
-    if (state.booking.allow_without_slot) {
-      actions.push(button("Согласовать время отдельно", () => {
-        state.selectedSlot = null;
-        state.page = "checkout";
-        state.notice = null;
-        render();
-      }, true));
-    }
-    if (actions.length) main.append(node("div", { className: "miniapp-actions" }, actions));
   }
 
   function bookingConfirmation() {
@@ -518,26 +496,7 @@
       node("input", { type: "checkbox", name: "age_confirmed", className: "miniapp-check", attrs: { required: "required" } }),
       node("span", { text: "Подтверждаю, что мне исполнилось 18 лет." })
     ]));
-    const documents = node("fieldset", { className: "miniapp-check-row" });
-    documents.append(node("legend", { text: "Документы и согласия" }));
-    if (!state.documents.length) {
-      documents.append(node("p", { className: "miniapp-caption", text: "Документы для оформления пока не опубликованы. Заказ временно недоступен." }));
-    } else {
-      for (const doc of state.documents) {
-        const label = node("label", { className: "miniapp-check-label" });
-        label.append(node("input", {
-          type: "checkbox", className: "miniapp-check", name: "consent",
-          value: String(doc.id), attrs: { "data-document-id": doc.id, "data-version": doc.version, required: "required" }
-        }));
-        const copy = node("span");
-        copy.append(node("span", { text: doc.title + " · версия " + doc.version + " " }));
-        if (doc.url) copy.append(node("a", { className: "miniapp-link", href: doc.url, text: "Открыть документ", target: "_blank", rel: "noopener noreferrer" }));
-        label.append(copy);
-        documents.append(label);
-      }
-    }
-    form.append(documents);
-    const submit = button("К оплате", () => {}, false, !state.documents.length);
+    const submit = button(state.service.type === "consultation" ? "Подтвердить запись" : "Оставить заявку", () => {});
     submit.type = "submit";
     submit.classList.add("miniapp-button--block");
     form.append(submit);
@@ -545,15 +504,6 @@
       event.preventDefault();
       if (state.busy) return;
       const data = new FormData(form);
-      const consents = [...form.querySelectorAll("[name='consent']:checked")].map(input => ({
-        document_id: Number(input.dataset.documentId),
-        version: input.dataset.version
-      }));
-      const expected = state.documents.length;
-      if (consents.length !== expected) {
-        showNotice("Подтвердите каждую актуальную версию документа.", "error");
-        return;
-      }
       state.busy = true;
       submit.disabled = true;
       submit.textContent = "Оформляем…";
@@ -561,8 +511,7 @@
         service_id: state.service.id,
         slot_id: state.selectedSlot ? state.selectedSlot.id : null,
         timezone: timezoneValue(String(data.get("timezone") || state.timezone).trim()),
-        age_confirmed: data.get("age_confirmed") === "on",
-        consents
+        age_confirmed: data.get("age_confirmed") === "on"
       };
       const fingerprint = JSON.stringify(payload);
       if (!state.orderKey || state.orderFingerprint !== fingerprint) {
@@ -577,20 +526,30 @@
         });
         state.order = order;
         state.orderId = order.id;
-        state.page = "payment";
-        state.notice = { message: "Заказ оформлен. Перейдите к оплате.", kind: "success" };
+        state.page = "success";
+        state.notice = null;
+        state.cabinetData = Object.create(null);
+        try { await refreshBootstrap(); } catch (_) { /* The request is already saved. */ }
       } catch (error) {
-        showNotice(error.message, "error");
+        state.notice = { message: error.message, kind: "error" };
+        let alert = form.querySelector("[data-submit-error]");
+        if (!alert) {
+          alert = node("p", { className: "miniapp-status", attrs: { role: "alert", "data-submit-error": "" } });
+          form.prepend(alert);
+        }
+        alert.textContent = error.message;
+        submit.disabled = false;
+        submit.textContent = state.service.type === "consultation" ? "Подтвердить запись" : "Оставить заявку";
       } finally {
         state.busy = false;
-        render();
+        if (state.page === "success") render();
       }
     });
     return form;
   }
 
   function renderCheckout(main) {
-    main.append(...title("Проверьте заказ", "Перед оплатой проверьте услугу, время и документы."));
+    main.append(...title(state.service.type === "consultation" ? "Проверьте запись" : "Заявка на сопровождение"));
     const orderCard = node("section", { className: "miniapp-card" });
     orderCard.append(node("h2", { text: state.service ? state.service.title : "Услуга" }));
     if (state.service) {
@@ -602,7 +561,7 @@
     } else if (state.service && state.service.type === "consultation") {
       orderCard.append(node("p", { text: "Время консультации будет согласовано отдельно." }));
     } else if (state.service && state.service.type === "accompaniment") {
-      orderCard.append(node("p", { text: "Дата начала сопровождения согласуется после оплаты." }));
+      orderCard.append(node("p", { text: "Дату начала сопровождения согласуем отдельно." }));
     }
     main.append(orderCard);
     main.append(node("h2", { className: "miniapp-section-title", text: "Данные для оформления" }));
@@ -617,73 +576,23 @@
     ]));
   }
 
-  async function openPayment() {
-    if (!state.orderId || state.busy) return;
-    state.busy = true;
-    state.notice = null;
-    render();
-    try {
-      const payment = await request("/api/miniapp/orders/" + encodeURIComponent(state.orderId) + "/payments", { method: "POST" });
-      state.payment = payment;
-      if (payment.confirmation_url) {
-        if (telegram && typeof telegram.openLink === "function") telegram.openLink(payment.confirmation_url);
-        else window.location.assign(payment.confirmation_url);
-      }
-      state.notice = { message: "Ожидаем подтверждения оплаты.", kind: "info" };
-    } catch (error) {
-      state.notice = { message: error.message, kind: "error" };
-    } finally {
-      state.busy = false;
-      render();
-    }
-  }
-
-  async function checkPayment() {
-    if (!state.orderId || state.busy) return;
-    state.busy = true;
-    render();
-    try {
-      const result = await request("/api/miniapp/orders/" + encodeURIComponent(state.orderId) + "/payments/status");
-      state.payment = result.attempt;
-      if (result.payment_status === "paid" || result.payment_status === "partial_refund") {
-        await refreshBootstrap();
-        if (state.access.cabinet) {
-          state.page = "cabinet";
-          state.tab = "appointments";
-          state.notice = { message: "Оплата подтверждена. Кабинет доступен.", kind: "success" };
-        } else {
-          state.notice = { message: "Платёж подтверждён. Доступ к кабинету обновляется, попробуйте ещё раз.", kind: "info" };
-        }
-      } else if (result.attempt && result.attempt.status === "canceled") {
-        state.notice = { message: "Оплата отменена. Заказ сохранён; можно начать новую попытку оплаты.", kind: "error" };
-      } else {
-        state.notice = { message: "Оплата ещё не подтверждена. Проверьте статус позже.", kind: "info" };
-      }
-    } catch (error) {
-      state.notice = { message: error.message, kind: "error" };
-    } finally {
-      state.busy = false;
-      render();
-    }
-  }
-
-  function renderPayment(main) {
-    main.append(...title("Оплата заказа", "Доступ откроется после подтверждения оплаты."));
+  function renderSuccess(main) {
+    const consultation = state.service && state.service.type === "consultation" && state.selectedSlot;
+    main.append(...title(consultation ? "Вы успешно записались на консультацию" : "Заявка отправлена"));
+    main.append(node("p", { className: "miniapp-lead", text: "Специалист свяжется с вами в Telegram для согласования дальнейших деталей." }));
     const card = node("section", { className: "miniapp-card" });
-    card.append(node("h2", { text: state.service ? state.service.title : "Заказ" }));
-    if (state.order) {
-      card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
-      card.append(node("p", { text: "Оплата: " + statusText(state.payment ? state.payment.status : state.order.payment_status || "unpaid", paymentStatusLabels) }));
-    }
-    const checkButton = button("Проверить оплату", checkPayment, true, state.busy);
-    const payButton = button("Перейти к оплате", openPayment, false, state.busy);
-    if (state.busy && window.DNALoader) {
-      window.DNALoader.setButton(checkButton, "Проверить оплату");
-      window.DNALoader.setButton(payButton, "Перейти к оплате");
-    }
-    card.append(node("div", { className: "miniapp-actions" }, [checkButton, payButton]));
-    main.append(card);
-    main.append(node("div", { className: "miniapp-actions" }, [
+    if (state.service) card.append(node("h2", { text: state.service.title }));
+    if (state.selectedSlot) card.append(node("p", { text: formatDate(state.selectedDate) + " · " + state.selectedSlot.start + (state.selectedSlot.end ? "–" + state.selectedSlot.end : "") + " · " + displayTimezone(state.timezone) }));
+    if (state.order) card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
+    main.append(card, node("div", { className: "miniapp-actions" }, [
+      button("В личный кабинет", async () => {
+        try {
+          await refreshBootstrap();
+          if (!state.access.cabinet) throw new Error("Кабинет пока недоступен. Попробуйте ещё раз.");
+          state.page = "cabinet";
+          await loadCabinetTab("appointments");
+        } catch (error) { showNotice(error.message, "error"); }
+      }),
       button("К услугам", () => { state.page = "services"; state.notice = null; render(); }, true)
     ]));
   }
@@ -694,16 +603,16 @@
     purchasesCard.append(node("h2", { text: "История услуг" }));
     const purchases = state.cabinetData.orders && state.cabinetData.orders.orders || [];
     if (!purchases.length) {
-      purchasesCard.append(node("div", { className: "miniapp-empty", text: "Покупок пока нет." }));
+      purchasesCard.append(node("div", { className: "miniapp-empty", text: "Заявок пока нет." }));
     } else {
       for (const purchase of purchases) {
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: purchase.title }));
-        record.append(node("span", { text: formatMoney(purchase.amount_cents, purchase.currency) + " · " + statusText(purchase.payment_status, paymentStatusLabels) }));
-        if (purchase.created_at) record.append(node("span", { text: "Покупка: " + formatDateTime(purchase.created_at) }));
+        record.append(node("span", { text: formatMoney(purchase.amount_cents, purchase.currency) + " · " + statusText(purchase.request_status, requestStatusLabels) }));
+        if (purchase.created_at) record.append(node("span", { text: "Заявка: " + formatDateTime(purchase.created_at) }));
         const service = state.services.find(item => item.id === purchase.service_id);
         if (service) {
-          record.append(button("Купить снова", () => {
+          record.append(button("Оформить снова", () => {
             state.serviceTypeFilter = null;
             state.service = service;
             state.selectedSlot = null;
@@ -892,6 +801,14 @@
 
   function renderHome(main) {
     main.append(...title("Главная"));
+    main.append(node("div", { className: "miniapp-actions" }, [
+      button("Выбрать услугу", () => {
+        state.page = "services";
+        state.serviceTypeFilter = null;
+        state.notice = null;
+        render();
+      })
+    ]));
     const summary = state.cabinetData.summary || {};
     const card = node("section", { className: "miniapp-card" });
     card.append(node("h2", { text: "Ближайшая консультация" }));
@@ -1098,7 +1015,7 @@
     if (state.page === "services") renderServices(main);
     else if (state.page === "booking") renderBooking(main);
     else if (state.page === "checkout") renderCheckout(main);
-    else if (state.page === "payment") renderPayment(main);
+    else if (state.page === "success") renderSuccess(main);
     else if (state.page === "cabinet" && state.access.cabinet) {
       const nav = renderCabinet(main);
       root.append(main, nav, node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
@@ -1143,22 +1060,12 @@
     }
     state.month = todayInZone().slice(0, 7);
     try {
-      const results = await Promise.all([
-        request("/api/miniapp/services"),
-        request("/api/miniapp/documents")
-      ]);
-      state.services = results[0].services || [];
-      state.documents = results[1].documents || [];
+      const result = await request("/api/miniapp/services");
+      state.services = result.services || [];
     } catch (error) {
       state.notice = { message: error.message, kind: "error" };
     }
-    const params = new URLSearchParams(window.location.search);
-    const returnedOrder = params.get("order_id");
-    if (returnedOrder && params.get("payment") === "return") {
-      state.orderId = returnedOrder;
-      state.page = "payment";
-      await checkPayment();
-    } else if (state.access.cabinet) {
+    if (state.access.cabinet) {
       state.page = "cabinet";
       state.tab = "home";
       await loadCabinetTab("home");

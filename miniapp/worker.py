@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import uuid
 import asyncpg
 from decimal import Decimal
@@ -11,6 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import DBAPIError
@@ -26,13 +28,12 @@ from miniapp.models import (
     Consultation,
     NotificationDelivery,
     Order,
-    PaymentAttempt,
     Program,
+    Service,
     ServiceVersion,
     TaskInstance,
     User,
 )
-from miniapp.payments import reconcile_payment_attempt, verify_and_apply_payment
 
 logger = logging.getLogger("anar.worker")
 LEASE_SECONDS = 120
@@ -206,35 +207,16 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
             await session.commit()
 
 
-async def _reservation_expire(factory: async_sessionmaker[AsyncSession], settings: CoreSettings, job: dict[str, Any]) -> None:
+async def _reservation_expire(factory: async_sessionmaker[AsyncSession], job: dict[str, Any]) -> None:
     raw_id = job["payload"].get("reservation_id")
     reservation_id = uuid.UUID(raw_id)
     async with factory() as session:
         reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == reservation_id).with_for_update())
         if reservation is None or reservation.status != "reserved" or reservation.expires_at is None or reservation.expires_at > _utcnow():
             return
-        attempt = await session.scalar(select(PaymentAttempt).where(PaymentAttempt.order_id == reservation.order_id).order_by(PaymentAttempt.created_at.desc()).limit(1))
-        if attempt is None or attempt.status == "canceled":
-            reservation.status = "released"
-            reservation.expires_at = None
-            await session.commit()
-            return
-        if attempt.status == "succeeded":
-            return
-        attempt_id = attempt.id
+        reservation.status = "released"
+        reservation.expires_at = None
         await session.commit()
-        try:
-            status = await reconcile_payment_attempt(settings, session, attempt_id, "worker.reservation_expiry")
-        except Exception as error:
-            logger.info("Сверка платежа перенесена на повтор", extra={"payment_attempt_id": str(attempt_id)})
-            raise RuntimeError("Сверка истёкшего резерва не завершена") from error
-    if status in {"pending", "waiting_for_capture", "canceled", "manual_review"}:
-        async with factory() as session:
-            reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == reservation_id).with_for_update())
-            if reservation and reservation.status == "reserved" and reservation.expires_at and reservation.expires_at <= _utcnow():
-                reservation.status = "released"
-                reservation.expires_at = None
-                await session.commit()
 
 
 async def expire_due_programs(factory: async_sessionmaker[AsyncSession], clinic_timezone: str) -> int:
@@ -270,7 +252,7 @@ async def expire_due_programs(factory: async_sessionmaker[AsyncSession], clinic_
             return len(programs)
 
 
-async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any], admin_telegram_id: int, text: str) -> None:
+async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any], admin_telegram_id: int, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
     channel = "telegram"
     async with factory() as session:
         delivery = await session.scalar(select(NotificationDelivery).where(
@@ -296,7 +278,8 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
             delivery.status = "pending"
         await session.commit()
     try:
-        message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True)
+        options = {"reply_markup": markup} if markup else {}
+        message = await bot.send_message(admin_telegram_id, text, disable_web_page_preview=True, **options)
     except (TelegramRetryAfter, TelegramServerError) as error:
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
@@ -344,22 +327,13 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
 
 async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings, job: dict[str, Any]) -> None:
     job_type = job["job_type"]
-    if job_type == "payment_reconcile":
-        attempt_id = uuid.UUID(job["payload"]["payment_attempt_id"])
-        async with factory() as session:
-            await reconcile_payment_attempt(settings, session, attempt_id, "worker.reconciliation")
-        return
-    if job_type == "refund_reconcile":
-        from miniapp.payments import verify_and_apply_refund
-
-        refund_id = uuid.UUID(job["payload"]["refund_id"])
-        async with factory() as session:
-            await verify_and_apply_refund(settings, session, refund_id, "worker.refund_reconciliation")
+    if job_type in {"payment_reconcile", "refund_reconcile", "payment_confirmation", "admin_payment_review", "admin_refund_review", "admin_late_payment"}:
+        # Legacy jobs must never contact the retired payment provider.
         return
     if job_type == "reservation_expire":
-        await _reservation_expire(factory, settings, job)
+        await _reservation_expire(factory, job)
         return
-    if job_type == "admin_consultation_booked":
+    if job_type in {"admin_service_request", "admin_consultation_booked"}:
         if not settings.admin_telegram_ids:
             logger.warning("Нет Telegram ID администратора для уведомления о записи")
             return
@@ -375,59 +349,59 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 ServiceVersion.service_id == order.service_id,
                 ServiceVersion.version == order.service_version,
             )) if order else None
-            if (not order or order.payment_state != "paid" or not consultation
-                    or consultation.status != "scheduled" or not reservation
-                    or reservation.status != "booked" or not user):
+            if not order or not user or not user.telegram_user_id or not service_version:
                 return
-            local_start = reservation.starts_at.astimezone(ZoneInfo(settings.clinic_timezone))
+            service = await session.get(Service, order.service_id)
+            if not service or order.request_status in {"canceled", "rejected"}:
+                return
             client_name = " ".join(part for part in (user.first_name.strip(), user.last_name.strip()) if part) or "не указано"
-            username = f"@{user.username.lstrip('@')}" if user.username and user.username.strip("@") else "не указан"
+            handle = (user.username or "").lstrip("@")
+            handle = handle if re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle) else ""
+            username = f"@{handle}" if handle else "не указан"
+            chat_url = f"https://t.me/{handle}" if handle else f"tg://user?id={user.telegram_user_id}"
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть диалог", url=chat_url)]])
             amount = Decimal(order.amount_cents) / Decimal(100)
-            formatted_amount = f"{amount:,.2f}".replace(",", " ").replace(".", ",")
-            text = (
-                "📅 Новая запись на консультацию\n\n"
-                f"Клиент: {client_name}\n"
-                f"Telegram: {username}\n"
-                f"Услуга: {service_version.title if service_version else 'Консультация'}\n"
-                f"Дата: {local_start:%d.%m.%Y}\n"
-                f"Время: {local_start:%H:%M}\n"
-                f"Стоимость: {formatted_amount} ₽\n"
-                "Оплата: ✅ Подтверждена"
-            )
+            formatted_amount = (f"{amount:,.0f}" if amount == amount.to_integral() else f"{amount:,.2f}").replace(",", " ").replace(".", ",")
+            details = f"Клиент: {client_name}\nTelegram: {username}\n\nУслуга: {service_version.title}\n"
+            if service.service_type == "consultation":
+                if not consultation or consultation.status != "scheduled" or not reservation or reservation.status != "booked":
+                    return
+                zone = ZoneInfo(settings.clinic_timezone)
+                start, end = reservation.starts_at.astimezone(zone), reservation.ends_at.astimezone(zone)
+                text = (f"📅 Новая запись на консультацию\n\n{details}Дата: {start:%d.%m.%Y}\n"
+                        f"Время: {start:%H:%M}–{end:%H:%M}\nЧасовой пояс: {zone.key}\nСтоимость: {formatted_amount} ₽")
+            else:
+                text = f"📋 Новая заявка на персональное сопровождение\n\n{details}Стоимость: {formatted_amount} ₽"
+            if not handle:
+                text += "\n\nЕсли диалог не открывается, проверьте настройки приватности клиента."
         retry_required = False
         for admin_id in settings.admin_telegram_ids:
             try:
-                await _send_admin_alert(factory, bot, job, admin_id, text)
+                await _send_admin_alert(factory, bot, job, admin_id, text, markup)
             except RuntimeError:
                 retry_required = True
         if retry_required:
             raise RuntimeError("Временная ошибка Telegram при уведомлении администраторов")
         return
-    if job_type in {"admin_payment_review", "admin_refund_review", "admin_late_payment", "admin_consultation_change_request", "website_new_booking"}:
+    if job_type in {"admin_consultation_change_request", "website_new_booking"}:
         if not settings.admin_telegram_ids:
             logger.warning("Нет Telegram ID администратора для срочного уведомления", extra={"job_type": job_type})
             return
-        if job_type == "admin_payment_review":
-            text = "Платёж не удалось безопасно сверить автоматически. Проверьте его в панели администратора."
-        elif job_type == "admin_refund_review":
-            text = "Возврат требует ручной сверки с ЮKassa. Проверьте его в панели администратора."
-        elif job_type == "admin_late_payment":
-            text = "Поступила оплата после освобождения времени. Требуется согласовать консультацию или оформить возврат."
-        elif job_type == "admin_consultation_change_request":
+        if job_type == "admin_consultation_change_request":
             text = "Клиент отправил запрос на перенос или отмену консультации. Проверьте запросы в административной панели."
         else:
             text = "Поступила заявка на запись. Откройте административную панель для деталей."
         for admin_id in settings.admin_telegram_ids:
             await _send_admin_alert(factory, bot, job, admin_id, text)
         return
-    if job_type in {"consultation_reminder", "payment_confirmation", "program_weekly_reminder", "program_ending_reminder", "task_reminder", "notification"}:
+    if job_type in {"consultation_reminder", "program_weekly_reminder", "program_ending_reminder", "task_reminder", "notification"}:
         if job_type == "consultation_reminder":
             async with factory() as session:
                 consultation_id = uuid.UUID(job["payload"]["consultation_id"])
                 consultation = await session.scalar(select(Consultation).where(Consultation.id == consultation_id))
                 reservation = await session.scalar(select(BookingReservation).where(BookingReservation.id == consultation.reservation_id)) if consultation and consultation.reservation_id else None
                 order = await session.scalar(select(Order).where(Order.id == consultation.order_id)) if consultation and consultation.order_id else None
-                if not consultation or consultation.status != "scheduled" or not reservation or reservation.starts_at <= _utcnow() or not order or order.payment_state != "paid" or not order.client_id:
+                if not consultation or consultation.status != "scheduled" or not reservation or reservation.status != "booked" or reservation.starts_at <= _utcnow() or not order or not order.client_id:
                     return
                 user = await session.scalar(select(User).where(User.id == order.client_id))
                 if not user or not user.notifications_enabled or not user.telegram_user_id:
@@ -437,13 +411,6 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                     "Напоминание: консультация состоится {date} в {time} ({timezone}). Это сообщение не является каналом экстренной медицинской помощи.",
                     {"date": local_start.strftime("%d.%m.%Y"), "time": local_start.strftime("%H:%M"), "timezone": user.timezone})
                 job["payload"] = {"user_id": user.id, "text": text}
-        elif job_type == "payment_confirmation":
-            async with factory() as session:
-                order = await session.scalar(select(Order).where(Order.id == uuid.UUID(job["payload"]["order_id"])))
-                user = await session.scalar(select(User).where(User.id == order.client_id)) if order and order.client_id else None
-                if not order or order.payment_state != "paid" or not user or not user.telegram_user_id:
-                    return
-                job["payload"] = {"user_id": user.id, "text": "Оплата подтверждена. Личный кабинет доступен в Telegram Mini App. Это приложение не является каналом экстренной медицинской помощи."}
         elif job_type == "task_reminder":
             async with factory() as session:
                 task = await session.scalar(select(TaskInstance).where(TaskInstance.id == uuid.UUID(job["payload"]["task_id"])))

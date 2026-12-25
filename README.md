@@ -1,6 +1,6 @@
 # Anar Telegram Mini App
 
-Локальный проект Telegram Mini App для услуг врача, записи, оплаты и личного кабинета. API и защищённая административная панель обслуживаются FastAPI. Постоянные данные и очередь задач хранятся в PostgreSQL.
+Локальный проект Telegram Mini App для услуг врача, записи, заявок и личного кабинета. API и защищённая административная панель обслуживаются FastAPI. Постоянные данные и очередь задач хранятся в PostgreSQL.
 
 ## Требования
 
@@ -8,7 +8,6 @@
 - uv
 - Локальный PostgreSQL
 - Для реального запуска в Telegram: Telegram bot token и HTTPS адрес Mini App
-- Для реальной оплаты: тестовые credentials ЮKassa
 
 ## Подготовка
 
@@ -17,7 +16,7 @@
     createdb anar
     Copy-Item .env.example .env
 
-Укажите в `.env` локальный `MINIAPP_DATABASE_URL`, постоянный `SECRET_KEY`, `TELEGRAM_BOT_TOKEN` и доступный Telegram адрес `MINIAPP_URL` с HTTPS. При необходимости укажите `TELEGRAM_BOT_USERNAME`. Для оплаты используйте только тестовый магазин ЮKassa. Единый запуск проверяет подключение к PostgreSQL и применяет новые SQL-миграции автоматически.
+Укажите в `.env` локальный `MINIAPP_DATABASE_URL`, постоянный `SECRET_KEY`, `TELEGRAM_BOT_TOKEN` и доступный Telegram адрес `MINIAPP_URL` с HTTPS. При необходимости укажите `TELEGRAM_BOT_USERNAME`. Единый запуск проверяет подключение к PostgreSQL и применяет новые SQL-миграции автоматически. Платёжные реквизиты не требуются.
 
 Установите зафиксированные зависимости:
 

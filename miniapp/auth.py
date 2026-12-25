@@ -222,13 +222,11 @@ async def miniapp_bootstrap(request: Request, response: Response, user: User = D
                                 httponly=True, secure=settings.session_cookie_secure, samesite="strict", path="/")
         else:
             await session.commit()
-    setting = await session.get(AppSetting, "booking.allow_without_slot")
     contacts_setting = await session.get(AppSetting, "clinic.contacts")
     return {
         "client": _profile(user),
         "is_admin": is_admin,
         "access": await _access_state(session, user.id),
-        "booking": {"allow_without_slot": bool(setting and setting.setting_value.get("enabled") is True)},
         "contacts": contacts_setting.setting_value if contacts_setting else {},
     }
 

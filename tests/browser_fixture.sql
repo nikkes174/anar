@@ -68,3 +68,10 @@ VALUES (
     (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') + interval '3 days 13 hours') AT TIME ZONE 'Europe/Moscow',
     'free'
 );
+
+-- Independent slots for the Chromium and WebKit booking confirmations.
+INSERT INTO availability_slots (starts_at, ends_at, status)
+SELECT (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') + interval '5 days' + h * interval '1 hour') AT TIME ZONE 'Europe/Moscow',
+       (date_trunc('day', now() AT TIME ZONE 'Europe/Moscow') + interval '5 days' + (h + 1) * interval '1 hour') AT TIME ZONE 'Europe/Moscow',
+       'free'
+FROM unnest(ARRAY[10, 12]) AS h;

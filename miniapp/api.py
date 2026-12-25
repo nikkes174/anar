@@ -12,7 +12,6 @@ from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.auth import admin_router, router as miniapp_auth_router
 from miniapp.booking import router as miniapp_booking_router
-from miniapp.payments import router as payment_router
 from miniapp.cabinet import router as cabinet_router
 from miniapp.admin import router as admin_console_router
 from miniapp.habits_api import admin_router as admin_habits_router, client_router as habits_router
@@ -51,7 +50,6 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     app.include_router(miniapp_auth_router)
     app.include_router(admin_router)
     app.include_router(miniapp_booking_router)
-    app.include_router(payment_router)
     app.include_router(cabinet_router)
     app.include_router(admin_console_router)
     app.include_router(habits_router)

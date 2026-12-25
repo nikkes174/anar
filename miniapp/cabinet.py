@@ -168,13 +168,13 @@ async def cabinet_orders(user: User = Depends(current_client), session: AsyncSes
         select(Order, Service, ServiceVersion)
         .join(Service, Service.id == Order.service_id)
         .join(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version))
-        .where(Order.client_id == user.id, Order.payment_state.in_(("paid", "partial_refund", "refunded")))
+        .where(Order.client_id == user.id)
         .order_by(Order.created_at.desc())
     )).all()
     return {"orders": [
         {"id": str(order.id), "service_id": service.id, "service_type": service.service_type,
          "title": version.title, "amount_cents": order.amount_cents, "currency": order.currency,
-         "payment_status": order.payment_state, "service_status": order.service_state,
+         "request_status": order.request_status, "service_status": order.service_state,
          "created_at": order.created_at.isoformat() if order.created_at else None}
         for order, service, version in rows
     ]}
