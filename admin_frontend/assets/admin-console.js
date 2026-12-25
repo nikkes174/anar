@@ -25,7 +25,7 @@
     request: { new: "Новая", review: "На согласовании", accepted: "Принята", rejected: "Отклонена", canceled: "Отменена" },
     service: { awaiting_booking: "Ожидает записи", scheduled: "Запланировано", done: "Завершено", moved: "Перенесено", canceled: "Отменено", no_show: "Не состоялось", time_review: "Согласуется время", awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
     consultation: { awaiting_booking: "Ожидает записи", scheduled: "Запланирована", done: "Завершена", moved: "Перенесена", canceled: "Отменена", no_show: "Не состоялась", time_review: "Согласуется время" },
-    program: { awaiting_start: "Ожидает начала", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
+    program: { awaiting_start: "Ожидает начала", awaiting_payment: "Ожидает оплаты", active: "Активно", paused: "На паузе", completed: "Завершено", terminated: "Прекращено" },
     task: { pending: "Ожидает выполнения", done: "Выполнено", not_done: "Не выполнено", skipped: "Пропущено", canceled: "Отменено" },
     grant: { active: "Действует", revoked: "Отозвано", expired: "Истекло" }
   };
@@ -793,6 +793,7 @@
   }
 
   function programCard(program) {
+    const lifecycle = program.lifecycle_status || program.status;
     const card = make("article", "admin-console-card admin-program-card");
     const heading = make("div", "admin-program-card__heading");
     const name = make("button", "admin-patient-link", program.client_name || "Без имени");
@@ -801,13 +802,14 @@
     const identity = make("div");
     identity.append(name);
     if (program.username) identity.append(make("p", "admin-form-hint", "@" + program.username));
-    heading.append(identity, make("span", "admin-program-badge", statusLabel(program.status, "program")));
+    heading.append(identity, make("span", "admin-program-badge", statusLabel(program.effective_status || program.status, "program")));
     card.append(heading);
     const details = make("dl", "admin-program-details");
     for (const [label, value] of [
-      ["Период", program.starts_on ? displayDate(program.starts_on) + " — " + displayDate(program.ends_on) : "Не начат"],
-      ["Длительность", program.duration_days + " дн."],
-      ["Осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
+      ["Плановый период", program.starts_on ? displayDate(program.starts_on) + " — " + displayDate(program.ends_on) : "Не начат"],
+      ["Оплачено до", program.paid_ends_on ? displayDate(program.paid_ends_on) : "—"],
+      ["Плановая длительность", program.duration_days + " дн."],
+      ["Оплаченных дней осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
       ["Стоимость", money(program.amount_cents)],
       ["Оплата текущего периода", program.payment_status === "paid" && !program.payment_confirmed_by_admin ? "Требует подтверждения" : paymentLabel(program.payment_status)],
       ["Следующий разбор", displayDateTime(program.next_review_at)]
@@ -831,8 +833,8 @@
     more.append(make("summary", "", "Другие действия"));
     const secondary = make("div", "admin-console-row-actions");
     more.append(secondary);
-    if (program.status === "awaiting_start") controls.append(action(program.starts_on ? "Изменить период" : "Назначить период", () => openProgramForm(program, "start"), false));
-    if (["active", "paused", "completed"].includes(program.status)) {
+    if (lifecycle === "awaiting_start") controls.append(action(program.starts_on ? "Изменить период" : "Назначить период", () => openProgramForm(program, "start"), false));
+    if (["active", "paused", "completed"].includes(lifecycle)) {
       controls.append(action("Продлить ведение", () => openProgramForm(program, "extend")));
     }
     if (program.current_period_id && ["paid", "unpaid"].includes(program.payment_status)) {
@@ -857,9 +859,9 @@
       chat.rel = "noopener noreferrer";
       secondary.append(chat);
     }
-    if (program.status === "active") secondary.append(action("Поставить на паузу", () => void programAction(program, "pause", "Приостановить сопровождение?")));
-    if (program.status === "paused") secondary.append(action("Возобновить", () => void programAction(program, "resume", "Возобновить сопровождение?")));
-    if (["active", "paused", "awaiting_start"].includes(program.status)) {
+    if (lifecycle === "active") secondary.append(action("Поставить на паузу", () => void programAction(program, "pause", "Приостановить сопровождение?")));
+    if (lifecycle === "paused") secondary.append(action("Возобновить", () => void programAction(program, "resume", "Возобновить сопровождение?")));
+    if (["active", "paused", "awaiting_start"].includes(lifecycle)) {
       secondary.append(action("Завершить", () => void programAction(program, "finish", "Завершить сопровождение?")));
     }
     const tasks = make("div", "admin-console-detail");
@@ -869,7 +871,7 @@
     secondary.append(action("Чек-ины", () => void showProgramCheckins(program.id, checkins)));
     card.append(controls);
     card.append(more);
-    if (["active", "paused"].includes(program.status)) {
+    if (["active", "paused"].includes(lifecycle)) {
       const review = make("input");
       review.type = "datetime-local";
       review.value = program.next_review_at ? dateTimeInput(program.next_review_at) : "";

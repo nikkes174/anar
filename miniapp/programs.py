@@ -43,13 +43,17 @@ async def cycle_period(session: AsyncSession, program: Program) -> ProgramPeriod
         ProgramPeriod.starts_on == program.starts_on).order_by(ProgramPeriod.created_at.desc()).limit(1))
 
 
-async def renewal_period(session: AsyncSession, program: Program) -> ProgramPeriod | None:
-    """The current cycle ends only after contiguous, manually paid extensions."""
+async def renewal_period(session: AsyncSession, program: Program, today: date | None = None) -> ProgramPeriod | None:
+    """Find the paid boundary, including a later period once it has actually started."""
     period = await cycle_period(session, program)
     if not period:
         return await latest_period(session, program.id)
     later = (await session.scalars(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id,
         ProgramPeriod.starts_on > period.starts_on).order_by(ProgramPeriod.starts_on, ProgramPeriod.created_at.desc()))).all()
+    if today:
+        started_paid = [p for p in (period, *later) if p.starts_on <= today and confirmed_period(p)]
+        if started_paid:
+            period = started_paid[-1]
     for candidate in later:
         if candidate.starts_on <= period.ends_on:
             continue
@@ -93,6 +97,29 @@ async def queue_event(session: AsyncSession, program: Program, event: str, run_a
     for audience in audiences:
         await enqueue_job(session, job_type=f"program_event_{audience}", payload=payload, run_at=run_at,
                           idempotency_key=f"program-event:{audience}:{identity}")
+
+
+def confirmed_period(period: ProgramPeriod) -> bool:
+    return period.payment_status == "paid" and period.payment_source == "manual" and period.payment_marked_by is not None
+
+
+async def queue_confirmed_extension(session: AsyncSession, program: Program, period: ProgramPeriod) -> None:
+    """One confirmation per period, including when a previously unpaid period is marked paid later."""
+    if not confirmed_period(period):
+        return
+    for audience in ("client", "admin"):
+        key = f"program-extension-confirmed:{audience}:{period.id}"
+        job_id = await enqueue_job(session, job_type=f"program_event_{audience}",
+            payload={"program_id": str(program.id), "period_id": str(period.id), "event": "extended",
+                     "payment_confirmed": True}, run_at=now_utc(), idempotency_key=key)
+        if job_id is None:
+            job = await session.scalar(select(BackgroundJob).where(BackgroundJob.idempotency_key == key).with_for_update())
+            if job and job.status in {"done", "failed", "canceled"}:
+                delivered = await session.scalar(select(NotificationDelivery.id).where(
+                    NotificationDelivery.job_id == job.id, NotificationDelivery.status.in_(("pending", "sent", "unknown"))).limit(1))
+                if not delivered:
+                    job.status, job.attempts, job.next_attempt_at = "pending", 0, None
+                    job.run_at, job.completed_at, job.last_error = now_utc(), None, None
 
 
 async def schedule_tasks(session: AsyncSession, program: Program, start: date, end: date, zone: ZoneInfo) -> None:
@@ -158,7 +185,7 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
     if not program.ends_on or not program.starts_on:
         return
     now = now_utc()
-    period = await renewal_period(session, program)
+    period = await renewal_period(session, program, now.astimezone(zone).date())
     if not period:
         return
     end = period.ends_on
@@ -191,7 +218,7 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
                           actual_ends_on=end, scheduled_completion=True)
 
 
-async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> None:
+async def activate(session: AsyncSession, program: Program, zone: ZoneInfo, *, notify_started: bool = True) -> None:
     order = await session.get(Order, program.order_id)
     if not order or order.request_status in {"rejected", "canceled"}:
         raise ValueError("Заявка закрыта")
@@ -211,11 +238,12 @@ async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> N
     if program.starts_on and program.ends_on:
         await schedule_tasks(session, program, program.starts_on, program.ends_on, zone)
     await reschedule(session, program, zone)
-    await queue_event(session, program, "started", now_utc(), period_id=(await latest_period(session, program.id)).id)
+    if notify_started:
+        await queue_event(session, program, "started", now_utc(), period_id=(await latest_period(session, program.id)).id)
 
 
 async def complete(session: AsyncSession, program: Program, *, automatic: bool, actual_ends_on: date | None = None) -> None:
-    renewal = await renewal_period(session, program)
+    renewal = await renewal_period(session, program, actual_ends_on or program.ends_on)
     program.schedule_revision += 1
     program.status, program.updated_at = "completed", now_utc()
     await cancel_scheduled_jobs(session, program.id)

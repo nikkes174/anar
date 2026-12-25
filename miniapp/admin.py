@@ -16,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from miniapp.auth import current_admin, require_admin_csrf
+from miniapp.accompaniment_access import paid_program_condition, paid_programs
 from miniapp.db import get_session
+from miniapp.config import CoreSettings
 from miniapp.models import (
     AccessGrant,
     AppSetting,
@@ -36,6 +38,7 @@ from miniapp.models import (
     PaymentEvent,
     PauseInterval,
     Program,
+    ProgramPeriod,
     Refund,
     Resource,
     ResourceAssignment,
@@ -48,7 +51,7 @@ from miniapp.models import (
 )
 from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.jobs import enqueue_job
-from miniapp.programs import cancel_scheduled_jobs
+from miniapp.programs import cancel_scheduled_jobs, clinic_zone, confirmed_period, renewal_period
 from miniapp.schedule import generate_slot_candidates
 
 
@@ -285,11 +288,16 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     today_start = datetime.combine(today, time.min, tzinfo=zone).astimezone(timezone.utc)
     today_end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
     appointments_today = await session.scalar(select(func.count(Consultation.id)).join(BookingReservation, BookingReservation.id == Consultation.reservation_id).where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.status == "booked", BookingReservation.starts_at >= today_start, BookingReservation.starts_at < today_end))
-    active_programs = await session.scalar(select(func.count(Program.id)).where(Program.status.in_(("active", "paused"))))
+    active_programs = await session.scalar(select(func.count(func.distinct(Program.client_id))).where(paid_program_condition(today, now)))
     orders_new = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "new"))
     accepted_requests = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "accepted"))
     due_tasks = await session.scalar(select(func.count(TaskInstance.id)).where(TaskInstance.due_at <= now, TaskInstance.status == "pending"))
-    ending_soon = await session.scalar(select(func.count(Program.id)).where(Program.status == "active", Program.ends_on >= today, Program.ends_on <= today + timedelta(days=7)))
+    paid_until = (select(func.max(ProgramPeriod.ends_on)).where(ProgramPeriod.program_id == Program.id,
+        ProgramPeriod.starts_on >= Program.starts_on, ProgramPeriod.payment_status == "paid",
+        ProgramPeriod.payment_source == "manual", ProgramPeriod.payment_marked_by.is_not(None))
+        .correlate(Program).scalar_subquery())
+    ending_soon = await session.scalar(select(func.count(Program.id)).where(paid_program_condition(today, now),
+        paid_until >= today, paid_until <= today + timedelta(days=7)))
     notification_errors = await session.scalar(select(func.count(NotificationDelivery.id)).where(NotificationDelivery.status.in_(("failed", "unknown"))))
     upcoming_rows = (await session.execute(select(Consultation, BookingReservation, User).join(BookingReservation, BookingReservation.id == Consultation.reservation_id)
         .outerjoin(User, User.id == Consultation.client_id)
@@ -324,7 +332,7 @@ async def clients(q: str = Query(default="", max_length=100), limit: int = Query
 
 
 @router.get("/clients/{client_id}")
-async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session), request: Request = None) -> dict[str, object]:
     _owner(admin)
     user = await session.get(User, client_id)
     if user is None:
@@ -332,6 +340,20 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     orders = (await session.scalars(select(Order).where(Order.client_id == client_id).order_by(Order.created_at.desc()).limit(100))).all()
     grants = (await session.scalars(select(AccessGrant).where(AccessGrant.client_id == client_id).order_by(AccessGrant.created_at.desc()))).all()
     programs = (await session.scalars(select(Program).where(Program.client_id == client_id).order_by(Program.created_at.desc()))).all()
+    instant = _utcnow()
+    fallback = request.app.state.settings.clinic_timezone if request else CoreSettings.load().clinic_timezone
+    today = instant.astimezone(await clinic_zone(session, fallback)).date()
+    paid_ids = {p.id for p in await paid_programs(session, client_id, clinic_timezone=fallback, now=instant)}
+    program_data = []
+    for program in programs:
+        status = program.status
+        if status == "active" and program.id not in paid_ids:
+            status = "completed" if program.ends_on and program.ends_on < today else "awaiting_payment"
+        period = await renewal_period(session, program, today)
+        program_data.append({"id": str(program.id), "status": status,
+            "starts_on": program.starts_on.isoformat() if program.starts_on else None,
+            "ends_on": program.ends_on.isoformat() if program.ends_on else None,
+            "paid_ends_on": period.ends_on.isoformat() if period and confirmed_period(period) else None})
     consultations = (await session.execute(select(Consultation, BookingReservation).outerjoin(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
     ).where(Consultation.client_id == client_id).order_by(BookingReservation.starts_at.desc().nulls_last()).limit(100))).all()
@@ -346,7 +368,7 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
                                "ends_at": reservation.ends_at.isoformat() if reservation else None, "patient_name": _patient_name(item, user), "contact_phone": item.contact_phone}
                               for item, reservation in consultations],
             "grants": [{"id": str(grant.id), "type": grant.grant_type, "status": grant.status, "starts_at": grant.starts_at.isoformat(), "ends_at": grant.ends_at.isoformat() if grant.ends_at else None} for grant in grants],
-            "programs": [{"id": str(program.id), "status": program.status, "starts_on": program.starts_on.isoformat() if program.starts_on else None, "ends_on": program.ends_on.isoformat() if program.ends_on else None} for program in programs],
+            "programs": program_data,
             "tasks": [{"id": str(item.id), "program_id": str(item.program_id), "title": item.title, "status": item.status, "due_at": item.due_at.isoformat()} for item in tasks]}
 
 
@@ -1313,6 +1335,9 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
             BookingReservation.status == "booked", BookingReservation.starts_at >= start_at, BookingReservation.starts_at < end_at)) or 0)
     active_program_count = int(await session.scalar(select(func.count(Program.id)).where(
         Program.status == "active", Program.starts_on <= end, Program.ends_on >= start,
+        select(ProgramPeriod.id).where(ProgramPeriod.program_id == Program.id, ProgramPeriod.starts_on >= Program.starts_on,
+            ProgramPeriod.starts_on <= end, ProgramPeriod.ends_on >= start, ProgramPeriod.payment_status == "paid",
+            ProgramPeriod.payment_source == "manual", ProgramPeriod.payment_marked_by.is_not(None)).exists(),
     )) or 0)
     completed_program_count = int(await session.scalar(select(func.count(Program.id)).where(
         Program.status == "completed", Program.updated_at >= start_at, Program.updated_at < end_at,

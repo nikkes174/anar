@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import asyncpg
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 
 from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, assign_material, update_consultation_status, update_order_status
 from miniapp.accompaniment_access import paid_programs
@@ -32,7 +32,7 @@ from miniapp.program_admin import (ExtendProgramPayload, PeriodPaymentPayload, S
                                   admin_programs, extend_program, finish_program, pause_program, resume_program,
                                   start_program, update_period_payment)
 from miniapp.programs import clinic_zone
-from miniapp.worker import execute_job, expire_due_programs
+from miniapp.worker import claim_job, execute_job, expire_due_programs, finish_job
 
 
 class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -541,6 +541,133 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for call in (c for c in bot.send_message.await_args_list if c.args[0] in (111111111, 222222222)):
             labels = [button.text for row in call.kwargs["reply_markup"].inline_keyboard for button in row]
             self.assertEqual(labels, ["Открыть диалог", "Открыть карточку клиента"])
+
+    async def test_unpaid_extension_only_notifies_after_manual_confirmation(self):
+        await self.start(days=14, paid="paid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, payment_status="unpaid"),
+                                          idempotency_key=str(uuid.uuid4()))
+        period_id = uuid.UUID(extension["period"]["id"])
+
+        async def events():
+            return await self.rows("""SELECT id,job_type,payload FROM background_jobs
+                WHERE payload->>'program_id'=$1 AND payload->>'period_id'=$2 AND payload->>'event'='extended'""",
+                str(self.program_id), str(period_id))
+
+        self.assertEqual(await events(), [])
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        rows = await events()
+        self.assertEqual(sum(row["job_type"] == "program_event_client" for row in rows), 1)
+        client_event = next(row for row in rows if row["job_type"] == "program_event_client")
+        bot = Mock()
+        bot.send_message = AsyncMock(return_value=Mock(message_id=73))
+        job = {"id": client_event["id"], "job_type": client_event["job_type"], "payload": json.loads(client_event["payload"])}
+        await execute_job(self.factory, bot, self.settings, job)
+        await execute_job(self.factory, bot, self.settings, job)
+        bot.send_message.assert_awaited_once()
+        self.assertIn("продлено", bot.send_message.await_args.args[1])
+
+        # Reverting and re-saving a period must not produce a second success event.
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="unpaid"))
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        rows = await events()
+        self.assertEqual(sum(row["job_type"] == "program_event_client" for row in rows), 1)
+
+    async def test_paid_extension_created_by_admin_notifies_once(self):
+        await self.start(days=14, paid="paid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, payment_status="paid"),
+                                          idempotency_key=str(uuid.uuid4()))
+        period_id = uuid.UUID(extension["period"]["id"])
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        rows = await self.rows("""SELECT id,job_type FROM background_jobs WHERE payload->>'program_id'=$1
+            AND payload->>'period_id'=$2 AND payload->>'event'='extended'""", str(self.program_id), str(period_id))
+        self.assertEqual(sum(row["job_type"] == "program_event_client" for row in rows), 1)
+
+    async def test_revoked_before_delivery_can_be_confirmed_again(self):
+        await self.start(days=14, paid="paid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, payment_status="unpaid"),
+                                          idempotency_key=str(uuid.uuid4()))
+        period_id = uuid.UUID(extension["period"]["id"])
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="unpaid"))
+        rows = await self.rows("""SELECT id FROM background_jobs WHERE payload->>'period_id'=$1
+            AND payload->>'event'='extended' AND job_type='program_event_client'""", str(period_id))
+        self.assertEqual(len(rows), 1)
+        job_id = rows[0]["id"]
+        async def prioritize_test_job():
+            # The worker claims globally; only adjust this test's own job.
+            async with self.factory() as session:
+                await session.execute(update(BackgroundJob).where(BackgroundJob.id == job_id)
+                                      .values(run_at=datetime(1970, 1, 1, tzinfo=timezone.utc)))
+                await session.commit()
+
+        await prioritize_test_job()
+        bot = Mock()
+        bot.send_message = AsyncMock(return_value=Mock(message_id=74))
+        claimed = await claim_job(self.factory)
+        self.assertEqual(claimed["id"], job_id)
+        await execute_job(self.factory, bot, self.settings, claimed)
+        bot.send_message.assert_not_awaited()
+        self.assertTrue(await finish_job(self.factory, job_id, claimed["lock_token"]))
+
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        await prioritize_test_job()
+        claimed = await claim_job(self.factory)
+        self.assertEqual(claimed["id"], job_id)
+        await execute_job(self.factory, bot, self.settings, claimed)
+        await execute_job(self.factory, bot, self.settings, claimed)
+        bot.send_message.assert_awaited_once()
+        self.assertTrue(await finish_job(self.factory, job_id, claimed["lock_token"]))
+        await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"))
+        state = (await self.rows("SELECT status FROM background_jobs WHERE id=$1", job_id))[0]["status"]
+        self.assertEqual(state, "done")
+
+    async def test_unpaid_current_period_is_not_active_and_late_payment_restores_access(self):
+        initial = await self.start(days=14, paid="paid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, payment_status="unpaid"),
+                                          idempotency_key=str(uuid.uuid4()))
+        period_id = uuid.UUID(extension["period"]["id"])
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
+        async with self.factory() as session:
+            zone = await clinic_zone(session, self.settings.clinic_timezone)
+        boundary = datetime.combine(datetime.fromisoformat(initial["ends_on"]).date() + timedelta(days=1),
+                                    time.min, zone).astimezone(timezone.utc)
+
+        async def listing(at, status=None):
+            async with self.factory() as session:
+                admin = await session.get(AdminUser, self.admin_id)
+                with patch("miniapp.program_admin.now_utc", return_value=at):
+                    return await admin_programs(client_id=self.user_ids[0], status=status, q="", payment_status=None,
+                                               ending_soon=False, request=request, admin=admin, session=session)
+
+        before = await listing(boundary - timedelta(seconds=1))
+        self.assertEqual(before["programs"][0]["payment_status"], "paid")
+        self.assertEqual(before["programs"][0]["effective_status"], "active")
+        after = await listing(boundary + timedelta(hours=1))
+        self.assertEqual(after["programs"][0]["payment_status"], "unpaid")
+        self.assertEqual(after["programs"][0]["effective_status"], "awaiting_payment")
+        self.assertEqual(after["programs"][0]["status"], "awaiting_payment")
+        self.assertEqual(after["programs"][0]["lifecycle_status"], "active")
+        self.assertEqual(after["counts"]["active"], before["counts"]["active"] - 1)
+        self.assertEqual((await listing(boundary + timedelta(hours=1), "active"))["programs"], [])
+        async with self.factory() as session:
+            self.assertTrue(await paid_programs(session, self.user_ids[0], clinic_timezone=self.settings.clinic_timezone,
+                                                now=boundary - timedelta(seconds=1)))
+            self.assertFalse(await paid_programs(session, self.user_ids[0], clinic_timezone=self.settings.clinic_timezone,
+                                                 now=boundary + timedelta(hours=1)))
+
+        with patch("miniapp.program_admin.now_utc", return_value=boundary + timedelta(hours=1)):
+            await self.call_admin(update_period_payment, period_id, PeriodPaymentPayload(payment_status="paid"), request=request)
+        restored = await listing(boundary + timedelta(hours=1))
+        self.assertEqual(restored["programs"][0]["effective_status"], "active")
+        self.assertEqual(restored["counts"]["active"], before["counts"]["active"])
+        async with self.factory() as session:
+            self.assertTrue(await paid_programs(session, self.user_ids[0], clinic_timezone=self.settings.clinic_timezone,
+                                                now=boundary + timedelta(hours=1)))
+        reminders = await self.rows("""SELECT payload FROM background_jobs WHERE payload->>'program_id'=$1
+            AND payload->>'event'='ending' AND status='pending'""", str(self.program_id))
+        self.assertTrue(reminders)
+        self.assertTrue(all(json.loads(row["payload"])["period_id"] == str(period_id) for row in reminders))
 
     async def test_extension_and_pause_replace_pending_renewal_reminders(self):
         await self.start(days=14, paid="paid")

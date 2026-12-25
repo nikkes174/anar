@@ -38,7 +38,7 @@ from miniapp.models import (
     User,
 )
 from miniapp.notification_links import admin_card_button, client_webapp_markup
-from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period,
+from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, confirmed_period, latest_period,
                               renewal_period, reschedule, schedule_ending_reminders)
 
 logger = logging.getLogger("anar.worker")
@@ -388,13 +388,17 @@ async def _prior_ending_deliveries(session: AsyncSession, program_id: uuid.UUID,
     return any(client is not None for client, _ in rows), {admin for _, admin in rows if admin is not None}
 
 
-async def _prior_completion_deliveries(session: AsyncSession, period_id: uuid.UUID, job_id: uuid.UUID) -> tuple[bool, set[int]]:
-    rows = (await session.execute(select(NotificationDelivery.client_id, NotificationDelivery.admin_telegram_id)
+async def _prior_completion_deliveries(session: AsyncSession, period_id: uuid.UUID, job_id: uuid.UUID,
+                                       event: str = "completed", since: datetime | None = None) -> tuple[bool, set[int]]:
+    query = (select(NotificationDelivery.client_id, NotificationDelivery.admin_telegram_id)
         .join(BackgroundJob, BackgroundJob.id == NotificationDelivery.job_id).where(
             BackgroundJob.id != job_id, BackgroundJob.payload["period_id"].astext == str(period_id),
-            BackgroundJob.payload["event"].astext == "completed",
+            BackgroundJob.payload["event"].astext == event,
             NotificationDelivery.channel == "telegram", NotificationDelivery.status.in_(("pending", "sent", "unknown")),
-        ))).all()
+        ))
+    if since:
+        query = query.where(NotificationDelivery.created_at >= since)
+    rows = (await session.execute(query)).all()
     return any(client is not None for client, _ in rows), {admin for _, admin in rows if admin is not None}
 
 
@@ -438,9 +442,16 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
             period = await session.get(ProgramPeriod, uuid.UUID(payload["period_id"])) if payload.get("period_id") else await latest_period(session, program.id)
             if not period or period.program_id != program.id:
                 return
+            if event == "extended":
+                # Older jobs were queued on creation, including for unpaid periods.
+                if not payload.get("payment_confirmed") or not confirmed_period(period) or program.status not in {"active", "paused"}:
+                    return
+                skip_client, skip_admins = await _prior_completion_deliveries(
+                    session, period.id, job["id"], "extended", period.payment_paid_at)
             end = period.ends_on
             if event == "ending" or payload.get("scheduled_completion"):
-                current = await renewal_period(session, program)
+                zone = await clinic_zone(session, settings.clinic_timezone)
+                current = await renewal_period(session, program, _utcnow().astimezone(zone).date())
                 if not current or current.id != period.id:
                     return
                 end = current.ends_on
