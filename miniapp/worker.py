@@ -18,10 +18,10 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from miniapp.accompaniment_access import paid_programs
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.models import (
-    AccessGrant,
     AppSetting,
     BackgroundJob,
     BookingReservation,
@@ -387,6 +387,9 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
                 raise ValueError("Неизвестное событие сопровождения")
             if event == "ending" and (program.status != "active" or payload.get("revision") != program.schedule_revision):
                 return
+            if event == "ending" and not await paid_programs(session, program.client_id, program_id=program.id,
+                                                               clinic_timezone=settings.clinic_timezone):
+                return
             period = await session.get(ProgramPeriod, uuid.UUID(payload["period_id"])) if payload.get("period_id") else await latest_period(session, program.id)
             if not period or period.program_id != program.id:
                 return
@@ -542,14 +545,10 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 program = await session.scalar(select(Program).where(Program.id == task.program_id)) if task else None
                 user = await session.scalar(select(User).where(User.id == program.client_id)) if program and program.client_id else None
                 today = _utcnow().astimezone(await clinic_zone(session, settings.clinic_timezone)).date()
-                grant = await session.scalar(select(AccessGrant.id).where(
-                    AccessGrant.order_id == program.order_id, AccessGrant.client_id == program.client_id,
-                    AccessGrant.grant_type == "accompaniment", AccessGrant.status == "active",
-                    AccessGrant.starts_at <= _utcnow(),
-                    (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > _utcnow()),
-                )) if program else None
+                paid = await paid_programs(session, program.client_id, program_id=program.id,
+                                           clinic_timezone=settings.clinic_timezone) if program else []
                 if (not task or task.status != "pending" or not program or program.status != "active"
-                        or program.ends_on is not None and program.ends_on < today or grant is None
+                        or program.ends_on is not None and program.ends_on < today or not paid
                         or job["payload"].get("revision", program.schedule_revision) != program.schedule_revision
                         or task.due_at > _utcnow() + timedelta(days=1)
                         or not user or not user.notifications_enabled or not user.telegram_user_id):
@@ -567,13 +566,8 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                         or job["payload"].get("revision", program.schedule_revision) != program.schedule_revision
                         or program.ends_on is not None and program.ends_on < today):
                     return
-                grant = await session.scalar(select(AccessGrant.id).where(
-                    AccessGrant.order_id == program.order_id, AccessGrant.client_id == program.client_id,
-                    AccessGrant.grant_type == "accompaniment", AccessGrant.status == "active",
-                    AccessGrant.starts_at <= _utcnow(),
-                    (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > _utcnow()),
-                ))
-                if grant is None:
+                if not await paid_programs(session, program.client_id, program_id=program.id,
+                                           clinic_timezone=settings.clinic_timezone):
                     return
                 user = await session.scalar(select(User).where(User.id == program.client_id))
                 if not user or not user.notifications_enabled or not user.telegram_user_id:

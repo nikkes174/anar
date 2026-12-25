@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -12,7 +12,8 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from miniapp.auth import current_client, require_cabinet
+from miniapp.accompaniment_access import paid_programs
+from miniapp.auth import current_client, require_accompaniment, require_cabinet
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
@@ -136,14 +137,15 @@ async def cabinet_summary(user: User = Depends(current_client), session: AsyncSe
     now = _utcnow()
     upcoming = next((item for item in appointments if item["starts_at"] and datetime.fromisoformat(item["starts_at"]["at"]) >= now and item["status"] == "scheduled"), None)
     programs = await _owned_programs(session, user.id)
-    active = next((item for item in programs if item.status in {"active", "paused"}), None)
+    paid = await paid_programs(session, user.id)
+    active = paid[0] if paid else next((item for item in programs if item.status in {"active", "paused"}), None)
     if active is None:
         active = next((item for item in programs if item.status == "awaiting_start"), None)
     if active is None:
         active = next((item for item in programs if item.status in {"completed", "terminated"}), None)
     due_tasks: list[dict[str, object]] = []
     clinic_today = await _clinic_today(session)
-    if active and active.status == "active" and not _program_expired(active, clinic_today):
+    if active and any(p.id == active.id for p in paid):
         cycle = await cycle_period(session, active)
         due_tasks = (await session.execute(
             select(TaskInstance.id, TaskInstance.title, TaskInstance.due_at, TaskInstance.status)
@@ -159,9 +161,9 @@ async def cabinet_summary(user: User = Depends(current_client), session: AsyncSe
             "status": "completed" if active.status == "active" and _program_expired(active, clinic_today) else active.status,
             "starts_on": active.starts_on.isoformat() if active.starts_on else None,
             "ends_on": active.ends_on.isoformat() if active.ends_on else None,
-            "day": await _program_day(session, active, clinic_today),
+            "day": await _program_day(session, active, clinic_today) if any(p.id == active.id for p in paid) else None,
             "duration_days": active.duration_days,
-            "next_review_at": _local_time(active.next_review_at, zone),
+            "next_review_at": _local_time(active.next_review_at, zone) if any(p.id == active.id for p in paid) else None,
         } if active else None,
         "tasks_today": [{"id": str(row.id), "title": row.title, "due_at": _local_time(row.due_at, zone), "status": row.status} for row in due_tasks],
     }
@@ -252,17 +254,28 @@ async def request_consultation_change(
 
 @router.get("/tasks")
 async def cabinet_tasks(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    await require_cabinet(user, session)
-    programs = await _owned_programs(session, user.id)
+    programs = await require_accompaniment(user, session)
     program_ids = [program.id for program in programs]
     if not program_ids:
         return {"tasks": [], "empty": True}
     zone = _zone(user.timezone)
     today = await _clinic_today(session)
+    clinic = await clinic_zone(session, CoreSettings.load().clinic_timezone)
     program_by_id = {program.id: program for program in programs}
     cycles = {program.id: await cycle_period(session, program) for program in programs}
+    current_ends = {}
+    for program in programs:
+        period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id,
+            ProgramPeriod.starts_on >= program.starts_on, ProgramPeriod.starts_on <= today, ProgramPeriod.ends_on >= today)
+            .order_by(ProgramPeriod.starts_on.desc(), ProgramPeriod.created_at.desc()).limit(1))
+        if period:
+            current_ends[program.id] = datetime.combine(period.ends_on + timedelta(days=1), time.min, tzinfo=clinic)
+    if not current_ends:
+        return {"tasks": [], "empty": True}
     rows = (await session.scalars(
-        select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at)
+        select(TaskInstance).where(or_(*(and_(TaskInstance.program_id == pid, TaskInstance.due_at < end)
+                                          for pid, end in current_ends.items())))
+        .order_by(TaskInstance.due_at)
     )).all()
     return {"tasks": [
         {"id": str(task.id), "program_id": str(task.program_id), "title": task.title, "description": task.description,
@@ -279,20 +292,11 @@ class TaskResultPayload(BaseModel):
 
 @router.patch("/tasks/{task_id}")
 async def update_task_result(task_id: uuid.UUID, payload: TaskResultPayload, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    await require_cabinet(user, session)
-    await session.commit()
+    programs = await require_accompaniment(user, session, lock=True)
     task = await session.scalar(
         select(TaskInstance)
         .join(Program, Program.id == TaskInstance.program_id)
-        .join(AccessGrant, and_(
-            AccessGrant.order_id == Program.order_id,
-            AccessGrant.client_id == user.id,
-            AccessGrant.grant_type == "accompaniment",
-            AccessGrant.status == "active",
-            AccessGrant.starts_at <= _utcnow(),
-            (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > _utcnow()),
-        ))
-        .where(TaskInstance.id == task_id, Program.client_id == user.id)
+        .where(TaskInstance.id == task_id, Program.client_id == user.id, Program.id.in_([p.id for p in programs]))
         .with_for_update()
     )
     if task is None:
@@ -313,61 +317,42 @@ async def update_task_result(task_id: uuid.UUID, payload: TaskResultPayload, use
 @router.get("/materials")
 async def cabinet_materials(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     await require_cabinet(user, session)
-    unassigned = ~exists(select(ResourceAssignment.id).where(ResourceAssignment.resource_id == Resource.id))
-    general = (await session.scalars(select(Resource).where(Resource.published.is_(True), unassigned))).all()
-    assigned = (await session.scalars(
-        select(Resource).join(ResourceAssignment, ResourceAssignment.resource_id == Resource.id)
-        .outerjoin(Order, Order.id == ResourceAssignment.order_id)
-        .outerjoin(Service, Service.id == Order.service_id)
-        .where(
-            Resource.published.is_(True), ResourceAssignment.client_id == user.id,
-            or_(
-                ResourceAssignment.order_id.is_(None),
-                exists(select(AccessGrant.id).where(
-                    AccessGrant.order_id == ResourceAssignment.order_id,
-                    AccessGrant.client_id == user.id,
-                    AccessGrant.grant_type == Service.service_type,
-                    AccessGrant.status == "active",
-                    AccessGrant.starts_at <= _utcnow(),
-                    (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > _utcnow()),
-                )),
-            ),
-        )
-    )).all()
-    unique = {item.id: item for item in [*general, *assigned]}
+    resources = (await session.scalars(await visible_materials(session, user.id))).all()
     return {"materials": [
         {"id": str(item.id), "title": item.title, "type": item.resource_type, "content": item.content if item.resource_type != "pdf" else None,
          "download_url": f"/api/miniapp/cabinet/materials/{item.id}/file" if item.resource_type == "pdf" else None,
          "version": item.version}
-        for item in unique.values()
+        for item in resources
     ]}
+
+
+async def visible_materials(session: AsyncSession, user_id: int):
+    paid_orders = [p.order_id for p in await paid_programs(session, user_id)]
+    now = _utcnow()
+    consultation_grant = exists(select(AccessGrant.id).where(
+        AccessGrant.order_id == Order.id, AccessGrant.client_id == user_id,
+        AccessGrant.grant_type == "consultation", AccessGrant.status == "active", AccessGrant.starts_at <= now,
+        (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > now),
+    ))
+    assigned = (select(ResourceAssignment.id).join(Order, Order.id == ResourceAssignment.order_id)
+        .join(Service, Service.id == Order.service_id).where(
+            ResourceAssignment.resource_id == Resource.id, ResourceAssignment.client_id == user_id,
+            or_(and_(Service.service_type == "consultation", consultation_grant),
+                and_(Service.service_type == "accompaniment", Order.id.in_(paid_orders))),
+        ).exists())
+    unassigned = ~exists(select(ResourceAssignment.id).where(ResourceAssignment.resource_id == Resource.id))
+    # Legacy assignments without an order cannot be safely classified.
+    return select(Resource).where(Resource.published.is_(True), or_(unassigned, assigned))
 
 
 @router.get("/materials/{resource_id}/file")
 async def download_material(resource_id: uuid.UUID, request: Request, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)):
     await require_cabinet(user, session)
-    resource = await session.scalar(select(Resource).where(Resource.id == resource_id, Resource.resource_type == "pdf", Resource.published.is_(True)))
+    resource = await session.scalar(select(Resource).where(Resource.id == resource_id,
+        Resource.resource_type == "pdf", Resource.published.is_(True)))
     if resource is None or not resource.private_storage_key:
         raise HTTPException(status_code=404, detail="Материал не найден")
-    any_assignment = await session.scalar(select(ResourceAssignment.id).where(ResourceAssignment.resource_id == resource.id).limit(1))
-    assigned = await session.scalar(
-        select(ResourceAssignment.id)
-        .outerjoin(Order, Order.id == ResourceAssignment.order_id)
-        .outerjoin(Service, Service.id == Order.service_id)
-        .where(ResourceAssignment.resource_id == resource.id, ResourceAssignment.client_id == user.id)
-        .where(or_(
-            ResourceAssignment.order_id.is_(None),
-            exists(select(AccessGrant.id).where(
-                AccessGrant.order_id == ResourceAssignment.order_id,
-                AccessGrant.client_id == user.id,
-                AccessGrant.grant_type == Service.service_type,
-                AccessGrant.status == "active",
-                AccessGrant.starts_at <= _utcnow(),
-                (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > _utcnow()),
-            )),
-        ))
-    )
-    if any_assignment is not None and assigned is None:
+    if not await session.scalar((await visible_materials(session, user.id)).where(Resource.id == resource_id)):
         raise HTTPException(status_code=403, detail="Нет доступа к материалу")
     settings = request.app.state.settings
     root = settings.private_materials_dir.resolve()
@@ -379,9 +364,8 @@ async def download_material(resource_id: uuid.UUID, request: Request, user: User
 
 @router.get("/progress")
 async def cabinet_progress(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    await require_cabinet(user, session)
+    programs = await require_accompaniment(user, session)
     today = await _clinic_today(session)
-    programs = await _owned_programs(session, user.id)
     result = []
     for program in programs:
         cycle = await cycle_period(session, program)
@@ -439,9 +423,8 @@ async def request_program_renewal(program_id: uuid.UUID, user: User = Depends(cu
 
 @router.post("/check-ins", status_code=201)
 async def create_check_in(payload: CheckInPayload, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    await require_cabinet(user, session)
+    programs = await require_accompaniment(user, session, lock=True)
     today = await _clinic_today(session)
-    programs = await _owned_programs(session, user.id)
     program = next((item for item in programs if item.status == "active" and not _program_expired(item, today)), None)
     if program is None:
         raise HTTPException(status_code=403, detail="Нет активного сопровождения")

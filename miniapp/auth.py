@@ -13,9 +13,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from miniapp.accompaniment_access import paid_programs
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
-from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, Program, RateLimit, User, UserSession
+from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
 
 
@@ -53,14 +54,12 @@ async def _access_state(session: AsyncSession, user_id: int) -> dict[str, object
         )
     )).all()
     types = set(grants)
-    history = await session.scalar(select(AccessGrant.id).join(Program, Program.order_id == AccessGrant.order_id).where(
-        AccessGrant.client_id == user_id, AccessGrant.grant_type == "accompaniment",
-        AccessGrant.status == "active", Program.status.in_(("completed", "terminated"))).limit(1))
+    accompaniment = bool(await paid_programs(session, user_id))
     return {
         "cabinet": "cabinet" in types,
         "consultation": "consultation" in types,
-        "accompaniment": "accompaniment" in types,
-        "accompaniment_history": bool(history),
+        "accompaniment": accompaniment,
+        "accompaniment_history": False,
     }
 
 
@@ -110,13 +109,20 @@ async def current_admin(request: Request, session: AsyncSession = Depends(get_se
 
 
 async def require_cabinet(user: User, session: AsyncSession) -> None:
-    if not (await _access_state(session, user.id))["cabinet"]:
-        raise HTTPException(status_code=403, detail="Личный кабинет доступен после оплаты услуги")
+    now = _utcnow()
+    grant = await session.scalar(select(AccessGrant.id).where(
+        AccessGrant.client_id == user.id, AccessGrant.grant_type == "cabinet", AccessGrant.status == "active",
+        AccessGrant.starts_at <= now, (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > now),
+    ).limit(1))
+    if grant is None:
+        raise HTTPException(status_code=403, detail="Нет доступа к личному кабинету")
 
 
-async def require_accompaniment(user: User, session: AsyncSession) -> None:
-    if not (await _access_state(session, user.id))["accompaniment"]:
+async def require_accompaniment(user: User, session: AsyncSession, *, lock: bool = False) -> list:
+    programs = await paid_programs(session, user.id, lock=lock)
+    if not programs:
         raise HTTPException(status_code=403, detail="Нет доступа к сопровождению")
+    return programs
 
 
 @router.post("/auth/telegram")

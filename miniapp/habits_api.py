@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from miniapp.auth import current_admin, current_client, require_admin_csrf, require_cabinet
+from miniapp.auth import current_admin, current_client, require_admin_csrf, require_accompaniment
 from miniapp.db import get_session
 from miniapp.habit_service import (
     ICONS, MAX_DATE, MIN_DATE, Frequency, archive_habit, create_habit, habit_view, load_data,
@@ -93,21 +93,21 @@ async def stats(session: AsyncSession, user: User, period: str, habit_id: UUID |
 @client_router.get("")
 async def client_tracker(day: date | None = Query(default=None, alias="date"),
                          user: User = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session)
     return await tracker(session, user, day, "self")
 
 
 @client_router.get("/stats")
 async def client_stats(period: str = "7", habit_id: UUID | None = None,
                        user: User = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session)
     return await stats(session, user, period, habit_id)
 
 
 @client_router.post("", status_code=201)
 async def client_create(payload: HabitCreate, user: User = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session, lock=True)
     habit, _ = await create_habit(session, user, "self", user.id, payload, local_today(user.timezone))
     await session.commit()
     return {"id": str(habit.id)}
@@ -116,7 +116,7 @@ async def client_create(payload: HabitCreate, user: User = Depends(current_clien
 @client_router.patch("/{habit_id}")
 async def client_update(habit_id: UUID, payload: HabitFields, user: User = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
     await update_habit(session, habit, payload, local_today(user.timezone))
     await session.commit()
@@ -126,7 +126,7 @@ async def client_update(habit_id: UUID, payload: HabitFields, user: User = Depen
 @client_router.post("/{habit_id}/archive")
 async def client_archive(habit_id: UUID, user: User = Depends(current_client),
                          session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
     await archive_habit(session, habit, local_today(user.timezone))
     await session.commit()
@@ -136,7 +136,7 @@ async def client_archive(habit_id: UUID, user: User = Depends(current_client),
 @client_router.put("/{habit_id}/marks/{day}")
 async def client_mark(habit_id: UUID, day: date, payload: MarkPayload, user: User = Depends(current_client),
                       session: AsyncSession = Depends(get_session)):
-    await require_cabinet(user, session)
+    await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id)
     await set_mark(session, habit, checked_date(day, local_today(user.timezone)), payload.completed, local_today(user.timezone))
     await session.commit()

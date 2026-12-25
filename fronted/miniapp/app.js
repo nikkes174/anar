@@ -4,6 +4,8 @@
   let monthRequest = 0;
   let slotRequest = 0;
   let renderedMonth = "";
+  let cabinetLoad = 0;
+  let accessRefresh = null;
   const state = {
     page: "services",
     tab: "home",
@@ -155,7 +157,7 @@
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(body);
     }
-    const stopLoading = window.DNALoader?.begin({
+    const stopLoading = options.silent ? null : window.DNALoader?.begin({
       surface: "miniapp",
       size: method.toUpperCase() === "GET" ? "medium" : "compact",
       label: "Загрузка"
@@ -173,6 +175,10 @@
         const error = new Error(typeof message === "string" ? message : "Не удалось выполнить запрос.");
         error.status = response.status;
         error.code = data && data.code;
+        if (response.status === 403 && state.page === "cabinet" &&
+            /^\/api\/miniapp\/(habits(?:[/?]|$)|cabinet\/(tasks|check-ins|progress)(?:[/?]|$))/.test(path)) {
+          await refreshAccess();
+        }
         throw error;
       }
       return data;
@@ -188,6 +194,66 @@
     state.access = data.access || { cabinet: false, accompaniment: false };
     state.contacts = data.contacts || {};
     state.timezone = data.client && data.client.timezone || state.timezone;
+  }
+
+  function accompanimentCard(program) {
+    const card = node("section", { className: "miniapp-card" }, [
+      node("h2", { text: "Персональное сопровождение" }),
+      node("p", { className: "miniapp-caption", text: "Функционал станет доступен после начала оплаченного периода сопровождения." })
+    ]);
+    if (program && ["active", "paused", "completed"].includes(program.status)) {
+      card.append(node("div", { className: "miniapp-actions" }, [renewalButton(program)]));
+    }
+    return card;
+  }
+
+  function renewalButton(program) {
+    return button("Продлить сопровождение", async event => {
+      const control = event.currentTarget;
+      if (control.disabled) return;
+      control.disabled = true;
+      try {
+        const result = await request("/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request", { method: "POST" });
+        showNotice(result.reused ? "Заявка на продление уже отправлена." : "Заявка на продление отправлена специалисту.", "success");
+      } catch (error) { showNotice(error.message, "error"); }
+      finally { control.disabled = false; }
+    }, true);
+  }
+
+  // The session is unchanged when an administrator marks a period paid.
+  // Recheck on returning to the app and while the cabinet remains open.
+  function refreshAccess() {
+    if (!state.client || state.page !== "cabinet") return Promise.resolve();
+    if (accessRefresh) return accessRefresh;
+    const clientId = state.client.id;
+    accessRefresh = (async () => {
+      try {
+        const data = await request("/api/miniapp/bootstrap", { silent: true });
+        if (state.page !== "cabinet" || state.client?.id !== clientId) return;
+        const wasActive = state.access.accompaniment === true;
+        const isActive = data.access?.accompaniment === true;
+        state.access = data.access || { cabinet: false, accompaniment: false };
+        state.isAdmin = data.is_admin === true;
+        state.contacts = data.contacts || {};
+        if (!state.access.cabinet) {
+          ++cabinetLoad;
+          state.cabinetData = Object.create(null);
+          state.page = "services";
+          render();
+          return;
+        }
+        if (wasActive === isActive) return;
+        ++cabinetLoad;
+        state.cabinetData = Object.create(null);
+        state.cabinetMore = false;
+        document.querySelectorAll("dialog.habit-dialog[open]").forEach(dialog => dialog.close());
+        if (!isActive && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
+        await loadCabinetTab(state.tab);
+      } catch (_) {
+        // An unsuccessful refresh does not replace a valid session or interrupt a form.
+      }
+    })().finally(() => { accessRefresh = null; });
+    return accessRefresh;
   }
 
   function header() {
@@ -781,19 +847,7 @@
     }
     if (["active", "paused", "completed"].includes(program.status)) {
       card.append(node("div", { className: "miniapp-actions" }, [
-        button("Продлить сопровождение", async event => {
-          const control = event.currentTarget;
-          if (control.disabled) return;
-          control.disabled = true;
-          try {
-            const result = await request("/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request", { method: "POST" });
-            showNotice(result.reused ? "Заявка на продление уже отправлена." : "Заявка на продление отправлена специалисту.");
-          } catch (error) {
-            showNotice(error.message, "error");
-          } finally {
-            control.disabled = false;
-          }
-        }, true)
+        renewalButton(program)
       ]));
     }
     main.append(card);
@@ -901,6 +955,7 @@
       card.append(node("p", { text: "Период: " + (summary.program.starts_on ? formatDate(summary.program.starts_on) : "ещё не начат") + " — " + (summary.program.ends_on ? formatDate(summary.program.ends_on) : "—") }));
     }
     main.append(card);
+    if (!state.access.accompaniment) main.append(accompanimentCard(summary.program));
   }
 
   function renderProgress(main) {
@@ -1003,6 +1058,8 @@
   }
 
   async function loadCabinetTab(tab) {
+    if (["habits", "program", "progress"].includes(tab) && !state.access.accompaniment) tab = "home";
+    const load = ++cabinetLoad;
     state.tab = tab;
     state.cabinetMore = false;
     state.notice = null;
@@ -1010,30 +1067,34 @@
     let loaded = true;
     if (tab === "habits") return true;
     try {
+      const data = {};
       if (tab === "home") {
-        state.cabinetData.summary = await request("/api/miniapp/cabinet/summary");
+        data.summary = await request("/api/miniapp/cabinet/summary");
       } else if (tab === "appointments") {
         const results = await Promise.all([
           request("/api/miniapp/cabinet/appointments"),
           request("/api/miniapp/cabinet/orders")
         ]);
-        state.cabinetData.appointments = results[0];
-        state.cabinetData.orders = results[1];
+        data.appointments = results[0];
+        data.orders = results[1];
       } else if (tab === "program") {
         const results = await Promise.all([
           request("/api/miniapp/cabinet/summary"),
           request("/api/miniapp/cabinet/tasks"),
         ]);
-        state.cabinetData.summary = results[0];
-        state.cabinetData.tasks = results[1];
+        data.summary = results[0];
+        data.tasks = results[1];
       } else if (tab === "progress") {
-        state.cabinetData.progress = await request("/api/miniapp/cabinet/progress");
+        data.progress = await request("/api/miniapp/cabinet/progress");
       } else if (tab === "materials") {
-        state.cabinetData.materials = await request("/api/miniapp/cabinet/materials");
+        data.materials = await request("/api/miniapp/cabinet/materials");
       } else if (tab === "profile") {
-        state.cabinetData.profile = await request("/api/miniapp/cabinet/profile");
+        data.profile = await request("/api/miniapp/cabinet/profile");
       }
+      if (load !== cabinetLoad || state.page !== "cabinet") return false;
+      Object.assign(state.cabinetData, data);
     } catch (error) {
+      if (load !== cabinetLoad || state.page !== "cabinet") return false;
       state.notice = { message: error.message, kind: "error" };
       loaded = false;
     }
@@ -1042,6 +1103,7 @@
   }
 
   function renderCabinet(main) {
+    if (!state.access.accompaniment && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
     if (state.tab === "home") renderHome(main);
     else if (state.tab === "appointments") renderAppointments(main);
     else if (state.tab === "program") renderProgram(main);
@@ -1053,11 +1115,18 @@
       window.ClientHabitTracker.mount(host, request);
     } else renderProfile(main);
     const nav = node("nav", { className: "miniapp-bottom-nav miniapp-cabinet-nav", attrs: { "aria-label": "Разделы кабинета" } });
-    for (const [key, label] of [["home", "Главная"], ["appointments", "Записи"], ["habits", "Привычки"]]) {
+    const mainTabs = [["home", "Главная"], ["appointments", "Записи"]];
+    if (state.access.accompaniment) mainTabs.push(["habits", "Привычки"]);
+    for (const [key, label] of mainTabs) {
       nav.append(node("button", { type: "button", text: label, attrs: { "aria-current": state.tab === key ? "page" : null },
         onClick: () => void loadCabinetTab(key) }));
     }
-    const moreTabs = [["program", "Задачи"], ["materials", "Материалы"], ["progress", "Прогресс"], ["profile", "Профиль"]];
+    const moreTabs = [
+      ...(state.access.accompaniment ? [["program", "Задачи"]] : []),
+      ["materials", "Материалы"],
+      ...(state.access.accompaniment ? [["progress", "Прогресс"]] : []),
+      ["profile", "Профиль"]
+    ];
     const more = node("button", { type: "button", text: "Ещё", attrs: { "aria-expanded": state.cabinetMore,
       "aria-current": moreTabs.some(([key]) => key === state.tab) ? "page" : null },
       onClick: () => { state.cabinetMore = !state.cabinetMore; render(); } });
@@ -1152,5 +1221,14 @@
     }
   }
 
-  if (root) void initialize();
+  if (root) {
+    void initialize();
+    window.addEventListener("focus", () => void refreshAccess());
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") void refreshAccess();
+    });
+    window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshAccess();
+    }, 30000);
+  }
 })();

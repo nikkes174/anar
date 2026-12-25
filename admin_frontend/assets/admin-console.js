@@ -809,7 +809,7 @@
       ["Длительность", program.duration_days + " дн."],
       ["Осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
       ["Стоимость", money(program.amount_cents)],
-      ["Оплата текущего периода", paymentLabel(program.payment_status)],
+      ["Оплата текущего периода", program.payment_status === "paid" && !program.payment_confirmed_by_admin ? "Требует подтверждения" : paymentLabel(program.payment_status)],
       ["Следующий разбор", displayDateTime(program.next_review_at)]
     ]) {
       const row = make("div");
@@ -1017,15 +1017,16 @@
       if (!result.periods?.length) body.append(make("p", "admin-empty", "Периодов пока нет."));
       for (const item of result.periods || []) {
         const row = make("div", "admin-program-period");
+        const needsConfirmation = item.payment_status === "paid" && !item.payment_confirmed_by_admin;
         row.append(make("strong", "", displayDate(item.starts_on) + " — " + displayDate(item.ends_on)),
-          make("p", "", money(item.amount_cents) + " · " + paymentLabel(item.payment_status)));
+          make("p", "", money(item.amount_cents) + " · " + (needsConfirmation ? "Требует подтверждения" : paymentLabel(item.payment_status))));
         if (item.payment_status === "paid" && item.paid_at) row.append(make("p", "admin-form-hint", "Оплачено: " + displayDateTime(item.paid_at)));
         if (item.status_changed_at) row.append(make("p", "admin-form-hint", "Статус изменён: " + displayDateTime(item.status_changed_at)));
-        if (["paid", "unpaid"].includes(item.payment_status)) row.append(action(item.payment_status === "paid" ? "Отметить как неоплаченное" : "Отметить оплату", async () => {
+        if (["paid", "unpaid"].includes(item.payment_status)) row.append(action(needsConfirmation ? "Подтвердить оплату" : item.payment_status === "paid" ? "Отметить как неоплаченное" : "Отметить оплату", async () => {
           if (!await window.AdminUI.confirmAction("Изменить статус оплаты периода?", { accept: "Изменить" })) return;
           try {
             await api("/programs/" + encodeURIComponent(program.id) + "/periods/" + encodeURIComponent(item.id) + "/payment", {
-              method: "PATCH", body: { payment_status: item.payment_status === "paid" ? "unpaid" : "paid" }
+              method: "PATCH", body: { payment_status: item.payment_status === "paid" && !needsConfirmation ? "unpaid" : "paid" }
             });
             dialog.close();
             await loadPrograms();
@@ -1087,12 +1088,30 @@
         const publishedField = checkField(card, "Опубликован", "published", item.published);
         formField(card, "Заменить PDF", "file", "file", "", { wide: true });
         const clientId = formField(card, "Выдать клиенту ID", "client_id", "number", "", { min: 1 });
+        const order = formField(card, "Заявка клиента", "material_order", "select", "", { choices: [["", "Выберите заявку"]] });
+        if (item.unscoped_client_ids?.length) {
+          card.append(make("p", "admin-form-hint", "Выдано без заявки. Для восстановления доступа выберите заявку клиента: " + item.unscoped_client_ids.join(", ")));
+        }
+        let orderRequest = 0;
+        clientId.addEventListener("input", () => { ++orderRequest; order.replaceChildren(new Option("Выберите заявку", "")); });
+        clientId.addEventListener("change", async () => {
+          const sequence = ++orderRequest;
+          if (!clientId.value) return;
+          try {
+            const client = await api("/clients/" + encodeURIComponent(clientId.value));
+            if (sequence !== orderRequest) return;
+            order.replaceChildren(new Option("Выберите заявку", ""));
+            for (const entry of client.orders || []) {
+              order.append(new Option((entry.service_name || "Услуга") + " · " + displayDate(entry.created_at), entry.id));
+            }
+          } catch (error) { if (sequence === orderRequest) notify(error.message, true); }
+        });
         const controls = make("div", "admin-console-row-actions");
         submitButton(card, "Сохранить материал");
         controls.append(action("Выдать клиенту", async () => {
-          if (!clientId.value) return;
+          if (!clientId.value || !order.value) { notify("Выберите заявку клиента.", true); return; }
           try {
-            await api("/materials/" + encodeURIComponent(item.id) + "/assign/" + encodeURIComponent(clientId.value), { method: "POST" });
+            await api("/materials/" + encodeURIComponent(item.id) + "/assign/" + encodeURIComponent(clientId.value) + "?order_id=" + encodeURIComponent(order.value), { method: "POST" });
             notify("Материал выдан.");
           } catch (error) { notify(error.message, true); }
         }));

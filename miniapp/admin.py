@@ -1150,7 +1150,15 @@ async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayloa
 async def admin_materials(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     rows = (await session.scalars(select(Resource).order_by(Resource.created_at.desc()))).all()
-    return {"materials": [{"id": str(row.id), "title": row.title, "type": row.resource_type, "content": row.content, "private_storage_key": row.private_storage_key, "published": row.published, "version": row.version} for row in rows]}
+    assignments = (await session.scalars(select(ResourceAssignment))).all()
+    scoped = {(a.resource_id, a.client_id) for a in assignments if a.order_id is not None}
+    unscoped: dict[uuid.UUID, set[int]] = {}
+    for assignment in assignments:
+        if assignment.order_id is None and (assignment.resource_id, assignment.client_id) not in scoped:
+            unscoped.setdefault(assignment.resource_id, set()).add(assignment.client_id)
+    return {"materials": [{"id": str(row.id), "title": row.title, "type": row.resource_type, "content": row.content,
+                           "private_storage_key": row.private_storage_key, "published": row.published, "version": row.version,
+                           "unscoped_client_ids": sorted(unscoped.get(row.id, set()))} for row in rows]}
 
 
 @router.post("/materials", status_code=201)
@@ -1224,18 +1232,26 @@ async def update_material(resource_id: uuid.UUID, payload: ResourcePayload, admi
 
 
 @router.post("/materials/{resource_id}/assign/{client_id}", status_code=201)
-async def assign_material(resource_id: uuid.UUID, client_id: int, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def assign_material(resource_id: uuid.UUID, client_id: int, order_id: uuid.UUID | None = None,
+                          admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     resource = await session.get(Resource, resource_id)
     user = await session.get(User, client_id)
     if not resource or not user:
         raise HTTPException(status_code=404, detail="Материал или клиент не найден")
-    existing = await session.scalar(select(ResourceAssignment).where(ResourceAssignment.resource_id == resource_id, ResourceAssignment.client_id == client_id, ResourceAssignment.order_id.is_(None)))
+    if order_id is None:
+        raise HTTPException(400, "Выберите заявку клиента")
+    order = await session.scalar(select(Order).where(Order.id == order_id, Order.client_id == client_id))
+    service = await session.get(Service, order.service_id) if order else None
+    if not service or service.service_type not in {"consultation", "accompaniment"}:
+        raise HTTPException(404, "Заявка клиента не найдена")
+    existing = await session.scalar(select(ResourceAssignment).where(ResourceAssignment.resource_id == resource_id,
+        ResourceAssignment.client_id == client_id, ResourceAssignment.order_id == order_id))
     if existing:
         return {"id": str(existing.id), "reused": True}
-    assignment = ResourceAssignment(resource_id=resource_id, client_id=client_id)
+    assignment = ResourceAssignment(resource_id=resource_id, client_id=client_id, order_id=order_id)
     session.add(assignment)
-    _audit(session, admin, "material.assign", "resource_assignment", "new", {"resource_id": str(resource_id), "client_id": client_id})
+    _audit(session, admin, "material.assign", "resource_assignment", "new", {"resource_id": str(resource_id), "client_id": client_id, "order_id": str(order_id)})
     await session.commit()
     return {"id": str(assignment.id), "reused": False}
 

@@ -97,6 +97,7 @@ def add_period(session: AsyncSession, program: Program, admin: AdminUser, start:
 def period_data(p: ProgramPeriod) -> dict:
     return {"id": str(p.id), "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
             "amount_cents": p.amount_cents, "payment_status": p.payment_status,
+            "payment_confirmed_by_admin": p.payment_status == "paid" and p.payment_source == "manual" and p.payment_marked_by is not None,
             "paid_at": p.payment_paid_at.isoformat() if p.payment_status == "paid" and p.payment_paid_at else None,
             "status_changed_at": p.payment_marked_at.isoformat() if p.payment_marked_at else None,
             "payment_marked_by": p.payment_marked_by}
@@ -186,6 +187,7 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
             "service_duration_days": service_version.duration_days if service_version and service_version.duration_days else 30,
             "upcoming_unpaid_periods": upcoming_unpaid,
             "payment_status": period.payment_status if period else "unpaid", "current_period_id": str(period.id) if period else None,
+            "payment_confirmed_by_admin": bool(period and period.payment_status == "paid" and period.payment_source == "manual" and period.payment_marked_by is not None),
             "next_review_at": p.next_review_at.isoformat() if p.next_review_at else None})
     return {"programs": result, "counts": counts}
 
@@ -224,7 +226,8 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload,
     period = await latest_period(session, program.id)
     if period and program.starts_on:
         period.starts_on, period.ends_on, period.amount_cents = payload.starts_on, end, amount
-        if period.payment_status != payload.payment_status:
+        if (period.payment_status != payload.payment_status or
+                payload.payment_status == "paid" and (period.payment_source != "manual" or period.payment_marked_by is None)):
             period.payment_status = payload.payment_status
             period.payment_marked_at, period.payment_marked_by = now_utc(), admin.id
             period.payment_paid_at = period.payment_marked_at if payload.payment_status == "paid" else None
@@ -308,7 +311,8 @@ async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, pay
         ProgramPeriod.program_id == program.id).with_for_update())
     if not period:
         raise HTTPException(404, "Период не найден")
-    if period.payment_status != payload.payment_status:
+    if (period.payment_status != payload.payment_status or
+            payload.payment_status == "paid" and (period.payment_source != "manual" or period.payment_marked_by is None)):
         before = period.payment_status
         prior_paid_at = period.payment_paid_at
         period.payment_status, period.payment_source = payload.payment_status, "manual"

@@ -137,6 +137,22 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             await self.connection.execute(
                 "INSERT INTO access_grants(id,order_id,client_id,grant_type,status,starts_at) "
                 "VALUES($1,$2,$3,'cabinet','active',now()-interval '1 day')", uuid.uuid4(), order_id, uid)
+            program_order, program_id = uuid.uuid4(), uuid.uuid4()
+            self.orders.append(program_order)
+            await self.connection.execute(
+                "INSERT INTO orders(id,client_id,service_id,service_version,amount_cents,currency,terms_version,idempotency_key,request_fingerprint) "
+                "SELECT $1,$2,id,current_version,700000,'RUB','test',$3,$4 FROM services WHERE service_type='accompaniment' LIMIT 1",
+                program_order, uid, str(program_order), "b" * 64)
+            await self.connection.execute(
+                "INSERT INTO programs(id,order_id,client_id,status,duration_days,starts_on,ends_on) "
+                "VALUES($1,$2,$3,'active',30,current_date-1,current_date+28)", program_id, program_order, uid)
+            await self.connection.execute(
+                "INSERT INTO program_periods(id,program_id,starts_on,ends_on,amount_cents,payment_status,payment_source,payment_marked_by) "
+                "VALUES($1,$2,current_date-1,current_date+28,700000,'paid','manual',$3)", uuid.uuid4(), program_id,
+                await self.connection.fetchval("SELECT id FROM admin_users WHERE telegram_user_id=$1", self.tids[2]))
+            await self.connection.execute(
+                "INSERT INTO access_grants(id,order_id,client_id,grant_type,status,starts_at) "
+                "VALUES($1,$2,$3,'accompaniment','active',now()-interval '1 day')", uuid.uuid4(), program_order, uid)
 
     async def asyncTearDown(self):
         self.clock.stop()
@@ -150,6 +166,8 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             await self.connection.execute("DELETE FROM habit_marks WHERE habit_id IN (SELECT id FROM habits WHERE user_id = ANY($1::bigint[]))", self.ids)
             await self.connection.execute("DELETE FROM habit_schedules WHERE habit_id IN (SELECT id FROM habits WHERE user_id = ANY($1::bigint[]))", self.ids)
             await self.connection.execute("DELETE FROM habits WHERE user_id = ANY($1::bigint[])", self.ids)
+            await self.connection.execute("DELETE FROM program_periods WHERE program_id IN (SELECT id FROM programs WHERE order_id=ANY($1::uuid[]))", self.orders)
+            await self.connection.execute("DELETE FROM programs WHERE order_id=ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM access_grants WHERE order_id = ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM orders WHERE id = ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM admin_sessions WHERE admin_id = ANY($1::bigint[])", aids)
@@ -187,6 +205,31 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         changed = await self.client.post("/api/miniapp/habits", json={**payload, "name": "Different"})
         self.assertEqual(changed.status_code, 409)
         self.assertEqual(len((await self.client.get("/api/miniapp/habits")).json()["habits"]), 1)
+
+    async def test_unpaid_period_blocks_all_client_habit_operations_without_deleting_history(self):
+        habit = await self.create()
+        mark_url = f"/api/miniapp/habits/{habit}/marks/2026-01-15"
+        self.assertEqual((await self.client.put(mark_url, json={"completed": True})).status_code, 200)
+        await self.connection.execute("""UPDATE program_periods SET payment_status='unpaid'
+            WHERE program_id IN (SELECT id FROM programs WHERE client_id=$1)""", self.ids[0])
+        for response in (
+            await self.client.get("/api/miniapp/habits"),
+            await self.client.get("/api/miniapp/habits/stats"),
+            await self.client.post("/api/miniapp/habits", json=self.payload()),
+            await self.client.put(mark_url, json={"completed": False}),
+            await self.client.post(f"/api/miniapp/habits/{habit}/archive"),
+        ):
+            self.assertEqual(response.status_code, 403, response.text)
+        admin_data = await self.admin.get(f"/api/admin/clients/{self.ids[0]}/habits")
+        self.assertEqual(admin_data.status_code, 200, admin_data.text)
+        self.assertEqual(admin_data.json()["habits"][0]["id"], habit)
+        self.assertTrue(admin_data.json()["habits"][0]["completed"])
+        self.assertEqual((await self.client.get("/api/miniapp/cabinet/profile")).status_code, 200)
+        await self.connection.execute("""UPDATE program_periods SET payment_status='paid'
+            WHERE program_id IN (SELECT id FROM programs WHERE client_id=$1)""", self.ids[0])
+        restored = await self.client.get("/api/miniapp/habits")
+        self.assertEqual(restored.status_code, 200, restored.text)
+        self.assertTrue(restored.json()["habits"][0]["completed"])
 
     async def test_archive_today_preserves_completion_without_creating_a_miss(self):
         completed = await self.create()

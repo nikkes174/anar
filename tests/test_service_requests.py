@@ -25,7 +25,8 @@ from miniapp.cabinet import cabinet_materials, download_material
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.migrate import _dsn, apply_migrations
-from miniapp.models import AdminUser, AvailabilitySlot, Resource, ResourceAssignment, Service, ServiceVersion, User
+from miniapp.models import AdminUser, AvailabilitySlot, ProgramPeriod, Resource, ResourceAssignment, Service, ServiceVersion, User
+from miniapp.program_admin import PeriodPaymentPayload, update_period_payment
 from miniapp.worker import execute_job
 
 
@@ -327,6 +328,10 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await self.rows("SELECT id FROM access_grants WHERE order_id=$1 AND grant_type='accompaniment' AND status='active'", order_id)), 1)
         async with self.factory() as session:
             user = await session.get(User, self.users[0])
+            self.assertNotIn(str(self.resource_ids[0]), [r["id"] for r in (await cabinet_materials(user, session))["materials"]])
+            admin = await session.get(AdminUser, self.admin_id)
+            period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program["id"]))
+            await update_period_payment(program["id"], period.id, PeriodPaymentPayload(payment_status="paid"), admin, session)
             self.assertIn(str(self.resource_ids[0]), [r["id"] for r in (await cabinet_materials(user, session))["materials"]])
 
     async def test_unpaid_booking_reminders_move_and_cancel(self):

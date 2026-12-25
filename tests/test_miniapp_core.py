@@ -289,7 +289,7 @@ class MiniAppOrderFingerprintTestCase(unittest.TestCase):
 class MiniAppAccessGateTestCase(unittest.IsolatedAsyncioTestCase):
     def make_session(self, grants: list[str]) -> AsyncMock:
         session = AsyncMock()
-        session.scalars.return_value = SimpleNamespace(all=lambda: grants)
+        session.scalar.return_value = 1 if "cabinet" in grants else None
         return session
 
     async def test_cabinet_requires_active_cabinet_grant(self) -> None:
@@ -305,14 +305,19 @@ class MiniAppAccessGateTestCase(unittest.IsolatedAsyncioTestCase):
         session = self.make_session(["cabinet", "consultation"])
 
         await require_cabinet(user, session)
-        with self.assertRaises(HTTPException) as raised:
-            await require_accompaniment(user, session)
+        with patch("miniapp.auth.paid_programs", new_callable=AsyncMock, return_value=[]) as paid:
+            with self.assertRaises(HTTPException) as raised:
+                await require_accompaniment(user, session)
+            paid.assert_awaited_once_with(session, user.id, lock=False)
 
         self.assertEqual(raised.exception.status_code, 403)
-        self.assertEqual(session.scalars.await_count, 2)
+        session.scalar.assert_awaited_once()
 
-    async def test_accompaniment_grant_allows_accompaniment(self) -> None:
-        await require_accompaniment(SimpleNamespace(id=17), self.make_session(["cabinet", "accompaniment"]))
+    async def test_current_paid_program_allows_accompaniment(self) -> None:
+        session = self.make_session(["cabinet", "accompaniment"])
+        with patch("miniapp.auth.paid_programs", new_callable=AsyncMock, return_value=[object()]) as paid:
+            self.assertEqual(len(await require_accompaniment(SimpleNamespace(id=17), session)), 1)
+            paid.assert_awaited_once_with(session, 17, lock=False)
 
 
 class _AsyncTransaction:

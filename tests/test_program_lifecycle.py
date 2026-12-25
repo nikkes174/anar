@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import unittest
 import uuid
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -15,16 +17,17 @@ import asyncpg
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 
-from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, update_consultation_status, update_order_status
+from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, assign_material, update_consultation_status, update_order_status
+from miniapp.accompaniment_access import paid_programs
 from miniapp.auth import _access_state
-from miniapp.cabinet import (CheckInPayload, TaskResultPayload, cabinet_progress, create_check_in,
-                             request_program_renewal, update_task_result)
+from miniapp.cabinet import (CheckInPayload, TaskResultPayload, cabinet_materials, cabinet_progress, cabinet_tasks,
+                             create_check_in, download_material, request_program_renewal, update_task_result)
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.jobs import enqueue_job
 from miniapp.migrate import _dsn, apply_migrations
 from miniapp.models import (AccessGrant, AdminUser, BackgroundJob, CheckIn, Consultation, NotificationDelivery, Order,
-                            PauseInterval, Program, ProgramPeriod, Service, TaskInstance, TaskTemplate, User)
+                            PauseInterval, Program, ProgramPeriod, Resource, Service, TaskInstance, TaskTemplate, User)
 from miniapp.program_admin import (ExtendProgramPayload, PeriodPaymentPayload, StartProgramPayload,
                                   admin_programs, extend_program, finish_program, pause_program, resume_program,
                                   start_program, update_period_payment)
@@ -51,6 +54,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.order_ids = []
         self.program_ids = []
         self.template_ids = []
+        self.resource_ids = []
         self.admin_id = None
         async with self.factory() as session:
             admin = AdminUser(username=f"synthetic-{uuid.uuid4()}", password_hash="synthetic", role="owner")
@@ -82,6 +86,8 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         # Remove only the synthetic rows created by this test, in FK order.
         conn = await asyncpg.connect(_dsn(self.url))
         try:
+            await conn.execute("DELETE FROM resource_assignments WHERE resource_id=ANY($1::uuid[])", self.resource_ids)
+            await conn.execute("DELETE FROM resources WHERE id=ANY($1::uuid[])", self.resource_ids)
             for pid in self.program_ids:
                 jobs = await conn.fetch("""SELECT id FROM background_jobs
                     WHERE payload->>'program_id'=$1 OR payload->>'task_id' IN
@@ -275,6 +281,14 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await self.rows("SELECT id FROM programs WHERE order_id=$1", self.order_ids[0])), 1)
         async with self.factory() as session:
             user = await session.get(User, self.user_ids[0])
+            self.assertFalse((await _access_state(session, user.id))["accompaniment"])
+            with self.assertRaises(HTTPException) as unpaid:
+                await create_check_in(CheckInPayload(week_number=1, completion_status="partial",
+                                                     obstacle_type="none"), user, session)
+            self.assertEqual(unpaid.exception.status_code, 403)
+            admin = await session.get(AdminUser, self.admin_id)
+            await update_period_payment(self.program_id, uuid.UUID(result["period"]["id"]),
+                                        PeriodPaymentPayload(payment_status="paid"), admin, session)
             self.assertTrue((await _access_state(session, user.id))["accompaniment"])
             with self.assertRaises(HTTPException) as old_task:
                 await update_task_result(task_id, TaskResultPayload(status="not_done"), user, session)
@@ -284,7 +298,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await self.rows("SELECT id FROM check_ins WHERE program_id=$1 AND week_number=1", self.program_id)), 2)
 
     async def test_completed_history_remains_available_but_active_actions_are_denied(self):
-        await self.start(days=14)
+        await self.start(days=14, paid="paid")
         async with self.factory() as session:
             user = await session.get(User, self.user_ids[0])
             await create_check_in(CheckInPayload(week_number=1, completion_status="complete",
@@ -298,16 +312,17 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         async with self.factory() as session:
             user = await session.get(User, self.user_ids[0])
             self.assertTrue((await _access_state(session, user.id))["cabinet"])
-            self.assertTrue((await _access_state(session, user.id))["accompaniment_history"])
-            progress = await cabinet_progress(user, session)
-            self.assertEqual(progress["programs"][0]["status"], "completed")
+            self.assertFalse((await _access_state(session, user.id))["accompaniment"])
+            with self.assertRaises(HTTPException) as progress:
+                await cabinet_progress(user, session)
+            self.assertEqual(progress.exception.status_code, 403)
             with self.assertRaises(HTTPException) as checkin:
                 await create_check_in(CheckInPayload(week_number=2, completion_status="complete",
                                                      obstacle_type="none"), user, session)
             self.assertEqual(checkin.exception.status_code, 403)
             with self.assertRaises(HTTPException) as task:
                 await update_task_result(task_id, TaskResultPayload(status="done"), user, session)
-            self.assertEqual(task.exception.status_code, 404)
+            self.assertEqual(task.exception.status_code, 403)
         self.assertEqual(len(await self.rows("SELECT id FROM check_ins WHERE program_id=$1", self.program_id)), 1)
         self.assertEqual((await self.rows("SELECT status FROM task_instances WHERE id=$1", task_id))[0]["status"], "canceled")
 
@@ -396,6 +411,130 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(audit), 2)
         self.assertEqual((await self.rows("SELECT payment_marked_by FROM program_periods WHERE id=$1", period))[0]["payment_marked_by"], self.admin_id)
 
+    async def test_paid_access_tracks_current_period_and_admin_mark(self):
+        await self.start(days=2, paid="unpaid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=2, payment_status="paid"),
+                                          idempotency_key=str(uuid.uuid4()))
+        periods = await self.rows("SELECT id FROM program_periods WHERE program_id=$1 ORDER BY starts_on", self.program_id)
+        base = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+        async with self.factory() as session:
+            grant = await session.scalar(select(AccessGrant).where(AccessGrant.order_id == self.order_ids[0],
+                                                                  AccessGrant.grant_type == "accompaniment"))
+            grant.starts_at = base - timedelta(days=1)
+            await session.commit()
+            user = await session.get(User, self.user_ids[0])
+            admin = await session.get(AdminUser, self.admin_id)
+            self.assertFalse(await paid_programs(session, user.id, clinic_timezone="UTC", now=base))
+            self.assertFalse((await _access_state(session, user.id))["accompaniment"])
+            await update_period_payment(self.program_id, periods[0]["id"], PeriodPaymentPayload(payment_status="paid"), admin, session)
+            self.assertTrue(await paid_programs(session, user.id, clinic_timezone="UTC", now=base))
+            self.assertFalse(await paid_programs(session, self.user_ids[1], clinic_timezone="UTC", now=base))
+            await update_period_payment(self.program_id, periods[0]["id"], PeriodPaymentPayload(payment_status="unpaid"), admin, session)
+            self.assertFalse(await paid_programs(session, user.id, clinic_timezone="UTC", now=base))
+            self.assertTrue(await paid_programs(session, user.id, clinic_timezone="UTC", now=base + timedelta(days=2)))
+            self.assertFalse(await paid_programs(session, user.id, clinic_timezone="UTC", now=base + timedelta(days=4)))
+            await update_period_payment(self.program_id, uuid.UUID(extension["period"]["id"]),
+                                        PeriodPaymentPayload(payment_status="unpaid"), admin, session)
+            self.assertFalse(await paid_programs(session, user.id, clinic_timezone="UTC", now=base + timedelta(days=2)))
+
+    async def test_paid_access_requires_active_order_grant_and_manual_mark(self):
+        await self.start(days=14, paid="paid")
+        async with self.factory() as session:
+            program = await session.get(Program, self.program_id)
+            period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id))
+            grant = await session.scalar(select(AccessGrant).where(AccessGrant.order_id == self.order_ids[0],
+                                                                  AccessGrant.grant_type == "accompaniment"))
+            admin = await session.get(AdminUser, self.admin_id)
+            self.assertTrue(await paid_programs(session, self.user_ids[0]))
+            period.payment_source, period.payment_marked_by = "legacy", None
+            await session.commit()
+            self.assertFalse(await paid_programs(session, self.user_ids[0]))
+            await update_period_payment(program.id, period.id, PeriodPaymentPayload(payment_status="paid"), admin, session)
+            self.assertTrue(await paid_programs(session, self.user_ids[0]))
+            grant.status = "revoked"
+            await session.commit()
+            self.assertFalse(await paid_programs(session, self.user_ids[0]))
+            grant.status = "active"
+            program.status = "paused"
+            await session.commit()
+            self.assertFalse(await paid_programs(session, self.user_ids[0]))
+
+    async def test_material_download_and_tasks_use_specific_paid_order(self):
+        await self.start(days=14, paid="paid")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "synthetic.pdf").write_bytes(b"%PDF-1.4\n")
+            request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+                settings=SimpleNamespace(private_materials_dir=root))))
+            async with self.factory() as session:
+                service = await session.scalar(select(Service).where(Service.service_type == "consultation").limit(1))
+                consultation_order = Order(id=uuid.uuid4(), client_id=self.user_ids[0], service_id=service.id,
+                    service_version=service.current_version, amount_cents=100, currency="RUB", terms_version="synthetic",
+                    idempotency_key=str(uuid.uuid4()), request_fingerprint="c" * 64)
+                session.add(consultation_order)
+                await session.flush()
+                self.order_ids.append(consultation_order.id)
+                session.add(AccessGrant(id=uuid.uuid4(), order_id=consultation_order.id, client_id=self.user_ids[0],
+                                        grant_type="consultation", status="active"))
+                for order_id in (self.order_ids[0], consultation_order.id):
+                    resource_id = uuid.uuid4()
+                    self.resource_ids.append(resource_id)
+                    session.add(Resource(id=resource_id, title="Synthetic", resource_type="pdf", published=True,
+                                         private_storage_key="synthetic.pdf"))
+                    await session.flush()
+                await session.commit()
+                user = await session.get(User, self.user_ids[0])
+                admin = await session.get(AdminUser, self.admin_id)
+                for resource_id, order_id in zip(self.resource_ids, (self.order_ids[0], consultation_order.id)):
+                    with self.assertRaises(HTTPException) as missing_order:
+                        await assign_material(resource_id, self.user_ids[0], None, admin, session)
+                    self.assertEqual(missing_order.exception.status_code, 400)
+                    with self.assertRaises(HTTPException) as wrong_owner:
+                        await assign_material(resource_id, self.user_ids[1], order_id, admin, session)
+                    self.assertEqual(wrong_owner.exception.status_code, 404)
+                    first = await assign_material(resource_id, self.user_ids[0], order_id, admin, session)
+                    repeated = await assign_material(resource_id, self.user_ids[0], order_id, admin, session)
+                    self.assertEqual(first["id"], repeated["id"])
+                    self.assertTrue(repeated["reused"])
+                period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == self.program_id))
+                self.assertEqual(len((await cabinet_materials(user, session))["materials"]), 2)
+                await download_material(self.resource_ids[0], request, user, session)
+                await update_period_payment(self.program_id, period.id, PeriodPaymentPayload(payment_status="unpaid"), admin, session)
+                self.assertEqual({m["id"] for m in (await cabinet_materials(user, session))["materials"]}, {str(self.resource_ids[1])})
+                with self.assertRaises(HTTPException) as denied:
+                    await download_material(self.resource_ids[0], request, user, session)
+                self.assertEqual(denied.exception.status_code, 403)
+                await download_material(self.resource_ids[1], request, user, session)
+                with self.assertRaises(HTTPException) as tasks:
+                    await cabinet_tasks(user, session)
+                self.assertEqual(tasks.exception.status_code, 403)
+
+    async def test_paid_reminders_stop_immediately_when_payment_is_removed(self):
+        await self.start(days=14, paid="paid")
+        async with self.factory() as session:
+            task = TaskInstance(id=uuid.uuid4(), program_id=self.program_id, title="Synthetic reminder",
+                                due_at=datetime.now(timezone.utc) + timedelta(hours=2), status="pending")
+            session.add(task)
+            await session.flush()
+            jobs = []
+            for kind, payload in (("task_reminder", {"task_id": str(task.id)}),
+                                  ("program_weekly_reminder", {"program_id": str(self.program_id)})):
+                job_id = await enqueue_job(session, job_type=kind, payload=payload,
+                    run_at=datetime.now(timezone.utc), idempotency_key=f"synthetic:{uuid.uuid4()}")
+                jobs.append({"id": job_id, "job_type": kind, "payload": payload})
+            await session.commit()
+            admin = await session.get(AdminUser, self.admin_id)
+            period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == self.program_id))
+            bot = Mock()
+            bot.send_message = AsyncMock(return_value=Mock(message_id=44))
+            for job in jobs:
+                await execute_job(self.factory, bot, self.settings, {**job, "payload": dict(job["payload"])})
+            self.assertEqual(bot.send_message.await_count, 2)
+            await update_period_payment(self.program_id, period.id, PeriodPaymentPayload(payment_status="unpaid"), admin, session)
+            bot.send_message.reset_mock()
+            for job in jobs:
+                await execute_job(self.factory, bot, self.settings, {**job, "payload": dict(job["payload"])})
+            bot.send_message.assert_not_awaited()
     async def test_extension_defaults_use_current_tariff_and_manual_override(self):
         await self.start(days=14)
         tariff = (await self.rows("""SELECT v.price_cents,v.duration_days FROM service_versions v
