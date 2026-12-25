@@ -403,6 +403,7 @@ class ProgramPeriod(Base):
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     payment_status: Mapped[str] = mapped_column(Text, default="unpaid", server_default="unpaid")
     payment_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payment_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_marked_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="RESTRICT"))
     payment_source: Mapped[str] = mapped_column(Text, default="manual", server_default="manual")
     created_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="RESTRICT"))

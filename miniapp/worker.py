@@ -7,14 +7,14 @@ import re
 import uuid
 import asyncpg
 from decimal import Decimal
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -36,7 +36,7 @@ from miniapp.models import (
     TaskInstance,
     User,
 )
-from miniapp.programs import activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period
+from miniapp.programs import activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period, schedule_ending_reminders
 
 logger = logging.getLogger("anar.worker")
 LEASE_SECONDS = 120
@@ -222,6 +222,25 @@ async def _reservation_expire(factory: async_sessionmaker[AsyncSession], job: di
         await session.commit()
 
 
+async def restore_legacy_reminders(factory: async_sessionmaker[AsyncSession], program_id: uuid.UUID,
+                                   clinic_timezone: str) -> bool:
+    """Replace only unsent legacy ending jobs, under the same program lock as admin changes."""
+    async with factory() as session:
+        async with session.begin():
+            program = await session.scalar(select(Program).where(Program.id == program_id).with_for_update())
+            if (not program or program.status != "active" or program.schedule_revision != 0
+                    or not await session.scalar(select(ProgramPeriod.id).where(
+                        ProgramPeriod.program_id == program_id, ProgramPeriod.payment_source == "legacy").limit(1))):
+                return False
+            await session.execute(update(BackgroundJob).where(
+                BackgroundJob.job_type == "program_ending_reminder",
+                BackgroundJob.payload["program_id"].astext == str(program_id),
+                BackgroundJob.status.in_(("pending", "retry")),
+            ).values(status="canceled", updated_at=_utcnow()))
+            await schedule_ending_reminders(session, program, await clinic_zone(session, clinic_timezone), legacy=True)
+            return True
+
+
 async def expire_due_programs(factory: async_sessionmaker[AsyncSession], clinic_timezone: str) -> int:
     """Advance scheduled programs at the clinic's day boundary, under row locks."""
     async with factory() as session:
@@ -372,6 +391,8 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
             if not period or period.program_id != program.id:
                 return
             end = program.ends_on if event == "ending" else period.ends_on
+            if event == "completed":
+                end = date.fromisoformat(payload["actual_ends_on"]) if payload.get("actual_ends_on") else (program.ends_on or end)
             days = payload.get("days_before")
             if event == "ending" and (not end or days not in (7, 3, 1)):
                 return
@@ -383,7 +404,7 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
                 messages = {
                     "started": "Ваше персональное сопровождение началось.",
                     "ending": f"Ваше персональное сопровождение заканчивается {end:%d.%m.%Y}. Если хотите продолжить ведение, свяжитесь со специалистом.",
-                    "completed": "Ваше персональное сопровождение завершено.",
+                    "completed": f"Ваше персональное сопровождение завершено {end:%d.%m.%Y}.",
                     "extended": f"Персональное сопровождение продлено до {end:%d.%m.%Y}.",
                 }
                 text = messages[event]
@@ -419,6 +440,9 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
 
 async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings, job: dict[str, Any]) -> None:
     job_type = job["job_type"]
+    if job_type == "program_legacy_reminders":
+        await restore_legacy_reminders(factory, uuid.UUID(job["payload"]["program_id"]), settings.clinic_timezone)
+        return
     if job_type in {"program_event_client", "program_event_admin", "admin_program_renewal_request"}:
         await _program_event(factory, bot, settings, job)
         return

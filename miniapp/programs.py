@@ -5,12 +5,12 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import case, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.access import grant_order_access
 from miniapp.jobs import enqueue_job
-from miniapp.models import (AccessGrant, AppSetting, BackgroundJob, Order, PauseInterval, Program,
+from miniapp.models import (AccessGrant, AppSetting, BackgroundJob, NotificationDelivery, Order, PauseInterval, Program,
                             ProgramPeriod, TaskInstance, TaskTemplate, User)
 
 
@@ -59,14 +59,17 @@ async def cancel_scheduled_jobs(session: AsyncSession, program_id: uuid.UUID) ->
 
 
 async def queue_event(session: AsyncSession, program: Program, event: str, run_at: datetime,
-                      *, days_before: int | None = None, period_id: uuid.UUID | None = None) -> None:
+                      *, days_before: int | None = None, period_id: uuid.UUID | None = None,
+                      audiences: tuple[str, ...] = ("client", "admin"), actual_ends_on: date | None = None) -> None:
     payload = {"program_id": str(program.id), "event": event, "revision": program.schedule_revision}
     if period_id:
         payload["period_id"] = str(period_id)
     if days_before is not None:
         payload["days_before"] = days_before
+    if actual_ends_on:
+        payload["actual_ends_on"] = actual_ends_on.isoformat()
     identity = f"{period_id or program.id}:{event}:{days_before or 0}:{program.schedule_revision}"
-    for audience in ("client", "admin"):
+    for audience in audiences:
         await enqueue_job(session, job_type=f"program_event_{audience}", payload=payload, run_at=run_at,
                           idempotency_key=f"program-event:{audience}:{identity}")
 
@@ -126,11 +129,37 @@ async def reschedule(session: AsyncSession, program: Program, zone: ZoneInfo) ->
             await enqueue_job(session, job_type="program_weekly_reminder",
                 payload={"program_id": str(program.id), "week": week, "revision": program.schedule_revision}, run_at=run_at,
                 idempotency_key=f"program-weekly:{program.id}:{program.schedule_revision}:{week}")
+    await schedule_ending_reminders(session, program, zone)
+
+
+async def schedule_ending_reminders(session: AsyncSession, program: Program, zone: ZoneInfo,
+                                    *, legacy: bool = False) -> None:
+    if not program.ends_on or not program.starts_on:
+        return
+    now = now_utc()
+    legacy_jobs = []
+    legacy_zone = zone
+    if legacy:
+        user = await session.get(User, program.client_id)
+        try:
+            legacy_zone = ZoneInfo(user.timezone) if user else zone
+        except (ZoneInfoNotFoundError, ValueError, TypeError):
+            legacy_zone = zone
+        legacy_jobs = (await session.execute(select(BackgroundJob).outerjoin(NotificationDelivery,
+            (NotificationDelivery.job_id == BackgroundJob.id) & (NotificationDelivery.channel == "telegram") &
+            NotificationDelivery.admin_telegram_id.is_(None)).where(
+            BackgroundJob.job_type == "program_ending_reminder",
+            BackgroundJob.payload["program_id"].astext == str(program.id),
+            or_(BackgroundJob.status == "running", NotificationDelivery.status.in_(("pending", "sent", "unknown")))
+        ))).scalars().all()
     for days in (7, 3, 1):
         day = program.ends_on - timedelta(days=days)
         run_at = datetime.combine(day, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
         if run_at > now and day >= program.starts_on:
-            await queue_event(session, program, "ending", run_at, days_before=days)
+            already_sent = any(str((job.payload or {}).get("days_before")) == str(days)
+                and job.run_at.astimezone(legacy_zone).date() == day for job in legacy_jobs)
+            await queue_event(session, program, "ending", run_at, days_before=days,
+                              audiences=("admin",) if already_sent else ("client", "admin"))
 
 
 async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> None:
@@ -156,7 +185,7 @@ async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> N
     await queue_event(session, program, "started", now_utc(), period_id=(await latest_period(session, program.id)).id)
 
 
-async def complete(session: AsyncSession, program: Program, *, automatic: bool) -> None:
+async def complete(session: AsyncSession, program: Program, *, automatic: bool, actual_ends_on: date | None = None) -> None:
     program.schedule_revision += 1
     program.status, program.updated_at = "completed", now_utc()
     await cancel_scheduled_jobs(session, program.id)
@@ -170,4 +199,5 @@ async def complete(session: AsyncSession, program: Program, *, automatic: bool) 
         order.service_state, order.updated_at = "completed", now_utc()
     period = await latest_period(session, program.id)
     if period:
-        await queue_event(session, program, "completed", now_utc(), period_id=period.id)
+        await queue_event(session, program, "completed", now_utc(), period_id=period.id,
+                          actual_ends_on=actual_ends_on or program.ends_on or period.ends_on)

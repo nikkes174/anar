@@ -11,11 +11,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from miniapp.auth import current_admin, require_admin_csrf
 from miniapp.db import get_session
 from miniapp.models import (AdminUser, AuditLog, Order, PauseInterval, Program, ProgramPeriod,
-                            ServiceVersion, User, TaskInstance)
+                            Service, ServiceVersion, User, TaskInstance)
 from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, current_period, cycle_period, latest_period,
                              now_utc, queue_event, reschedule, schedule_tasks)
 from sqlalchemy import update
@@ -73,16 +74,21 @@ def period_end(start: date, duration: int | None, end: date | None, default: int
     return result
 
 
-async def default_amount(session: AsyncSession, program: Program) -> int:
+async def service_tariff(session: AsyncSession, program: Program) -> tuple[int, int]:
     order = await session.get(Order, program.order_id)
-    return order.amount_cents if order else 0
+    if not order:
+        return 0, 30
+    version = await session.scalar(select(ServiceVersion).join(Service, Service.id == ServiceVersion.service_id)
+        .where(Service.id == order.service_id, ServiceVersion.version == Service.current_version))
+    return (version.price_cents, version.duration_days or 30) if version else (order.amount_cents, 30)
 
 
 def add_period(session: AsyncSession, program: Program, admin: AdminUser, start: date, end: date,
                amount: int, status: str, key: str | None = None, fingerprint: str | None = None) -> ProgramPeriod:
+    marked_at = now_utc() if status == "paid" else None
     period = ProgramPeriod(id=uuid.uuid4(), program_id=program.id, starts_on=start, ends_on=end,
         amount_cents=amount, payment_status=status, payment_source="manual", created_by=admin.id,
-        payment_marked_at=now_utc() if status == "paid" else None,
+        payment_marked_at=marked_at, payment_paid_at=marked_at,
         payment_marked_by=admin.id if status == "paid" else None, request_key=key, request_fingerprint=fingerprint)
     session.add(period)
     return period
@@ -91,7 +97,8 @@ def add_period(session: AsyncSession, program: Program, admin: AdminUser, start:
 def period_data(p: ProgramPeriod) -> dict:
     return {"id": str(p.id), "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
             "amount_cents": p.amount_cents, "payment_status": p.payment_status,
-            "paid_at": p.payment_marked_at.isoformat() if p.payment_marked_at else None,
+            "paid_at": p.payment_paid_at.isoformat() if p.payment_status == "paid" and p.payment_paid_at else None,
+            "status_changed_at": p.payment_marked_at.isoformat() if p.payment_marked_at else None,
             "payment_marked_by": p.payment_marked_by}
 
 
@@ -104,17 +111,25 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
     zone = await zone_for(session, request)
     today = now_utc().astimezone(zone).date()
     soon = today + timedelta(days=7)
+    cycle = aliased(ProgramPeriod)
+    cycle_created = (select(cycle.created_at).where(cycle.program_id == Program.id, cycle.starts_on == Program.starts_on)
+        .order_by(cycle.created_at.desc()).limit(1).correlate(Program).scalar_subquery())
+    unpaid_period = select(ProgramPeriod.id).where(ProgramPeriod.program_id == Program.id,
+        ProgramPeriod.payment_status == "unpaid", ProgramPeriod.ends_on >= today,
+        or_(cycle_created.is_(None), ProgramPeriod.created_at >= cycle_created)).exists()
     counts = {
         "active": int(await session.scalar(select(func.count(func.distinct(Program.client_id))).where(Program.status == "active")) or 0),
         "new": int(await session.scalar(select(func.count(Program.id)).where(Program.status == "awaiting_start")) or 0),
-        "unpaid": int(await session.scalar(select(func.count(ProgramPeriod.id)).where(ProgramPeriod.payment_status == "unpaid")) or 0),
+        "unpaid": int(await session.scalar(select(func.count(Program.id)).where(Program.status == "active", unpaid_period)) or 0),
         "ending_soon": int(await session.scalar(select(func.count(Program.id)).where(
             Program.status == "active", Program.ends_on >= today, Program.ends_on <= soon)) or 0),
     }
     latest_status = (select(ProgramPeriod.payment_status).where(ProgramPeriod.program_id == Program.id)
         .order_by(case((and_(ProgramPeriod.starts_on <= today, ProgramPeriod.ends_on >= today), 0), else_=1),
                   ProgramPeriod.created_at.desc(), ProgramPeriod.starts_on.desc()).limit(1).scalar_subquery())
-    query = select(Program, User, Order).join(User, User.id == Program.client_id).join(Order, Order.id == Program.order_id)
+    query = (select(Program, User, Order, ServiceVersion).join(User, User.id == Program.client_id)
+        .join(Order, Order.id == Program.order_id).join(Service, Service.id == Order.service_id)
+        .outerjoin(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)))
     if status == "archived":
         query = query.where(Program.status.in_(("completed", "terminated")))
     elif status:
@@ -127,14 +142,23 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
         pattern = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         query = query.where(or_(func.concat_ws(" ", User.first_name, User.last_name).ilike(pattern, escape="\\"),
                                 User.username.ilike(pattern, escape="\\")))
-    if payment_status:
-        query = query.where(func.coalesce(latest_status, "unpaid") == payment_status)
+    if payment_status == "unpaid":
+        query = query.where(Program.status.in_(("active", "paused", "awaiting_start")), unpaid_period)
+    elif payment_status == "paid":
+        query = query.where(~unpaid_period, latest_status == "paid")
     if ending_soon:
         query = query.where(Program.status == "active", Program.ends_on >= today, Program.ends_on <= soon)
     rows = (await session.execute(query.order_by(Program.created_at.desc()).limit(500))).all()
     result = []
-    for p, user, order in rows:
+    for p, user, order, service_version in rows:
         period = await current_period(session, p.id, today)
+        first_period = await cycle_period(session, p)
+        upcoming_query = select(func.count(ProgramPeriod.id)).where(
+            ProgramPeriod.program_id == p.id, ProgramPeriod.payment_status == "unpaid",
+            ProgramPeriod.starts_on > today)
+        if first_period:
+            upcoming_query = upcoming_query.where(ProgramPeriod.created_at >= first_period.created_at)
+        upcoming_unpaid = int(await session.scalar(upcoming_query) or 0)
         handle = (user.username or "").lstrip("@")
         import re
         dialog = f"https://t.me/{handle}" if re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle) else (
@@ -158,6 +182,9 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
             "remaining_days": max(0, (p.ends_on - today).days + 1) if p.ends_on else None,
             "progress": min(100, period_progress),
             "amount_cents": period.amount_cents if period else order.amount_cents,
+            "service_price_cents": service_version.price_cents if service_version else order.amount_cents,
+            "service_duration_days": service_version.duration_days if service_version and service_version.duration_days else 30,
+            "upcoming_unpaid_periods": upcoming_unpaid,
             "payment_status": period.payment_status if period else "unpaid", "current_period_id": str(period.id) if period else None,
             "next_review_at": p.next_review_at.isoformat() if p.next_review_at else None})
     return {"programs": result, "counts": counts}
@@ -200,6 +227,8 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload,
         if period.payment_status != payload.payment_status:
             period.payment_status = payload.payment_status
             period.payment_marked_at, period.payment_marked_by = now_utc(), admin.id
+            period.payment_paid_at = period.payment_marked_at if payload.payment_status == "paid" else None
+            period.payment_source = "manual"
     else:
         period = add_period(session, program, admin, payload.starts_on, end, amount, payload.payment_status)
     await session.flush()
@@ -238,11 +267,14 @@ async def extend_program(program_id: uuid.UUID, payload: ExtendProgramPayload,
     if not restarting and not program.ends_on:
         raise HTTPException(409, "Дата окончания сопровождения не задана")
     start = today if restarting else program.ends_on + timedelta(days=1)
-    end = period_end(start, payload.duration_days, payload.ends_on, program.duration_days if not restarting else 30)
+    base_price, base_days = await service_tariff(session, program)
+    end = period_end(start, payload.duration_days, payload.ends_on, base_days)
     days = (end - start).days + 1
     if not restarting and program.duration_days + days > 36500:
         raise HTTPException(400, "Превышена допустимая продолжительность")
-    amount = payload.amount_cents if payload.amount_cents is not None else await default_amount(session, program)
+    amount = payload.amount_cents if payload.amount_cents is not None else (base_price * days + base_days // 2) // base_days
+    if amount > 100_000_000:
+        raise HTTPException(400, "Превышена допустимая стоимость периода")
     period = add_period(session, program, admin, start, end, amount, payload.payment_status, idempotency_key, fingerprint)
     program.schedule_revision += 1
     if restarting:
@@ -278,10 +310,13 @@ async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, pay
         raise HTTPException(404, "Период не найден")
     if period.payment_status != payload.payment_status:
         before = period.payment_status
+        prior_paid_at = period.payment_paid_at
         period.payment_status, period.payment_source = payload.payment_status, "manual"
         period.payment_marked_at, period.payment_marked_by = now_utc(), admin.id
+        period.payment_paid_at = period.payment_marked_at if payload.payment_status == "paid" else None
         audit(session, admin, "program.period.payment", program, {"period_id": str(period.id), "before": before,
-                                                                   "after": period.payment_status})
+            "after": period.payment_status, "previous_paid_at": prior_paid_at.isoformat() if prior_paid_at else None,
+            "paid_at": period.payment_paid_at.isoformat() if period.payment_paid_at else None})
     await session.commit()
     return period_data(period)
 
@@ -372,7 +407,7 @@ async def finish_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
         if pause:
             pause.counts_as_pause = today > pause.starts_on
             pause.ends_on = today - timedelta(days=1) if pause.counts_as_pause else pause.starts_on
-    await complete(session, program, automatic=False)
+    await complete(session, program, automatic=False, actual_ends_on=today)
     audit(session, admin, "program.finish", program, {})
     await session.commit()
     return {"id": str(program.id), "status": program.status}

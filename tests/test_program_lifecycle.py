@@ -5,13 +5,15 @@ import json
 import os
 import unittest
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import asyncpg
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, update_consultation_status, update_order_status
 from miniapp.auth import _access_state
@@ -19,11 +21,12 @@ from miniapp.cabinet import (CheckInPayload, TaskResultPayload, cabinet_progress
                              request_program_renewal, update_task_result)
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
+from miniapp.jobs import enqueue_job
 from miniapp.migrate import _dsn, apply_migrations
-from miniapp.models import (AccessGrant, AdminUser, BackgroundJob, CheckIn, Consultation, Order,
+from miniapp.models import (AccessGrant, AdminUser, BackgroundJob, CheckIn, Consultation, NotificationDelivery, Order,
                             PauseInterval, Program, ProgramPeriod, Service, TaskInstance, TaskTemplate, User)
 from miniapp.program_admin import (ExtendProgramPayload, PeriodPaymentPayload, StartProgramPayload,
-                                  extend_program, finish_program, pause_program, resume_program,
+                                  admin_programs, extend_program, finish_program, pause_program, resume_program,
                                   start_program, update_period_payment)
 from miniapp.worker import execute_job, expire_due_programs
 
@@ -348,3 +351,148 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recipients.count(111111111), 2)
         self.assertEqual(recipients.count(222222222), 2)
         self.assertEqual(recipients.count(client_telegram_id), 2)
+
+    async def test_list_distinguishes_current_and_upcoming_unpaid_periods(self):
+        await self.start(days=14, paid="paid")
+        extension = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7,
+            amount_cents=70000, payment_status="unpaid"), idempotency_key=str(uuid.uuid4()))
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            result = await admin_programs(client_id=self.user_ids[0], status="active", q="",
+                payment_status="unpaid", ending_soon=False, admin=admin, session=session)
+        row = result["programs"][0]
+        self.assertEqual(row["id"], str(self.program_id))
+        self.assertEqual(row["payment_status"], "paid")
+        self.assertEqual(row["amount_cents"], 123450)
+        service = (await self.rows("""SELECT v.price_cents,v.duration_days FROM service_versions v
+            JOIN services s ON s.id=v.service_id AND s.current_version=v.version
+            JOIN orders o ON o.service_id=s.id WHERE o.id=$1""", self.order_ids[0]))[0]
+        self.assertEqual(row["service_price_cents"], service["price_cents"])
+        self.assertEqual(row["service_duration_days"], service["duration_days"])
+        self.assertGreater(row["service_duration_days"], 0)
+        self.assertEqual(row["upcoming_unpaid_periods"], 1)
+        await self.call_admin(finish_program)
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            archived = await admin_programs(client_id=self.user_ids[0], status="archived", q="",
+                payment_status=None, ending_soon=False, admin=admin, session=session)
+            unpaid = await admin_programs(client_id=self.user_ids[0], status="archived", q="",
+                payment_status="unpaid", ending_soon=False, admin=admin, session=session)
+        self.assertEqual(len(archived["programs"]), 1)
+        self.assertEqual(unpaid["programs"], [])
+        self.assertEqual(archived["counts"]["unpaid"], result["counts"]["unpaid"] - 1)
+
+    async def test_payment_mark_timestamps_and_audit(self):
+        await self.start(paid="unpaid")
+        period = (await self.rows("SELECT id FROM program_periods WHERE program_id=$1", self.program_id))[0]["id"]
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            paid = await update_period_payment(self.program_id, period, PeriodPaymentPayload(payment_status="paid"), admin, session)
+            self.assertIsNotNone(paid["paid_at"])
+            unpaid = await update_period_payment(self.program_id, period, PeriodPaymentPayload(payment_status="unpaid"), admin, session)
+            self.assertIsNone(unpaid["paid_at"])
+            self.assertIsNotNone(unpaid["status_changed_at"])
+        audit = await self.rows("SELECT before_after FROM audit_log WHERE admin_id=$1 AND action='program.period.payment'", self.admin_id)
+        self.assertEqual(len(audit), 2)
+        self.assertEqual((await self.rows("SELECT payment_marked_by FROM program_periods WHERE id=$1", period))[0]["payment_marked_by"], self.admin_id)
+
+    async def test_extension_defaults_use_current_tariff_and_manual_override(self):
+        await self.start(days=14)
+        tariff = (await self.rows("""SELECT v.price_cents,v.duration_days FROM service_versions v
+            JOIN services s ON s.id=v.service_id AND s.current_version=v.version
+            JOIN orders o ON o.service_id=s.id WHERE o.id=$1""", self.order_ids[0]))[0]
+        first = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7), idempotency_key=str(uuid.uuid4()))
+        second = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7), idempotency_key=str(uuid.uuid4()))
+        manual = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, amount_cents=123),
+                                       idempotency_key=str(uuid.uuid4()))
+        expected = (tariff["price_cents"] * 7 + tariff["duration_days"] // 2) // tariff["duration_days"]
+        self.assertEqual(first["period"]["amount_cents"], expected)
+        self.assertEqual(second["period"]["amount_cents"], expected)
+        self.assertEqual(manual["period"]["amount_cents"], 123)
+
+    async def test_legacy_bootstrap_migration_is_idempotent(self):
+        await self.start(days=30)
+        conn = await asyncpg.connect(_dsn(self.url))
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute("UPDATE programs SET schedule_revision=0 WHERE id=$1", self.program_id)
+            await conn.execute("UPDATE program_periods SET payment_source='legacy' WHERE program_id=$1", self.program_id)
+            sql = (Path(__file__).resolve().parents[1] / "miniapp/migrations/008_program_payment_reminders.sql").read_text(encoding="utf-8")
+            bootstrap = sql[sql.index("INSERT INTO background_jobs"):]
+            await conn.execute(bootstrap)
+            await conn.execute(bootstrap)
+            jobs = await conn.fetch("SELECT payload,idempotency_key FROM background_jobs WHERE job_type='program_legacy_reminders' AND payload->>'program_id'=$1", str(self.program_id))
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["idempotency_key"], f"program-legacy-reminders:v1:{self.program_id}")
+        finally:
+            await transaction.rollback()
+            await conn.close()
+
+    async def test_early_finish_notification_uses_actual_end_date(self):
+        await self.start(days=30)
+        await self.call_admin(finish_program)
+        actual = datetime.now(timezone.utc).date()
+        jobs = await self.rows("""SELECT id,job_type,payload FROM background_jobs WHERE payload->>'program_id'=$1
+            AND payload->>'event'='completed' AND job_type='program_event_client'""", str(self.program_id))
+        self.assertEqual(len(jobs), 1)
+        payload = json.loads(jobs[0]["payload"])
+        self.assertEqual(payload["actual_ends_on"], actual.isoformat())
+        bot = Mock()
+        bot.send_message = AsyncMock(return_value=Mock(message_id=55))
+        await execute_job(self.factory, bot, self.settings, {"id": jobs[0]["id"], "job_type": jobs[0]["job_type"], "payload": payload})
+        bot.send_message.assert_awaited_once()
+        self.assertIn("завершено", bot.send_message.await_args.args[1])
+        self.assertIn(actual.strftime("%d.%m.%Y"), bot.send_message.await_args.args[1])
+        admin_jobs = await self.rows("""SELECT id,job_type,payload FROM background_jobs WHERE payload->>'program_id'=$1
+            AND payload->>'event'='completed' AND job_type='program_event_admin'""", str(self.program_id))
+        self.assertEqual(len(admin_jobs), 1)
+        row = admin_jobs[0]
+        await execute_job(self.factory, bot, self.settings,
+                          {"id": row["id"], "job_type": row["job_type"], "payload": json.loads(row["payload"])})
+        self.assertEqual(bot.send_message.await_count, 3)
+        for call in bot.send_message.await_args_list:
+            self.assertIn(actual.strftime("%d.%m.%Y"), call.args[1])
+
+    async def test_legacy_restore_preserves_recipient_deduplication(self):
+        from miniapp.worker import restore_legacy_reminders
+
+        await self.start(days=30)
+        async with self.factory() as session:
+            program = await session.get(Program, self.program_id)
+            program.schedule_revision = 0
+            period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id))
+            period.payment_source = "legacy"
+            await session.execute(delete(BackgroundJob).where(BackgroundJob.payload["program_id"].astext == str(program.id)))
+            legacy_id = await enqueue_job(session, job_type="program_ending_reminder",
+                payload={"program_id": str(program.id), "days_before": 3},
+                run_at=datetime.combine(program.ends_on - timedelta(days=3), time(10), ZoneInfo("Europe/Moscow")),
+                idempotency_key=f"synthetic-legacy:{program.id}")
+            session.add(NotificationDelivery(id=uuid.uuid4(), job_id=legacy_id, client_id=self.user_ids[0],
+                                            channel="telegram", status="sent"))
+            await session.commit()
+        await restore_legacy_reminders(self.factory, self.program_id, "UTC")
+        await restore_legacy_reminders(self.factory, self.program_id, "UTC")
+        jobs = await self.rows("""SELECT job_type,payload->>'days_before' AS days FROM background_jobs
+            WHERE payload->>'program_id'=$1 AND payload->>'event'='ending' AND status='pending'""", str(self.program_id))
+        self.assertEqual(sum(r["job_type"] == "program_event_admin" and r["days"] == "3" for r in jobs), 1)
+        self.assertEqual(sum(r["job_type"] == "program_event_client" and r["days"] == "3" for r in jobs), 0)
+
+    async def test_legacy_restore_does_not_schedule_past_reminders(self):
+        from miniapp.worker import restore_legacy_reminders
+
+        await self.start(days=30)
+        today = datetime.now(timezone.utc).date()
+        async with self.factory() as session:
+            program = await session.get(Program, self.program_id)
+            program.schedule_revision = 0
+            program.starts_on, program.ends_on = today - timedelta(days=27), today + timedelta(days=2)
+            period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id))
+            period.payment_source = "legacy"
+            await session.execute(delete(BackgroundJob).where(BackgroundJob.payload["program_id"].astext == str(program.id)))
+            await session.commit()
+        self.assertTrue(await restore_legacy_reminders(self.factory, self.program_id, "UTC"))
+        jobs = await self.rows("""SELECT payload->>'days_before' AS days, run_at FROM background_jobs
+            WHERE payload->>'program_id'=$1 AND payload->>'event'='ending' AND status='pending'""", str(self.program_id))
+        self.assertEqual(sorted(row["days"] for row in jobs), ["1", "1"])
+        self.assertTrue(all(row["run_at"] > datetime.now(timezone.utc) for row in jobs))

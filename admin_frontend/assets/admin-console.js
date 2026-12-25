@@ -809,15 +809,18 @@
       ["Длительность", program.duration_days + " дн."],
       ["Осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
       ["Стоимость", money(program.amount_cents)],
-      ["Оплата", paymentLabel(program.payment_status)],
+      ["Оплата текущего периода", paymentLabel(program.payment_status)],
       ["Следующий разбор", displayDateTime(program.next_review_at)]
     ]) {
       const row = make("div");
-      const content = make("dd", label === "Оплата" ? "admin-program-payment " + (program.payment_status === "paid" ? "is-paid" : "is-unpaid") : "", value);
+      const content = make("dd", label === "Оплата текущего периода" ? "admin-program-payment " + (program.payment_status === "paid" ? "is-paid" : "is-unpaid") : "", value);
       row.append(make("dt", "", label), content);
       details.append(row);
     }
     card.append(details);
+    if (Number(program.upcoming_unpaid_periods) > 0) {
+      card.append(make("p", "admin-program-payment is-unpaid", "Следующие неоплаченные периоды: " + program.upcoming_unpaid_periods));
+    }
     const progress = make("progress");
     progress.max = 100;
     progress.value = Math.max(0, Math.min(100, Number(program.progress) || 0));
@@ -926,7 +929,7 @@
       ["7", "7 дней"], ["14", "14 дней"], ["30", "30 дней"], ["60", "60 дней"], ["90", "90 дней"],
       ["custom", "Произвольный срок"], ["date", "Дата окончания"]
     ] });
-    const duration = formField(body, "Продолжительность, дней", "duration_days", "number", program.duration_days || 30, { required: true, min: 1, step: 1 });
+    const duration = formField(body, "Продолжительность, дней", "duration_days", "number", program.service_duration_days || 30, { required: true, min: 1, step: 1 });
     const firstDay = () => startMode ? start.value : ["completed", "terminated"].includes(program.status) ? clinicToday() : shiftDate(program.ends_on, 1);
     const end = dateField("Дата окончания", shiftDate(firstDay(), (Number(duration.value) || 1) - 1), firstDay);
     const amount = formField(body, "Стоимость, ₽", "amount", "text", (Number(program.amount_cents) / 100).toString().replace(".", ","), { required: true });
@@ -952,8 +955,10 @@
       duration.disabled = presets.value !== "custom";
       endRow.hidden = presets.value !== "date";
       const dates = period();
-      if (!startMode && !amountEdited && dates && Number(program.duration_days) > 0) {
-        amount.value = (Math.round(Number(program.amount_cents) * dates.days / Number(program.duration_days)) / 100).toString().replace(".", ",");
+      const basePrice = Number(program.service_price_cents ?? program.amount_cents);
+      const baseDays = Number(program.service_duration_days ?? 30);
+      if (!startMode && !amountEdited && dates && baseDays > 0 && Number.isFinite(basePrice)) {
+        amount.value = (Math.round(basePrice * dates.days / baseDays) / 100).toString().replace(".", ",");
       }
       preview.textContent = dates ? (startMode ? "Период: " : "Прежнее окончание: " + displayDate(program.ends_on) + ". Новое окончание: ") + (startMode ? displayDate(dates.from) + " — " : "") + displayDate(dates.to) : "Укажите корректный период.";
       submit.disabled = programDialogBusy || !dates || rublesToCents(amount.value) === null;
@@ -1014,7 +1019,8 @@
         const row = make("div", "admin-program-period");
         row.append(make("strong", "", displayDate(item.starts_on) + " — " + displayDate(item.ends_on)),
           make("p", "", money(item.amount_cents) + " · " + paymentLabel(item.payment_status)));
-        if (item.paid_at) row.append(make("p", "admin-form-hint", "Оплачено: " + displayDateTime(item.paid_at)));
+        if (item.payment_status === "paid" && item.paid_at) row.append(make("p", "admin-form-hint", "Оплачено: " + displayDateTime(item.paid_at)));
+        if (item.status_changed_at) row.append(make("p", "admin-form-hint", "Статус изменён: " + displayDateTime(item.status_changed_at)));
         if (["paid", "unpaid"].includes(item.payment_status)) row.append(action(item.payment_status === "paid" ? "Отметить как неоплаченное" : "Отметить оплату", async () => {
           if (!await window.AdminUI.confirmAction("Изменить статус оплаты периода?", { accept: "Изменить" })) return;
           try {
