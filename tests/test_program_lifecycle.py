@@ -509,6 +509,28 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
                     await cabinet_tasks(user, session)
                 self.assertEqual(tasks.exception.status_code, 403)
 
+    async def test_ending_reminders_reach_admins_without_paid_period(self):
+        result = await self.start(days=14, paid="unpaid")
+        end = datetime.fromisoformat(result["ends_on"]).date()
+        rows = await self.rows("""SELECT id,job_type,payload FROM background_jobs
+            WHERE payload->>'program_id'=$1 AND payload->>'event'='ending'""", str(self.program_id))
+        self.assertEqual(len(rows), 6)
+        bot = Mock()
+        bot.send_message = AsyncMock(return_value=Mock(message_id=44))
+        for days in (7, 3, 1):
+            jobs = [dict(row) for row in rows if json.loads(row["payload"])["days_before"] == days]
+            self.assertEqual({job["job_type"] for job in jobs}, {"program_event_client", "program_event_admin"})
+            with patch("miniapp.worker._utcnow", return_value=datetime.combine(
+                    end - timedelta(days=days), time(10), timezone.utc)):
+                for job in jobs:
+                    job["payload"] = json.loads(job["payload"])
+                    await execute_job(self.factory, bot, self.settings, job)
+                    await execute_job(self.factory, bot, self.settings, job)
+        recipients = [call.args[0] for call in bot.send_message.await_args_list]
+        self.assertEqual(recipients.count(111111111), 3)
+        self.assertEqual(recipients.count(222222222), 3)
+        self.assertEqual(len(recipients), 6)
+
     async def test_paid_reminders_stop_immediately_when_payment_is_removed(self):
         await self.start(days=14, paid="paid")
         async with self.factory() as session:

@@ -387,8 +387,9 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
                 raise ValueError("Неизвестное событие сопровождения")
             if event == "ending" and (program.status != "active" or payload.get("revision") != program.schedule_revision):
                 return
-            if event == "ending" and not await paid_programs(session, program.client_id, program_id=program.id,
-                                                               clinic_timezone=settings.clinic_timezone):
+            if event == "ending" and job["job_type"] == "program_event_client" and not await paid_programs(
+                session, program.client_id, program_id=program.id, clinic_timezone=settings.clinic_timezone
+            ):
                 return
             period = await session.get(ProgramPeriod, uuid.UUID(payload["period_id"])) if payload.get("period_id") else await latest_period(session, program.id)
             if not period or period.program_id != program.id:
