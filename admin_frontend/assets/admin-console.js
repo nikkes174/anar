@@ -2,6 +2,7 @@
   const API = "/api/admin";
   const titles = {
     clients: "Клиенты",
+    habits: "Привычки",
     orders: "Заявки и заказы",
     consultations: "Консультации",
     services: "Услуги",
@@ -16,6 +17,7 @@
   let timezone = "Europe/Moscow";
   let servicesCache = null;
   let availableSlotsCache = null;
+  let clientDetailSequence = 0;
 
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
@@ -277,22 +279,27 @@
   }
 
   async function loadClients() {
+    const searchSequence = ++clientDetailSequence;
     const form = one("[data-client-search]");
     const target = one("[data-client-list]");
     const detail = one("[data-client-detail]");
     const params = new URLSearchParams({ q: String(new FormData(form).get("q") || ""), limit: "100" });
     try {
       const result = await api("/clients?" + params);
+      if (searchSequence !== clientDetailSequence) return;
       const rows = (result.clients || []).map(client => [
         client.id,
         [client.first_name, client.last_name].filter(Boolean).join(" ") || "Без имени",
         client.username ? "@" + client.username : "—",
         client.telegram_user_id || "—",
         action("Открыть", async () => {
+          const detailSequence = ++clientDetailSequence;
+          detail.hidden = true;
           try {
             const data = await api("/clients/" + encodeURIComponent(client.id));
+            if (detailSequence !== clientDetailSequence) return;
             detail.hidden = false;
-            detail.replaceChildren(make("h3", "", "Карточка клиента"));
+            detail.replaceChildren(make("h3", "", "Карточка клиента · " + ([data.client.first_name, data.client.last_name].filter(Boolean).join(" ") || "Без имени")));
             detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + timezoneLabel(data.client.timezone)));
             detail.append(make("h3", "", "Заказы"));
             detail.append(table(["ID", "Услуга", "Сумма", "Заявка", "Оплата", "Услуга"], (data.orders || []).map(order => [
@@ -321,12 +328,15 @@
             detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
               task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
             ])));
-          } catch (error) { errorBox(detail, error); detail.hidden = false; }
+            window.AdminHabits.attachClient(detail, client.id);
+          } catch (error) {
+            if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
+          }
         })
       ]);
       target.replaceChildren(table(["ID", "Клиент", "Username", "Telegram ID", ""], rows));
       detail.hidden = true;
-    } catch (error) { errorBox(target, error); }
+    } catch (error) { if (searchSequence === clientDetailSequence) errorBox(target, error); }
   }
 
   async function loadOrders() {
@@ -1012,6 +1022,7 @@
   async function loadView(view) {
     const loaders = {
       clients: loadClients,
+      habits: () => window.AdminHabits.loadList(),
       orders: loadOrders,
       consultations: loadConsultations,
       services: loadServices,
@@ -1059,5 +1070,6 @@
     }
   }
 
+  window.AdminHabits.init({ api });
   void initializeConsole();
 })();

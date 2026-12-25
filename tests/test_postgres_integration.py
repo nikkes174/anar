@@ -44,7 +44,7 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         connection = await asyncpg.connect(_dsn(self.database_url))
         try:
             names = await connection.fetchval("SELECT count(*) FROM schema_migrations")
-            self.assertEqual(names, 4)
+            self.assertEqual(names, 5)
             self.assertTrue(await connection.fetchval("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='btree_gist')"))
             self.assertTrue(await connection.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name='consultation_change_requests')"

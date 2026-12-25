@@ -15,6 +15,7 @@ from miniapp.booking import router as miniapp_booking_router
 from miniapp.payments import router as payment_router
 from miniapp.cabinet import router as cabinet_router
 from miniapp.admin import router as admin_console_router
+from miniapp.habits_api import admin_router as admin_habits_router, client_router as habits_router
 from miniapp.assets import AssetBundle
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +34,8 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     loader_style = (MINIAPP_FRONTEND / "dna-loader.css").read_bytes()
     admin_assets = AssetBundle(ADMIN_FRONTEND, ADMIN_FRONTEND / "assets", "/admin/assets", {
         "telegram-shell.js": shell, "telegram-shell.css": shell_style, "dna-loader.js": loader_script, "dna-loader.css": loader_style,
+        "habit-components.js": (MINIAPP_FRONTEND / "habit-components.js").read_bytes(),
+        "habit-components.css": (MINIAPP_FRONTEND / "habit-components.css").read_bytes(),
     })
 
     @asynccontextmanager
@@ -51,6 +54,8 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     app.include_router(payment_router)
     app.include_router(cabinet_router)
     app.include_router(admin_console_router)
+    app.include_router(habits_router)
+    app.include_router(admin_habits_router)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):

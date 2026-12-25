@@ -7,6 +7,7 @@
   const state = {
     page: "services",
     tab: "home",
+    cabinetMore: false,
     client: null,
     isAdmin: false,
     access: { cabinet: false, accompaniment: false },
@@ -1009,9 +1010,11 @@
 
   async function loadCabinetTab(tab) {
     state.tab = tab;
+    state.cabinetMore = false;
     state.notice = null;
     render();
     let loaded = true;
+    if (tab === "habits") return true;
     try {
       if (tab === "home") {
         state.cabinetData.summary = await request("/api/miniapp/cabinet/summary");
@@ -1045,32 +1048,34 @@
   }
 
   function renderCabinet(main) {
-    const tabs = [
-      ["home", "Главная"],
-      ["appointments", "Записи"],
-      ["program", "Задачи"],
-      ["materials", "Материалы"],
-      ["progress", "Прогресс"],
-      ["profile", "Профиль"]
-    ];
     if (state.tab === "home") renderHome(main);
     else if (state.tab === "appointments") renderAppointments(main);
     else if (state.tab === "program") renderProgram(main);
-    else if (state.tab === "materials") renderMaterials(main);
     else if (state.tab === "progress") renderProgress(main);
-    else renderProfile(main);
-    return node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета" } },
-      tabs.map(([key, label]) => node("button", {
-        type: "button",
-        text: label,
-        attrs: {
-          "aria-current": state.tab === key ? "page" : null,
-          "aria-label": key === "appointments" ? "Записи и услуги" : key === "program" ? "Задачи сопровождения" : label
-        },
-        onClick: () => void loadCabinetTab(key)
-      })));
+    else if (state.tab === "materials") renderMaterials(main);
+    else if (state.tab === "habits") {
+      const host = node("div", { className: "habit-client" });
+      main.append(host);
+      window.ClientHabitTracker.mount(host, request);
+    } else renderProfile(main);
+    const nav = node("nav", { className: "miniapp-bottom-nav miniapp-cabinet-nav", attrs: { "aria-label": "Разделы кабинета" } });
+    for (const [key, label] of [["home", "Главная"], ["appointments", "Записи"], ["habits", "Привычки"]]) {
+      nav.append(node("button", { type: "button", text: label, attrs: { "aria-current": state.tab === key ? "page" : null },
+        onClick: () => void loadCabinetTab(key) }));
+    }
+    const moreTabs = [["program", "Задачи"], ["materials", "Материалы"], ["progress", "Прогресс"], ["profile", "Профиль"]];
+    const more = node("button", { type: "button", text: "Ещё", attrs: { "aria-expanded": state.cabinetMore,
+      "aria-current": moreTabs.some(([key]) => key === state.tab) ? "page" : null },
+      onClick: () => { state.cabinetMore = !state.cabinetMore; render(); } });
+    nav.append(more);
+    if (state.cabinetMore) {
+      const menu = node("div", { className: "miniapp-more-menu" });
+      for (const [key, label] of moreTabs) menu.append(node("button", { type: "button", text: label,
+        attrs: { "aria-current": state.tab === key ? "page" : null }, onClick: () => void loadCabinetTab(key) }));
+      nav.append(menu);
+    }
+    return nav;
   }
-
   function renderSignIn(main) {
     main.append(...title("Личный кабинет", "Откройте приложение через Telegram-бота."));
     if (telegram && typeof telegram.openTelegramLink === "function") {

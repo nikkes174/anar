@@ -8,12 +8,15 @@
   <link rel="stylesheet" href="/admin/assets/admin.css">
   <link rel="stylesheet" href="/admin/assets/telegram-shell.css">
   <link rel="stylesheet" href="/admin/assets/dna-loader.css">
+  <link rel="stylesheet" href="/admin/assets/habit-components.css">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script src="/admin/assets/telegram-shell.js" defer></script>
   <script src="/admin/assets/dna-loader.js" defer></script>
   <script src="/admin/assets/admin-controls.js" defer></script>
   <script src="/admin/assets/admin-schedule.js" defer></script>
   <script src="/admin/assets/admin.js" defer></script>
+  <script src="/admin/assets/habit-components.js" defer></script>
+  <script src="/admin/assets/admin-habits.js" defer></script>
   <script src="/admin/assets/admin-console.js" defer></script>
 </head>
 <body class="admin-page">
@@ -26,6 +29,7 @@
         <button type="button" data-view-link="schedule"><span aria-hidden="true">▦</span>Расписание</button>
         <button type="button" data-view-link="appointments"><span aria-hidden="true">≡</span>Записи</button>
         <button type="button" data-console-view="clients">Клиенты</button>
+        <button type="button" data-console-view="habits">Привычки</button>
         <button type="button" data-console-view="orders">Заявки и заказы</button>
         <button type="button" data-console-view="consultations">Консультации</button>
         <button type="button" data-console-view="services">Услуги</button>
@@ -94,6 +98,17 @@
             </form>
             <div data-client-list></div>
             <div class="admin-console-detail" data-client-detail hidden></div>
+          </section>
+        </section>
+        <section class="admin-view" data-view="habits" hidden>
+          <section class="admin-panel">
+            <div class="admin-panel__heading"><h2>Привычки клиентов</h2></div>
+            <form class="admin-console-toolbar" data-habit-client-search>
+              <label class="admin-console-grow">Поиск клиента<input type="search" name="q" maxlength="100" placeholder="Имя или username"></label>
+              <button type="submit" class="admin-button admin-button--primary">Найти</button>
+            </form>
+            <div class="habit-client-list" data-habit-client-list></div>
+            <div data-habit-client-detail hidden></div>
           </section>
         </section>
         <section class="admin-view" data-view="orders" hidden>
