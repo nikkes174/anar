@@ -384,11 +384,41 @@ class Program(Base):
     client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False)
     duration_days: Mapped[int] = mapped_column(Integer, default=30, server_default="30")
+    schedule_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     starts_on: Mapped[date | None] = mapped_column(Date)
     ends_on: Mapped[date | None] = mapped_column(Date)
     next_review_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProgramPeriod(Base):
+    __tablename__ = "program_periods"
+    __table_args__ = (UniqueConstraint("program_id", "request_key"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
+    starts_on: Mapped[date] = mapped_column(Date, nullable=False)
+    ends_on: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    payment_status: Mapped[str] = mapped_column(Text, default="unpaid", server_default="unpaid")
+    payment_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payment_marked_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="RESTRICT"))
+    payment_source: Mapped[str] = mapped_column(Text, default="manual", server_default="manual")
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="RESTRICT"))
+    request_key: Mapped[str | None] = mapped_column(Text)
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProgramRenewalRequest(Base):
+    __tablename__ = "program_renewal_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
+    period_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("program_periods.id", ondelete="RESTRICT"), unique=True, nullable=False)
+    client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class PauseInterval(Base):
@@ -398,6 +428,7 @@ class PauseInterval(Base):
     program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
     starts_on: Mapped[date] = mapped_column(Date, nullable=False)
     ends_on: Mapped[date | None] = mapped_column(Date)
+    counts_as_pause: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     created_by_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -422,6 +453,7 @@ class TaskInstance(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
+    period_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("program_periods.id", ondelete="RESTRICT"))
     template_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("task_templates.id", ondelete="SET NULL"))
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", server_default="")
@@ -444,10 +476,11 @@ class TaskEvent(Base):
 
 class CheckIn(Base):
     __tablename__ = "check_ins"
-    __table_args__ = (UniqueConstraint("program_id", "week_number"),)
+    __table_args__ = (UniqueConstraint("program_id", "period_id", "week_number"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
+    period_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("program_periods.id", ondelete="RESTRICT"))
     client_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     week_number: Mapped[int] = mapped_column(Integer, nullable=False)
     completion_status: Mapped[str] = mapped_column(Text, nullable=False, default="not_reported", server_default="not_reported")

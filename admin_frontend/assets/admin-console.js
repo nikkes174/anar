@@ -17,6 +17,7 @@
   let servicesCache = null;
   let availableSlotsCache = null;
   let clientDetailSequence = 0;
+  let openClientId = null;
 
   const one = selector => document.querySelector(selector);
   const all = selector => [...document.querySelectorAll(selector)];
@@ -242,7 +243,7 @@
     return item;
   }
 
-  function setView(view) {
+  function setView(view, load = true) {
     if (!titles[view]) return;
     for (const section of all("[data-view]")) section.hidden = section.dataset.view !== view;
     for (const button of all(".admin-navigation button")) {
@@ -251,7 +252,7 @@
     one("[data-page-title]").textContent = titles[view];
     one("[data-sidebar]").classList.remove("is-open");
     one("[data-sidebar-toggle]").setAttribute("aria-expanded", "false");
-    void loadView(view);
+    if (load) void loadView(view);
   }
 
   async function ensureServices() {
@@ -314,9 +315,55 @@
     },
     async refreshCurrent() {
       if (!one('[data-view="consultations"]').hidden) await loadConsultations();
-      if (!one('[data-view="clients"]').hidden) await loadClients();
+      if (!one('[data-view="clients"]').hidden) {
+        const selected = openClientId;
+        await loadClients();
+        if (selected) await openClient(selected);
+      }
+    },
+    async openClient(id) {
+      setView("clients", false);
+      await loadClients();
+      await openClient(id);
     }
   };
+
+  async function openClient(id) {
+    const detail = one("[data-client-detail]");
+    const detailSequence = ++clientDetailSequence;
+    openClientId = id;
+    detail.hidden = true;
+    try {
+      const data = await api("/clients/" + encodeURIComponent(id));
+      if (detailSequence !== clientDetailSequence) return;
+      detail.hidden = false;
+      detail.replaceChildren(make("h3", "", "Карточка клиента · " + ([data.client.first_name, data.client.last_name].filter(Boolean).join(" ") || "Без имени")));
+      if (data.client.username) detail.append(make("p", "", "@" + data.client.username));
+      detail.append(make("h3", "", "Заказы"));
+      detail.append(table(["Услуга", "Стоимость", "Заявка", "Оказание"], (data.orders || []).map(order => [
+        order.service_name || "Услуга", money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.service_status, "service")
+      ])));
+      detail.append(make("h3", "", "Права доступа"));
+      detail.append(table(["Тип", "Статус", "Начало", "Окончание"], (data.grants || []).map(grant => [
+        ({ cabinet: "Кабинет", consultation: "Консультация", accompaniment: "Сопровождение" })[grant.type] || "Доступ", statusLabel(grant.status, "grant"), displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
+      ])));
+      detail.append(make("h3", "", "Записи"));
+      detail.append(table(["Статус", "Начало", "Имя"], (data.consultations || []).map(consultation => [
+        statusLabel(consultation.status, "consultation"), displayDateTime(consultation.starts_at), patientLink(consultation.id, consultation.patient_name)
+      ])));
+      detail.append(make("h3", "", "Сопровождение"));
+      detail.append(table(["Статус", "Начало", "Окончание"], (data.programs || []).map(program => [
+        statusLabel(program.status, "program"), displayDate(program.starts_on), displayDate(program.ends_on)
+      ])));
+      detail.append(make("h3", "", "Задачи"));
+      detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
+        task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
+      ])));
+      window.AdminHabits.attachClient(detail, id);
+    } catch (error) {
+      if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
+    }
+  }
 
   async function loadClients() {
     const searchSequence = ++clientDetailSequence;
@@ -328,46 +375,13 @@
       const result = await api("/clients?" + params);
       if (searchSequence !== clientDetailSequence) return;
       const rows = (result.clients || []).map(client => {
-        const openClient = async () => {
-          const detailSequence = ++clientDetailSequence;
-          detail.hidden = true;
-          try {
-            const data = await api("/clients/" + encodeURIComponent(client.id));
-            if (detailSequence !== clientDetailSequence) return;
-            detail.hidden = false;
-            detail.replaceChildren(make("h3", "", "Карточка клиента · " + ([data.client.first_name, data.client.last_name].filter(Boolean).join(" ") || "Без имени")));
-            detail.append(make("p", "", "Telegram ID: " + (data.client.telegram_user_id || "—") + " · Часовой пояс: " + timezoneLabel(data.client.timezone)));
-            detail.append(make("h3", "", "Заказы"));
-            detail.append(table(["ID", "Услуга", "Стоимость", "Заявка", "Оказание"], (data.orders || []).map(order => [
-              order.id, order.service_id, money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.service_status, "service")
-            ])));
-            detail.append(make("h3", "", "Права доступа"));
-            detail.append(table(["Тип", "Статус", "Начало", "Окончание"], (data.grants || []).map(grant => [
-              ({ cabinet: "Кабинет", consultation: "Консультация", accompaniment: "Сопровождение" })[grant.type] || "Доступ", statusLabel(grant.status, "grant"), displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
-            ])));
-            detail.append(make("h3", "", "Записи"));
-            detail.append(table(["Статус", "Начало", "Имя"], (data.consultations || []).map(consultation => [
-              statusLabel(consultation.status, "consultation"), displayDateTime(consultation.starts_at), patientLink(consultation.id, consultation.patient_name)
-            ])));
-            detail.append(make("h3", "", "Сопровождение"));
-            detail.append(table(["Статус", "Начало", "Окончание"], (data.programs || []).map(program => [
-              statusLabel(program.status, "program"), displayDate(program.starts_on), displayDate(program.ends_on)
-            ])));
-            detail.append(make("h3", "", "Задачи"));
-            detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
-              task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
-            ])));
-            window.AdminHabits.attachClient(detail, client.id);
-          } catch (error) {
-            if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
-          }
-        };
         const name = make("button", "admin-patient-link", [client.first_name, client.last_name].filter(Boolean).join(" ") || "Без имени");
         name.type = "button";
-        name.addEventListener("click", () => void openClient());
-        return [client.id, name, client.username ? "@" + client.username : "—", client.telegram_user_id || "—", action("Открыть", openClient)];
+        name.addEventListener("click", () => void openClient(client.id));
+        return [name, client.username ? "@" + client.username : "—", action("Открыть", () => void openClient(client.id))];
       });
-      target.replaceChildren(table(["ID", "Клиент", "Username", "Telegram ID", ""], rows));
+      target.replaceChildren(table(["Клиент", "Telegram", ""], rows));
+      openClientId = null;
       detail.hidden = true;
     } catch (error) { if (searchSequence === clientDetailSequence) errorBox(target, error); }
   }
@@ -746,70 +760,275 @@
     } catch (error) { errorBox(target, error); }
   }
 
+  let programTab = "active";
+  let programRequest = 0;
+  let programDialogSubmit = null;
+  let programDialogBusy = false;
+
+  const paymentLabel = value => value === "paid" ? "Оплачено" : value === "unpaid" ? "Не оплачено" : "Не указано";
+
   async function loadPrograms() {
     const target = one("[data-program-list]");
+    const form = one("[data-program-filters]");
+    const filters = new FormData(form);
+    const params = new URLSearchParams({ status: programTab });
+    if (filters.get("q")) params.set("q", String(filters.get("q")).trim());
+    if (filters.get("payment_status")) params.set("payment_status", filters.get("payment_status"));
+    if (filters.get("ending_soon")) params.set("ending_soon", "true");
+    const requestId = ++programRequest;
     try {
-      const result = await api("/programs");
+      const result = await api("/programs?" + params);
+      if (requestId !== programRequest) return;
+      const counts = result.counts || {};
+      one("[data-program-counts]").replaceChildren(...[
+        ["Активные", counts.active], ["Новые", counts.new], ["Не оплачено", counts.unpaid], ["Скоро заканчиваются", counts.ending_soon]
+      ].map(([label, count]) => make("span", "", label + ": " + (count ?? 0))));
       target.replaceChildren();
-      for (const program of result.programs || []) {
-        const card = make("article", "admin-console-card");
-        card.append(make("h3", "", "Клиент #" + program.client_id + " · " + statusLabel(program.status, "program")));
-        card.append(make("p", "", "Период: " + displayDate(program.starts_on) + " — " + displayDate(program.ends_on) + " · " + program.duration_days + " дней"));
-        const controls = make("div", "admin-console-row-actions");
-        if (["active", "paused"].includes(program.status)) {
-          const review = make("input");
-          review.type = "datetime-local";
-          review.value = program.next_review_at ? dateTimeInput(program.next_review_at) : "";
-          review.setAttribute("aria-label", "Следующий разбор, " + timezoneLabel(timezone));
-          controls.append(review, action("Отметить разбор", async () => {
-            try {
-              await api("/programs/" + encodeURIComponent(program.id) + "/review", {
-                method: "PATCH", body: { next_review_at: review.value ? dateTimeToISO(review.value) : null }
-              });
-              await loadPrograms();
-            } catch (error) { notify(error.message, true); }
-          }, false));
-        }
-        if (program.status === "awaiting_start") {
-          const start = make("input");
-          start.type = "date";
-          start.value = localDate();
-          controls.append(start, action("Запустить период", async () => {
-            if (!start.value) return;
-            try {
-              await api("/programs/" + encodeURIComponent(program.id) + "/start", { method: "POST", body: { starts_on: start.value } });
-              await loadPrograms();
-            } catch (error) { notify(error.message, true); }
-          }, false));
-        }
-        if (program.status === "active") {
-          controls.append(action("Поставить на паузу", async () => {
-            if (!await window.AdminUI.confirmAction("Приостановить сопровождение?", { accept: "Приостановить" })) return;
-            try { await api("/programs/" + encodeURIComponent(program.id) + "/pause", { method: "POST" }); await loadPrograms(); }
-            catch (error) { notify(error.message, true); }
-          }));
-        }
-        if (program.status === "paused") {
-          controls.append(action("Возобновить", async () => {
-            try { await api("/programs/" + encodeURIComponent(program.id) + "/resume", { method: "POST" }); await loadPrograms(); }
-            catch (error) { notify(error.message, true); }
-          }, false));
-        }
-        if (["active", "paused", "awaiting_start"].includes(program.status)) {
-          controls.append(action("Завершить", async () => {
-            if (!await window.AdminUI.confirmAction("Завершить период сопровождения?", { accept: "Завершить" })) return;
-            try { await api("/programs/" + encodeURIComponent(program.id) + "/finish", { method: "POST" }); await loadPrograms(); }
-            catch (error) { notify(error.message, true); }
-          }));
-        }
-        const tasks = make("div", "admin-console-detail");
-        const checkins = make("div", "admin-console-detail");
-        controls.append(action("Задачи", () => void showProgramTasks(program.id, tasks)));
-        controls.append(action("Чек-ины", () => void showProgramCheckins(program.id, checkins)));
-        card.append(controls, tasks, checkins);
-        target.append(card);
+      if (!result.programs?.length) {
+        target.append(make("p", "admin-empty", "Сопровождений в этом разделе пока нет."));
+        return;
       }
-    } catch (error) { errorBox(target, error); }
+      for (const program of result.programs) target.append(programCard(program));
+    } catch (error) { if (requestId === programRequest) errorBox(target, error); }
+  }
+
+  function programCard(program) {
+    const card = make("article", "admin-console-card admin-program-card");
+    const heading = make("div", "admin-program-card__heading");
+    const name = make("button", "admin-patient-link", program.client_name || "Без имени");
+    name.type = "button";
+    name.addEventListener("click", () => void window.AdminConsole.openClient(program.client_id));
+    const identity = make("div");
+    identity.append(name);
+    if (program.username) identity.append(make("p", "admin-form-hint", "@" + program.username));
+    heading.append(identity, make("span", "admin-program-badge", statusLabel(program.status, "program")));
+    card.append(heading);
+    const details = make("dl", "admin-program-details");
+    for (const [label, value] of [
+      ["Период", program.starts_on ? displayDate(program.starts_on) + " — " + displayDate(program.ends_on) : "Не начат"],
+      ["Длительность", program.duration_days + " дн."],
+      ["Осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
+      ["Стоимость", money(program.amount_cents)],
+      ["Оплата", paymentLabel(program.payment_status)],
+      ["Следующий разбор", displayDateTime(program.next_review_at)]
+    ]) {
+      const row = make("div");
+      const content = make("dd", label === "Оплата" ? "admin-program-payment " + (program.payment_status === "paid" ? "is-paid" : "is-unpaid") : "", value);
+      row.append(make("dt", "", label), content);
+      details.append(row);
+    }
+    card.append(details);
+    const progress = make("progress");
+    progress.max = 100;
+    progress.value = Math.max(0, Math.min(100, Number(program.progress) || 0));
+    progress.setAttribute("aria-label", "Прогресс периода");
+    card.append(progress, make("p", "admin-form-hint", "Прогресс: " + Math.round(progress.value) + "%"));
+    const controls = make("div", "admin-console-row-actions");
+    const more = make("details", "admin-program-more");
+    more.append(make("summary", "", "Другие действия"));
+    const secondary = make("div", "admin-console-row-actions");
+    more.append(secondary);
+    if (program.status === "awaiting_start") controls.append(action(program.starts_on ? "Изменить период" : "Назначить период", () => openProgramForm(program, "start"), false));
+    if (["active", "paused", "completed"].includes(program.status)) {
+      controls.append(action("Продлить ведение", () => openProgramForm(program, "extend")));
+    }
+    if (program.current_period_id && ["paid", "unpaid"].includes(program.payment_status)) {
+      const next = program.payment_status === "paid" ? "unpaid" : "paid";
+      const label = next === "paid" ? "Отметить оплату" : "Отметить как неоплаченное";
+      secondary.append(action(label, async () => {
+        if (!await window.AdminUI.confirmAction("Изменить статус оплаты текущего периода?", { accept: "Изменить" })) return;
+        try {
+          await api("/programs/" + encodeURIComponent(program.id) + "/periods/" + encodeURIComponent(program.current_period_id) + "/payment", {
+            method: "PATCH", body: { payment_status: next }
+          });
+          notify("Статус оплаты изменён.");
+          await loadPrograms();
+        } catch (error) { notify(error.message, true); }
+      }));
+    }
+    const url = program.dialog_url;
+    if (url && /^(https:\/\/t\.me\/[A-Za-z0-9_]{1,32}|tg:\/\/user\?id=\d+)$/.test(url)) {
+      const chat = make("a", "admin-button admin-button--quiet", "Открыть диалог");
+      chat.href = url;
+      chat.target = "_blank";
+      chat.rel = "noopener noreferrer";
+      secondary.append(chat);
+    }
+    if (program.status === "active") secondary.append(action("Поставить на паузу", () => void programAction(program, "pause", "Приостановить сопровождение?")));
+    if (program.status === "paused") secondary.append(action("Возобновить", () => void programAction(program, "resume", "Возобновить сопровождение?")));
+    if (["active", "paused", "awaiting_start"].includes(program.status)) {
+      secondary.append(action("Завершить", () => void programAction(program, "finish", "Завершить сопровождение?")));
+    }
+    const tasks = make("div", "admin-console-detail");
+    const checkins = make("div", "admin-console-detail");
+    secondary.append(action("История периодов", () => void showProgramPeriods(program)));
+    secondary.append(action("Задачи", () => void showProgramTasks(program.id, tasks)));
+    secondary.append(action("Чек-ины", () => void showProgramCheckins(program.id, checkins)));
+    card.append(controls);
+    card.append(more);
+    if (["active", "paused"].includes(program.status)) {
+      const review = make("input");
+      review.type = "datetime-local";
+      review.value = program.next_review_at ? dateTimeInput(program.next_review_at) : "";
+      review.setAttribute("aria-label", "Следующий разбор, " + timezoneLabel(timezone));
+      const reviewRow = make("div", "admin-console-row-actions");
+      reviewRow.append(review, action("Отметить разбор", async () => {
+        try {
+          await api("/programs/" + encodeURIComponent(program.id) + "/review", {
+            method: "PATCH", body: { next_review_at: review.value ? dateTimeToISO(review.value) : null }
+          });
+          await loadPrograms();
+        } catch (error) { notify(error.message, true); }
+      }));
+      card.append(reviewRow);
+    }
+    card.append(tasks, checkins);
+    return card;
+  }
+
+  async function programAction(program, operation, question) {
+    if (!await window.AdminUI.confirmAction(question, { accept: "Подтвердить" })) return;
+    try {
+      await api("/programs/" + encodeURIComponent(program.id) + "/" + operation, { method: "POST" });
+      await loadPrograms();
+    } catch (error) { notify(error.message, true); }
+  }
+
+  function openProgramForm(program, mode) {
+    const dialog = one("[data-program-dialog]");
+    const body = one("[data-program-body]");
+    const form = one("[data-program-form]");
+    const submit = one("[data-program-submit]");
+    const startMode = mode === "start";
+    one("[data-program-title]").textContent = startMode ? "Запустить сопровождение" : "Продлить сопровождение";
+    submit.hidden = false;
+    submit.textContent = startMode ? "Запустить" : "Продлить";
+    body.replaceChildren();
+    body.classList.add("admin-program-form");
+    body.append(make("p", "", program.client_name || "Без имени"));
+    function dateField(label, initial, minimum) {
+      let value = initial;
+      const row = make("div", "admin-program-date-field");
+      const trigger = action(window.AdminUI.dateLabel(value), () => {
+        window.AdminUI.openCalendar({ selected: value ? [value] : [], initial: value || minimum(), min: minimum(), onChange: dates => {
+          value = dates[0] || "";
+          trigger.textContent = window.AdminUI.dateLabel(value);
+          form.dispatchEvent(new Event("input", { bubbles: true }));
+        } });
+      });
+      row.append(make("span", "", label), trigger);
+      body.append(row);
+      return { get value() { return value; } };
+    }
+    const clinicToday = () => program.clinic_today || localDate();
+    const start = startMode ? dateField("Дата начала", program.starts_on || clinicToday(), clinicToday) : null;
+    const presets = formField(body, "Срок", "period_choice", "select", "custom", { choices: [
+      ["7", "7 дней"], ["14", "14 дней"], ["30", "30 дней"], ["60", "60 дней"], ["90", "90 дней"],
+      ["custom", "Произвольный срок"], ["date", "Дата окончания"]
+    ] });
+    const duration = formField(body, "Продолжительность, дней", "duration_days", "number", program.duration_days || 30, { required: true, min: 1, step: 1 });
+    const firstDay = () => startMode ? start.value : ["completed", "terminated"].includes(program.status) ? clinicToday() : shiftDate(program.ends_on, 1);
+    const end = dateField("Дата окончания", shiftDate(firstDay(), (Number(duration.value) || 1) - 1), firstDay);
+    const amount = formField(body, "Стоимость, ₽", "amount", "text", (Number(program.amount_cents) / 100).toString().replace(".", ","), { required: true });
+    amount.inputMode = "decimal";
+    const payment = formField(body, "Оплата", "payment_status", "select", startMode ? (program.payment_status || "unpaid") : "unpaid", {
+      choices: [["unpaid", "Не оплачено"], ["paid", "Оплачено"]]
+    });
+    const preview = make("p", "admin-form-hint");
+    const error = make("p", "admin-form-error");
+    error.setAttribute("role", "alert");
+    body.append(preview, error);
+    let amountEdited = false;
+    amount.addEventListener("input", () => { amountEdited = true; });
+    function period() {
+      const from = firstDay();
+      const days = presets.value === "date" ? Math.round((Date.parse(end.value) - Date.parse(from)) / 86400000) + 1 : Number(duration.value);
+      if (!from || !Number.isInteger(days) || days < 1 || days > 3650) return null;
+      return { from, to: shiftDate(from, days - 1), days };
+    }
+    function update() {
+      if (/^\d+$/.test(presets.value)) duration.value = presets.value;
+      duration.closest("label").hidden = presets.value !== "custom";
+      duration.disabled = presets.value !== "custom";
+      endRow.hidden = presets.value !== "date";
+      const dates = period();
+      if (!startMode && !amountEdited && dates && Number(program.duration_days) > 0) {
+        amount.value = (Math.round(Number(program.amount_cents) * dates.days / Number(program.duration_days)) / 100).toString().replace(".", ",");
+      }
+      preview.textContent = dates ? (startMode ? "Период: " : "Прежнее окончание: " + displayDate(program.ends_on) + ". Новое окончание: ") + (startMode ? displayDate(dates.from) + " — " : "") + displayDate(dates.to) : "Укажите корректный период.";
+      submit.disabled = programDialogBusy || !dates || rublesToCents(amount.value) === null;
+    }
+    const endRow = body.querySelector(".admin-program-date-field:last-of-type");
+    let key = "";
+    let fingerprint = "";
+    form.oninput = update;
+    form.onchange = update;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const dates = period();
+      const cents = rublesToCents(amount.value);
+      if (programDialogBusy || !dates || cents === null) return;
+      const payload = { duration_days: dates.days, amount_cents: cents, payment_status: payment.value };
+      if (startMode) payload.starts_on = start.value;
+      if (!await window.AdminUI.confirmAction((startMode ? "Запустить" : "Продлить") + " период с " + displayDate(dates.from) + " по " + displayDate(dates.to) + " за " + money(cents) + "?", { accept: "Подтвердить" })) return;
+      if (programDialogBusy) return;
+      const signature = JSON.stringify(payload);
+      if (!key || fingerprint !== signature) {
+        key = crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        fingerprint = signature;
+      }
+      programDialogBusy = true;
+      update();
+      error.textContent = "";
+      try {
+        await api("/programs/" + encodeURIComponent(program.id) + "/" + (startMode ? "start" : "extend"), {
+          method: "POST", body: payload, headers: startMode ? {} : { "Idempotency-Key": key }
+        });
+        dialog.close();
+        notify(startMode ? "Сопровождение запущено." : "Период продлён.");
+        await loadPrograms();
+      } catch (reason) { error.textContent = reason.message; }
+      finally { programDialogBusy = false; update(); }
+    };
+    update();
+    window.AdminUI.openDialog(dialog);
+  }
+
+  async function showProgramPeriods(program) {
+    const dialog = one("[data-program-dialog]");
+    const body = one("[data-program-body]");
+    const form = one("[data-program-form]");
+    one("[data-program-title]").textContent = "История периодов";
+    one("[data-program-submit]").hidden = true;
+    form.onsubmit = event => event.preventDefault();
+    form.oninput = null;
+    form.onchange = null;
+    body.replaceChildren(make("p", "", "Загрузка…"));
+    window.AdminUI.openDialog(dialog);
+    try {
+      const result = await api("/programs/" + encodeURIComponent(program.id) + "/periods");
+      if (!dialog.open || one("[data-program-title]").textContent !== "История периодов") return;
+      body.replaceChildren();
+      if (!result.periods?.length) body.append(make("p", "admin-empty", "Периодов пока нет."));
+      for (const item of result.periods || []) {
+        const row = make("div", "admin-program-period");
+        row.append(make("strong", "", displayDate(item.starts_on) + " — " + displayDate(item.ends_on)),
+          make("p", "", money(item.amount_cents) + " · " + paymentLabel(item.payment_status)));
+        if (item.paid_at) row.append(make("p", "admin-form-hint", "Оплачено: " + displayDateTime(item.paid_at)));
+        if (["paid", "unpaid"].includes(item.payment_status)) row.append(action(item.payment_status === "paid" ? "Отметить как неоплаченное" : "Отметить оплату", async () => {
+          if (!await window.AdminUI.confirmAction("Изменить статус оплаты периода?", { accept: "Изменить" })) return;
+          try {
+            await api("/programs/" + encodeURIComponent(program.id) + "/periods/" + encodeURIComponent(item.id) + "/payment", {
+              method: "PATCH", body: { payment_status: item.payment_status === "paid" ? "unpaid" : "paid" }
+            });
+            dialog.close();
+            await loadPrograms();
+            await showProgramPeriods(program);
+          } catch (error) { notify(error.message, true); }
+        }));
+        body.append(row);
+      }
+    } catch (error) { if (dialog.open) errorBox(body, error); }
   }
 
   async function loadMaterials() {
@@ -1012,6 +1231,18 @@
   }
 
   one("[data-client-search]").addEventListener("submit", event => { event.preventDefault(); void loadClients(); });
+  for (const tab of all("[data-program-tab]")) {
+    tab.addEventListener("click", () => {
+      programTab = tab.dataset.programTab;
+      for (const item of all("[data-program-tab]")) item.setAttribute("aria-pressed", String(item === tab));
+      void loadPrograms();
+    });
+  }
+  one("[data-program-filters]").addEventListener("submit", event => { event.preventDefault(); void loadPrograms(); });
+  for (const close of all("[data-program-close]")) close.addEventListener("click", () => {
+    if (!programDialogBusy) one("[data-program-dialog]").close();
+  });
+  one("[data-program-dialog]").addEventListener("cancel", event => { if (programDialogBusy) event.preventDefault(); });
   one("[data-order-search]").addEventListener("submit", event => { event.preventDefault(); void loadOrders(); });
   one("[data-consultation-search]").addEventListener("submit", event => { event.preventDefault(); void loadConsultations(); });
   one("[data-financials-form]").addEventListener("submit", event => { event.preventDefault(); void loadAnalytics(); });

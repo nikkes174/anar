@@ -752,7 +752,7 @@
 
   function renderProgram(main) {
     main.append(...title("Мои задачи"));
-    if (!state.access.accompaniment) {
+    if (!state.access.accompaniment && !state.access.accompaniment_history) {
       main.append(node("div", { className: "miniapp-empty", text: "У вас нет активного сопровождения." }));
       return;
     }
@@ -781,11 +781,18 @@
     }
     if (["active", "paused", "completed"].includes(program.status)) {
       card.append(node("div", { className: "miniapp-actions" }, [
-        button("Продлить сопровождение", () => {
-          state.serviceTypeFilter = "accompaniment";
-          state.page = "services";
-          state.notice = null;
-          render();
+        button("Продлить сопровождение", async event => {
+          const control = event.currentTarget;
+          if (control.disabled) return;
+          control.disabled = true;
+          try {
+            const result = await request("/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request", { method: "POST" });
+            showNotice(result.reused ? "Заявка на продление уже отправлена." : "Заявка на продление отправлена специалисту.");
+          } catch (error) {
+            showNotice(error.message, "error");
+          } finally {
+            control.disabled = false;
+          }
         }, true)
       ]));
     }

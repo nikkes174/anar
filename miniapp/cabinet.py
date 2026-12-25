@@ -12,7 +12,8 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from miniapp.auth import _access_state, current_client, require_cabinet
+from miniapp.auth import current_client, require_cabinet
+from miniapp.config import CoreSettings
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
 from miniapp.models import (
@@ -25,6 +26,8 @@ from miniapp.models import (
     Order,
     PauseInterval,
     Program,
+    ProgramPeriod,
+    ProgramRenewalRequest,
     Resource,
     ResourceAssignment,
     Service,
@@ -33,6 +36,7 @@ from miniapp.models import (
     TaskInstance,
     User,
 )
+from miniapp.programs import clinic_zone, cycle_period, latest_period
 
 
 router = APIRouter(prefix="/api/miniapp/cabinet", tags=["client-cabinet"])
@@ -91,13 +95,18 @@ async def _owned_programs(session: AsyncSession, user_id: int) -> list[Program]:
             AccessGrant.grant_type == "accompaniment",
             AccessGrant.status == "active",
             AccessGrant.starts_at <= now,
-            (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > now),
+            (AccessGrant.ends_at.is_(None)) | (AccessGrant.ends_at > now) | (Program.status.in_(("completed", "terminated"))),
         )).where(Program.client_id == user_id).order_by(Program.created_at.desc())
     )).all()
 
 
 def _program_expired(program: Program, today: date) -> bool:
     return program.ends_on is not None and today > program.ends_on
+
+
+async def _clinic_today(session: AsyncSession) -> date:
+    zone = await clinic_zone(session, CoreSettings.load().clinic_timezone)
+    return _utcnow().astimezone(zone).date()
 
 
 async def _program_day(session: AsyncSession, program: Program, today: date) -> int | None:
@@ -107,7 +116,8 @@ async def _program_day(session: AsyncSession, program: Program, today: date) -> 
     if end < program.starts_on:
         return 0
     elapsed = (end - program.starts_on).days + 1
-    pauses = (await session.scalars(select(PauseInterval).where(PauseInterval.program_id == program.id))).all()
+    pauses = (await session.scalars(select(PauseInterval).where(PauseInterval.program_id == program.id,
+        PauseInterval.starts_on >= program.starts_on, PauseInterval.counts_as_pause.is_(True)))).all()
     paused_days = 0
     for pause in pauses:
         if pause.starts_on > end:
@@ -124,19 +134,21 @@ async def cabinet_summary(user: User = Depends(current_client), session: AsyncSe
     zone = _zone(user.timezone)
     appointments = await _appointments(session, user.id, zone)
     now = _utcnow()
-    today = now.astimezone(zone).date()
     upcoming = next((item for item in appointments if item["starts_at"] and datetime.fromisoformat(item["starts_at"]["at"]) >= now and item["status"] == "scheduled"), None)
     programs = await _owned_programs(session, user.id)
     active = next((item for item in programs if item.status in {"active", "paused"}), None)
     if active is None:
         active = next((item for item in programs if item.status == "awaiting_start"), None)
     if active is None:
-        active = next((item for item in programs if item.status == "completed"), None)
+        active = next((item for item in programs if item.status in {"completed", "terminated"}), None)
     due_tasks: list[dict[str, object]] = []
-    if active and active.status == "active" and not _program_expired(active, today):
+    clinic_today = await _clinic_today(session)
+    if active and active.status == "active" and not _program_expired(active, clinic_today):
+        cycle = await cycle_period(session, active)
         due_tasks = (await session.execute(
             select(TaskInstance.id, TaskInstance.title, TaskInstance.due_at, TaskInstance.status)
             .where(TaskInstance.program_id == active.id, TaskInstance.due_at <= now, TaskInstance.status != "canceled")
+            .where(or_(TaskInstance.period_id == cycle.id, TaskInstance.period_id.is_(None)) if cycle else True)
             .order_by(TaskInstance.due_at)
             .limit(20)
         )).all()
@@ -144,10 +156,10 @@ async def cabinet_summary(user: User = Depends(current_client), session: AsyncSe
         "next_appointment": upcoming,
         "program": {
             "id": str(active.id),
-            "status": "completed" if active.status == "active" and _program_expired(active, today) else active.status,
+            "status": "completed" if active.status == "active" and _program_expired(active, clinic_today) else active.status,
             "starts_on": active.starts_on.isoformat() if active.starts_on else None,
             "ends_on": active.ends_on.isoformat() if active.ends_on else None,
-            "day": await _program_day(session, active, now.astimezone(zone).date()),
+            "day": await _program_day(session, active, clinic_today),
             "duration_days": active.duration_days,
             "next_review_at": _local_time(active.next_review_at, zone),
         } if active else None,
@@ -246,15 +258,17 @@ async def cabinet_tasks(user: User = Depends(current_client), session: AsyncSess
     if not program_ids:
         return {"tasks": [], "empty": True}
     zone = _zone(user.timezone)
-    today = _utcnow().astimezone(zone).date()
+    today = await _clinic_today(session)
     program_by_id = {program.id: program for program in programs}
+    cycles = {program.id: await cycle_period(session, program) for program in programs}
     rows = (await session.scalars(
         select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at)
     )).all()
     return {"tasks": [
         {"id": str(task.id), "program_id": str(task.program_id), "title": task.title, "description": task.description,
          "due_at": _local_time(task.due_at, zone), "status": task.status,
-         "locked": program_by_id[task.program_id].status != "active" or _program_expired(program_by_id[task.program_id], today)}
+         "locked": program_by_id[task.program_id].status != "active" or _program_expired(program_by_id[task.program_id], today)
+                   or (task.period_id is not None and (cycles[task.program_id] is None or task.period_id != cycles[task.program_id].id))}
         for task in rows
     ], "empty": not rows}
 
@@ -284,8 +298,10 @@ async def update_task_result(task_id: uuid.UUID, payload: TaskResultPayload, use
     if task is None:
         raise HTTPException(status_code=404, detail="Задача не найдена")
     program = await session.scalar(select(Program).where(Program.id == task.program_id))
-    today = _utcnow().astimezone(_zone(user.timezone)).date()
-    if task.due_at > _utcnow() or task.status == "canceled" or program is None or program.status != "active" or _program_expired(program, today):
+    today = await _clinic_today(session)
+    cycle = await cycle_period(session, program) if program else None
+    if (task.due_at > _utcnow() or task.status == "canceled" or program is None or program.status != "active"
+            or _program_expired(program, today) or (task.period_id is not None and (not cycle or task.period_id != cycle.id))):
         raise HTTPException(status_code=409, detail="Эта задача пока недоступна")
     task.status = payload.status
     task.updated_at = _utcnow()
@@ -364,16 +380,14 @@ async def download_material(resource_id: uuid.UUID, request: Request, user: User
 @router.get("/progress")
 async def cabinet_progress(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     await require_cabinet(user, session)
-    access = await _access_state(session, user.id)
-    if not access["accompaniment"]:
-        return {"programs": [], "progress": None, "empty": True}
-    zone = _zone(user.timezone)
-    today = _utcnow().astimezone(zone).date()
+    today = await _clinic_today(session)
     programs = await _owned_programs(session, user.id)
     result = []
     for program in programs:
+        cycle = await cycle_period(session, program)
         due_tasks = (await session.scalars(
             select(TaskInstance).where(TaskInstance.program_id == program.id, TaskInstance.due_at <= _utcnow(), TaskInstance.status != "canceled")
+            .where(or_(TaskInstance.period_id == cycle.id, TaskInstance.period_id.is_(None)) if cycle else True)
         )).all()
         done = sum(1 for task in due_tasks if task.status == "done")
         result.append({
@@ -391,28 +405,56 @@ async def cabinet_progress(user: User = Depends(current_client), session: AsyncS
 
 
 class CheckInPayload(BaseModel):
-    week_number: int = Field(gt=0, le=52)
+    week_number: int = Field(gt=0, le=5215)
     completion_status: str = Field(pattern="^(complete|partial|not_completed)$")
     obstacle_type: str = Field(pattern="^(none|time|clarity|access|other)$")
     needs_discussion: bool = False
     needs_materials: bool = False
 
 
+@router.post("/programs/{program_id}/renewal-request")
+async def request_program_renewal(program_id: uuid.UUID, user: User = Depends(current_client),
+                                  session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    await require_cabinet(user, session)
+    program = await session.scalar(select(Program).where(Program.id == program_id,
+        Program.client_id == user.id).with_for_update())
+    if not program:
+        raise HTTPException(404, "Сопровождение не найдено")
+    if program.status not in {"active", "paused", "completed"}:
+        raise HTTPException(409, "Запросить продление пока нельзя")
+    period = await latest_period(session, program.id)
+    if not period:
+        raise HTTPException(409, "Период сопровождения не найден")
+    existing = await session.scalar(select(ProgramRenewalRequest).where(ProgramRenewalRequest.period_id == period.id))
+    if existing:
+        return {"requested": True, "reused": True}
+    renewal = ProgramRenewalRequest(id=uuid.uuid4(), program_id=program.id, period_id=period.id, client_id=user.id)
+    session.add(renewal)
+    await enqueue_job(session, job_type="admin_program_renewal_request",
+        payload={"request_id": str(renewal.id), "program_id": str(program.id)}, run_at=_utcnow(),
+        idempotency_key=f"program-renewal-request:{period.id}")
+    await session.commit()
+    return {"requested": True, "reused": False}
+
+
 @router.post("/check-ins", status_code=201)
 async def create_check_in(payload: CheckInPayload, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     await require_cabinet(user, session)
-    today = _utcnow().astimezone(_zone(user.timezone)).date()
+    today = await _clinic_today(session)
     programs = await _owned_programs(session, user.id)
     program = next((item for item in programs if item.status == "active" and not _program_expired(item, today)), None)
     if program is None:
         raise HTTPException(status_code=403, detail="Нет активного сопровождения")
     if payload.week_number > (program.duration_days + 6) // 7:
         raise HTTPException(status_code=400, detail="Номер недели выходит за срок сопровождения")
-    existing = await session.scalar(select(CheckIn).where(CheckIn.program_id == program.id, CheckIn.week_number == payload.week_number))
+    period = await cycle_period(session, program)
+    period_id = period.id if period else None
+    existing = await session.scalar(select(CheckIn).where(CheckIn.program_id == program.id,
+        CheckIn.period_id == period_id, CheckIn.week_number == payload.week_number))
     if existing is not None:
         raise HTTPException(status_code=409, detail="Чек-ин за эту неделю уже отправлен")
     checkin = CheckIn(
-        id=uuid.uuid4(), program_id=program.id, client_id=user.id, week_number=payload.week_number,
+        id=uuid.uuid4(), program_id=program.id, period_id=period_id, client_id=user.id, week_number=payload.week_number,
         completion_status=payload.completion_status, obstacle_type=payload.obstacle_type,
         needs_discussion=payload.needs_discussion, needs_materials=payload.needs_materials,
     )

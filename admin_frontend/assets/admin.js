@@ -458,6 +458,7 @@ async function showAppointment(id, context = {}) {
     if (requestId !== state.appointmentDetailRequestId || state.activeAppointmentId !== id) return;
     if (item.id !== id) throw new Error("Не удалось подтвердить актуальную запись.");
     state.confirmedAppointmentId = item.id;
+    state.confirmedAppointmentStatus = item.status;
     const format = value => value ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: state.timezone }).format(new Date(value)) : "Не назначено";
     $("[data-detail-time]").textContent = format(item.starts_at) + (item.ends_at ? " – " + new Intl.DateTimeFormat("ru-RU", { timeStyle: "short", timeZone: state.timezone }).format(new Date(item.ends_at)) : "");
     $("[data-detail-service]").textContent = item.service_name || "—";
@@ -466,6 +467,7 @@ async function showAppointment(id, context = {}) {
     const active = ["scheduled", "moved", "awaiting_booking", "time_review"].includes(item.status);
     $("[data-start-cancel]").hidden = !active;
     $("[data-reopen-slot]").checked = false;
+    $("[data-reopen-slot]").closest("label").hidden = !["scheduled", "moved"].includes(item.status);
     $("[data-patient-name]").textContent = item.patient_name || "—";
     $("[data-patient-age]").textContent = item.patient_age == null ? "Не указан" : item.patient_age + " лет";
     $("[data-patient-weight]").textContent = item.patient_weight_kg == null ? "Не указан" : item.patient_weight_kg + " кг";
@@ -527,13 +529,15 @@ $("[data-confirm-cancel]").addEventListener("click", async () => {
   if (state.cancelSubmitting || !appointmentId || appointmentId !== state.activeAppointmentId) return;
   setCancelBusy(true);
   try {
-    await api(`/appointments/${appointmentId}/cancel`, {
-      method: "POST",
+    const hasSlot = ["scheduled", "moved"].includes(state.confirmedAppointmentStatus);
+    await api(hasSlot ? `/appointments/${appointmentId}/cancel` : `/consultations/${appointmentId}/status`, {
+      method: hasSlot ? "POST" : "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reopen_slot: $("[data-reopen-slot]").checked })
+      body: JSON.stringify(hasSlot ? { reopen_slot: $("[data-reopen-slot]").checked } : { status: "canceled" })
     });
     $("[data-appointment-dialog]").close();
     await refreshAfterScheduleChange();
+    await window.AdminConsole?.refreshCurrent();
   } catch (error) {
     if (state.activeAppointmentId === appointmentId && state.confirmedAppointmentId === appointmentId) {
       $("[data-appointment-error]").textContent = error.message;

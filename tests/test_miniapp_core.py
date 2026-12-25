@@ -505,7 +505,11 @@ class MiniAppRetiredPaymentRoutesTestCase(unittest.TestCase):
     def test_payment_and_webhook_routes_are_absent(self) -> None:
         app = create_app(CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": ""}))
         paths = list(app.openapi()["paths"])
-        self.assertFalse(any("/payment" in path or "/yookassa" in path or "/refund" in path for path in paths), paths)
+        manual_period_payment = "/api/admin/programs/{program_id}/periods/{period_id}/payment"
+        payment_paths = [path for path in paths if "/payment" in path]
+        self.assertEqual(payment_paths, [manual_period_payment])
+        self.assertEqual(set(app.openapi()["paths"][manual_period_payment]), {"patch"})
+        self.assertFalse(any("/yookassa" in path or "/refund" in path or "/webhook" in path for path in paths), paths)
 
 
 if __name__ == "__main__":

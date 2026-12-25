@@ -307,13 +307,11 @@ class PostgreSQLDefectIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
 
 
 class MiniAppRenewalFilterTestCase(unittest.TestCase):
-    def test_accompaniment_renewal_filter_and_heading_use_service_type(self) -> None:
+    def test_accompaniment_renewal_requests_existing_program_without_creating_order(self) -> None:
         source = (Path(__file__).resolve().parents[1] / "fronted" / "miniapp" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('state.serviceTypeFilter = "accompaniment"', source)
-        self.assertIn('state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения"', source)
-        self.assertIn('service.type === state.serviceTypeFilter', source)
+        self.assertIn('"/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request"', source)
         self.assertNotIn('state.serviceTypeFilter = "program"', source)
-        self.assertNotIn('state.serviceTypeFilter === "program"', source)
+        self.assertIn('service.type === state.serviceTypeFilter', source)
 
 
 if __name__ == "__main__":

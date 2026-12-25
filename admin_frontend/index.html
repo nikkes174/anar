@@ -151,7 +151,20 @@
         </section>
         <section class="admin-view" data-view="programs" hidden>
           <section class="admin-panel">
-            <div class="admin-panel__heading"><div><h2>Сопровождение</h2><p class="admin-form-hint">Период запускается администратором после согласования условий.</p></div></div>
+            <div class="admin-panel__heading"><div><h2>Сопровождение</h2></div></div>
+            <div class="admin-program-tabs" role="group" aria-label="Статус сопровождения">
+              <button class="admin-button" type="button" data-program-tab="active" aria-pressed="true">Активные</button>
+              <button class="admin-button" type="button" data-program-tab="awaiting_start" aria-pressed="false">Новые заявки</button>
+              <button class="admin-button" type="button" data-program-tab="paused" aria-pressed="false">На паузе</button>
+              <button class="admin-button" type="button" data-program-tab="archived" aria-pressed="false">Архив</button>
+            </div>
+            <div class="admin-program-counts" data-program-counts aria-live="polite"></div>
+            <form class="admin-program-filters" data-program-filters>
+              <label>Клиент <input name="q" type="search" placeholder="Имя или Telegram"></label>
+              <label>Оплата <select name="payment_status"><option value="">Все</option><option value="paid">Оплачено</option><option value="unpaid">Не оплачено</option></select></label>
+              <label class="admin-toggle"><input name="ending_soon" type="checkbox"> Скоро заканчивается</label>
+              <button type="submit" class="admin-button admin-button--quiet">Найти</button>
+            </form>
             <div data-program-list></div>
           </section>
           <section class="admin-panel">
@@ -199,6 +212,14 @@
     </div>
   </div>
   <dna-loader data-initial-loader data-surface="admin" size="fullscreen" aria-label="Загрузка"></dna-loader>
+
+  <dialog class="admin-dialog" data-program-dialog aria-labelledby="program-dialog-title">
+    <form class="admin-dialog__card" data-program-form>
+      <div class="admin-dialog__heading"><h2 id="program-dialog-title" data-program-title></h2><button class="admin-icon-close" type="button" data-program-close aria-label="Закрыть">×</button></div>
+      <div class="admin-dialog__body" data-dialog-body data-program-body></div>
+      <div class="admin-dialog__actions" data-dialog-actions><button type="button" class="admin-button admin-button--quiet" data-program-close>Отмена</button><button type="submit" class="admin-button admin-button--primary" data-program-submit>Сохранить</button></div>
+    </form>
+  </dialog>
 
   <dialog class="admin-dialog" data-slot-dialog aria-labelledby="slot-dialog-title">
     <form class="admin-dialog__card" data-slot-form>

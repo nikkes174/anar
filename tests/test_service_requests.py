@@ -95,6 +95,8 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 await conn.execute("DELETE FROM task_events WHERE task_instance_id=ANY($1::uuid[])", tasks)
                 await conn.execute("DELETE FROM task_instances WHERE id=ANY($1::uuid[])", tasks)
                 await conn.execute("DELETE FROM check_ins WHERE program_id=ANY($1::uuid[])", programs)
+                await conn.execute("DELETE FROM program_renewal_requests WHERE program_id=ANY($1::uuid[])", programs)
+                await conn.execute("DELETE FROM program_periods WHERE program_id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM pause_intervals WHERE program_id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM programs WHERE id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM consultation_history WHERE consultation_id=ANY($1::uuid[])", consultations)

@@ -1,0 +1,173 @@
+"""Accompaniment lifecycle, period accounting and durable scheduling."""
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from sqlalchemy import case, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from miniapp.access import grant_order_access
+from miniapp.jobs import enqueue_job
+from miniapp.models import (AccessGrant, AppSetting, BackgroundJob, Order, PauseInterval, Program,
+                            ProgramPeriod, TaskInstance, TaskTemplate, User)
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def clinic_zone(session: AsyncSession, fallback: str) -> ZoneInfo:
+    setting = await session.get(AppSetting, "clinic.timezone")
+    name = setting.setting_value.get("name") if setting and isinstance(setting.setting_value, dict) else None
+    try:
+        return ZoneInfo(name or fallback)
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        return ZoneInfo(fallback)
+
+
+async def latest_period(session: AsyncSession, program_id: uuid.UUID) -> ProgramPeriod | None:
+    return await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program_id)
+                                .order_by(ProgramPeriod.created_at.desc(), ProgramPeriod.starts_on.desc()).limit(1))
+
+
+async def current_period(session: AsyncSession, program_id: uuid.UUID, today: date) -> ProgramPeriod | None:
+    return await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program_id)
+        .order_by(case(( (ProgramPeriod.starts_on <= today) & (ProgramPeriod.ends_on >= today), 0), else_=1),
+                  ProgramPeriod.created_at.desc(), ProgramPeriod.starts_on.desc()).limit(1))
+
+
+async def cycle_period(session: AsyncSession, program: Program) -> ProgramPeriod | None:
+    return await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id,
+        ProgramPeriod.starts_on == program.starts_on).order_by(ProgramPeriod.created_at.desc()).limit(1))
+
+
+async def cancel_scheduled_jobs(session: AsyncSession, program_id: uuid.UUID) -> None:
+    await session.execute(update(BackgroundJob).where(
+        BackgroundJob.status.in_(("pending", "retry")),
+        BackgroundJob.payload["program_id"].astext == str(program_id),
+        ((BackgroundJob.job_type.in_(("program_weekly_reminder", "program_ending_reminder"))) |
+         ((BackgroundJob.job_type.in_(("program_event_client", "program_event_admin"))) &
+          (BackgroundJob.payload["event"].astext == "ending"))),
+    ).values(status="canceled", updated_at=now_utc()))
+    task_ids = (await session.scalars(select(TaskInstance.id).where(TaskInstance.program_id == program_id))).all()
+    if task_ids:
+        await session.execute(update(BackgroundJob).where(BackgroundJob.status.in_(("pending", "retry")),
+            BackgroundJob.job_type == "task_reminder", BackgroundJob.payload["task_id"].astext.in_([str(i) for i in task_ids])
+        ).values(status="canceled", updated_at=now_utc()))
+
+
+async def queue_event(session: AsyncSession, program: Program, event: str, run_at: datetime,
+                      *, days_before: int | None = None, period_id: uuid.UUID | None = None) -> None:
+    payload = {"program_id": str(program.id), "event": event, "revision": program.schedule_revision}
+    if period_id:
+        payload["period_id"] = str(period_id)
+    if days_before is not None:
+        payload["days_before"] = days_before
+    identity = f"{period_id or program.id}:{event}:{days_before or 0}:{program.schedule_revision}"
+    for audience in ("client", "admin"):
+        await enqueue_job(session, job_type=f"program_event_{audience}", payload=payload, run_at=run_at,
+                          idempotency_key=f"program-event:{audience}:{identity}")
+
+
+async def schedule_tasks(session: AsyncSession, program: Program, start: date, end: date, zone: ZoneInfo) -> None:
+    cycle = await cycle_period(session, program)
+    cycle_id = cycle.id if cycle else None
+    existing = set((await session.execute(select(TaskInstance.template_id, TaskInstance.due_at).where(
+        TaskInstance.program_id == program.id, TaskInstance.period_id == cycle_id,
+        TaskInstance.status != "canceled"))).all())
+    templates = (await session.scalars(select(TaskTemplate).where(TaskTemplate.active.is_(True))
+                                       .order_by(TaskTemplate.due_offset_days))).all()
+    pauses = (await session.scalars(select(PauseInterval).where(PauseInterval.program_id == program.id,
+        PauseInterval.starts_on >= start, PauseInterval.ends_on.is_not(None),
+        PauseInterval.counts_as_pause.is_(True)).order_by(PauseInterval.starts_on))).all()
+    for template in templates:
+        offset = template.due_offset_days
+        while True:
+            day = start + timedelta(days=offset)
+            for pause in pauses:
+                if pause.starts_on <= day and pause.ends_on:
+                    day += timedelta(days=(pause.ends_on - pause.starts_on).days + 1)
+            if day > end:
+                break
+            due = datetime.combine(day, time(hour=12), tzinfo=zone).astimezone(timezone.utc)
+            if (template.id, due) not in existing:
+                session.add(TaskInstance(id=uuid.uuid4(), program_id=program.id, period_id=cycle_id, template_id=template.id,
+                    title=template.title, description=template.description, due_at=due, status="pending"))
+                existing.add((template.id, due))
+            if not template.recurrence_days:
+                break
+            offset += template.recurrence_days
+    await session.flush()
+
+
+async def reschedule(session: AsyncSession, program: Program, zone: ZoneInfo) -> None:
+    await cancel_scheduled_jobs(session, program.id)
+    if program.status != "active" or not program.starts_on or not program.ends_on:
+        return
+    now = now_utc()
+    for task in (await session.scalars(select(TaskInstance).where(TaskInstance.program_id == program.id,
+                                                                   TaskInstance.status == "pending"))).all():
+        run_at = task.due_at - timedelta(days=1)
+        if run_at > now:
+            await enqueue_job(session, job_type="task_reminder", payload={"task_id": str(task.id), "revision": program.schedule_revision}, run_at=run_at,
+                              idempotency_key=f"task-reminder:{task.id}:revision:{program.schedule_revision}")
+    pauses = (await session.scalars(select(PauseInterval).where(PauseInterval.program_id == program.id,
+        PauseInterval.starts_on >= program.starts_on, PauseInterval.counts_as_pause.is_(True),
+        PauseInterval.ends_on.is_not(None)).order_by(PauseInterval.starts_on))).all()
+    for week in range(1, program.duration_days // 7 + 1):
+        day = program.starts_on + timedelta(days=week * 7 - 1)
+        for pause in pauses:
+            if pause.starts_on <= day and pause.ends_on:
+                day += timedelta(days=(pause.ends_on - pause.starts_on).days + 1)
+        run_at = datetime.combine(day, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
+        if run_at > now and day <= program.ends_on:
+            await enqueue_job(session, job_type="program_weekly_reminder",
+                payload={"program_id": str(program.id), "week": week, "revision": program.schedule_revision}, run_at=run_at,
+                idempotency_key=f"program-weekly:{program.id}:{program.schedule_revision}:{week}")
+    for days in (7, 3, 1):
+        day = program.ends_on - timedelta(days=days)
+        run_at = datetime.combine(day, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
+        if run_at > now and day >= program.starts_on:
+            await queue_event(session, program, "ending", run_at, days_before=days)
+
+
+async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> None:
+    order = await session.get(Order, program.order_id)
+    if not order or order.request_status in {"rejected", "canceled"}:
+        raise ValueError("Заявка закрыта")
+    await session.scalar(select(User.id).where(User.id == program.client_id).with_for_update())
+    other = await session.scalar(select(Program.id).where(Program.client_id == program.client_id,
+        Program.id != program.id, Program.status.in_(("active", "paused"))).limit(1))
+    if other:
+        raise ValueError("У клиента уже есть активное сопровождение")
+    program.status = "active"
+    program.updated_at = now_utc()
+    if program.starts_on:
+        program.next_review_at = datetime.combine(program.starts_on + timedelta(days=6), time(hour=10), tzinfo=zone).astimezone(timezone.utc)
+    if order:
+        await grant_order_access(session, order, "cabinet")
+        await grant_order_access(session, order, "accompaniment")
+        order.service_state, order.request_status, order.updated_at = "active", "accepted", now_utc()
+    if program.starts_on and program.ends_on:
+        await schedule_tasks(session, program, program.starts_on, program.ends_on, zone)
+    await reschedule(session, program, zone)
+    await queue_event(session, program, "started", now_utc(), period_id=(await latest_period(session, program.id)).id)
+
+
+async def complete(session: AsyncSession, program: Program, *, automatic: bool) -> None:
+    program.schedule_revision += 1
+    program.status, program.updated_at = "completed", now_utc()
+    await cancel_scheduled_jobs(session, program.id)
+    await session.execute(update(AccessGrant).where(AccessGrant.order_id == program.order_id,
+        AccessGrant.client_id == program.client_id, AccessGrant.grant_type == "accompaniment",
+        AccessGrant.status == "active").values(ends_at=now_utc()))
+    await session.execute(update(TaskInstance).where(TaskInstance.program_id == program.id,
+        TaskInstance.status == "pending").values(status="canceled", updated_at=now_utc()))
+    order = await session.get(Order, program.order_id)
+    if order:
+        order.service_state, order.updated_at = "completed", now_utc()
+    period = await latest_period(session, program.id)
+    if period:
+        await queue_event(session, program, "completed", now_utc(), period_id=period.id)

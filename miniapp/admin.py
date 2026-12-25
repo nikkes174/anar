@@ -48,6 +48,7 @@ from miniapp.models import (
 )
 from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.jobs import enqueue_job
+from miniapp.programs import cancel_scheduled_jobs
 from miniapp.schedule import generate_slot_candidates
 
 
@@ -209,10 +210,6 @@ class ServicePayload(BaseModel):
     published: bool
 
 
-class StartProgramPayload(BaseModel):
-    starts_on: date
-
-
 class ProgramReviewPayload(BaseModel):
     next_review_at: datetime | None = None
 
@@ -335,16 +332,18 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     orders = (await session.scalars(select(Order).where(Order.client_id == client_id).order_by(Order.created_at.desc()).limit(100))).all()
     grants = (await session.scalars(select(AccessGrant).where(AccessGrant.client_id == client_id).order_by(AccessGrant.created_at.desc()))).all()
     programs = (await session.scalars(select(Program).where(Program.client_id == client_id).order_by(Program.created_at.desc()))).all()
-    consultations = (await session.execute(select(Consultation, BookingReservation).join(
+    consultations = (await session.execute(select(Consultation, BookingReservation).outerjoin(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
-    ).where(Consultation.client_id == client_id).order_by(BookingReservation.starts_at.desc()).limit(100))).all()
+    ).where(Consultation.client_id == client_id).order_by(BookingReservation.starts_at.desc().nulls_last()).limit(100))).all()
+    versions = {(v.service_id, v.version): v.title for v in (await session.scalars(select(ServiceVersion).where(
+        ServiceVersion.service_id.in_({o.service_id for o in orders})))).all()} if orders else {}
     program_ids = [program.id for program in programs]
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at))).all() if program_ids else []
     return {"client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
                         "last_name": user.last_name, "timezone": user.timezone, "notifications_enabled": user.notifications_enabled},
-            "orders": [_order_data(order) for order in orders],
-            "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat(),
-                               "ends_at": reservation.ends_at.isoformat(), "patient_name": _patient_name(item, user), "contact_phone": item.contact_phone}
+            "orders": [{**_order_data(order), "service_name": versions.get((order.service_id, order.service_version))} for order in orders],
+            "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat() if reservation else None,
+                               "ends_at": reservation.ends_at.isoformat() if reservation else None, "patient_name": _patient_name(item, user), "contact_phone": item.contact_phone}
                               for item, reservation in consultations],
             "grants": [{"id": str(grant.id), "type": grant.grant_type, "status": grant.status, "starts_at": grant.starts_at.isoformat(), "ends_at": grant.ends_at.isoformat() if grant.ends_at else None} for grant in grants],
             "programs": [{"id": str(program.id), "status": program.status, "starts_on": program.starts_on.isoformat() if program.starts_on else None, "ends_on": program.ends_on.isoformat() if program.ends_on else None} for program in programs],
@@ -411,6 +410,7 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
 @router.patch("/orders/{order_id}/status")
 async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
+    program = await session.scalar(select(Program).where(Program.order_id == order_id).with_for_update())
     order = await session.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if order is None:
         raise HTTPException(status_code=404, detail="Заявка не найдена")
@@ -431,11 +431,13 @@ async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, 
             raise HTTPException(status_code=409, detail="Завершённую консультацию нельзя отменить")
         if consultation and consultation.status in {"scheduled", "moved", "awaiting_booking", "time_review"}:
             await _cancel_consultation(session, consultation, admin, request_status=payload.status)
-        program = await session.scalar(select(Program).where(Program.order_id == order.id).with_for_update())
         if program and program.status in {"awaiting_start", "active", "paused"}:
             program.status = "terminated"
             program.updated_at = _utcnow()
-            await _cancel_program_reminders(session, program.id)
+            program.schedule_revision += 1
+            await cancel_scheduled_jobs(session, program.id)
+            await session.execute(update(TaskInstance).where(TaskInstance.program_id == program.id,
+                TaskInstance.status == "pending").values(status="canceled", updated_at=_utcnow()))
             await session.execute(update(AccessGrant).where(AccessGrant.order_id == order.id,
                 AccessGrant.grant_type == "accompaniment").values(status="revoked", revoked_at=_utcnow()))
         if program and program.status == "terminated":
@@ -1004,171 +1006,6 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     return {"id": service.id, "version": version.version, "title": version.title, "price_cents": version.price_cents, "published": version.published}
 
 
-@router.get("/programs")
-async def admin_programs(status: str | None = Query(default=None, max_length=30), client_id: int | None = Query(default=None, gt=0), admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    query = select(Program)
-    if status:
-        query = query.where(Program.status == status)
-    if client_id:
-        query = query.where(Program.client_id == client_id)
-    rows = (await session.scalars(query.order_by(Program.created_at.desc()).limit(200))).all()
-    return {"programs": [{"id": str(item.id), "order_id": str(item.order_id), "client_id": item.client_id, "status": item.status, "duration_days": item.duration_days,
-                          "starts_on": item.starts_on.isoformat() if item.starts_on else None, "ends_on": item.ends_on.isoformat() if item.ends_on else None,
-                          "next_review_at": item.next_review_at.isoformat() if item.next_review_at else None} for item in rows]}
-
-
-@router.post("/programs/{program_id}/start")
-async def start_program(program_id: uuid.UUID, payload: StartProgramPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    program = await session.scalar(select(Program).where(Program.id == program_id).with_for_update())
-    if not program or program.status != "awaiting_start":
-        raise HTTPException(status_code=409, detail="Программу нельзя запустить в текущем статусе")
-    program.starts_on = payload.starts_on
-    program.ends_on = payload.starts_on + timedelta(days=program.duration_days - 1)
-    program.status = "active"
-    program.updated_at = _utcnow()
-    order = await session.get(Order, program.order_id)
-    if order is not None:
-        if order.request_status in {"rejected", "canceled"}:
-            raise HTTPException(status_code=409, detail="Заявка закрыта")
-        await grant_order_access(session, order, "cabinet")
-        await grant_order_access(session, order, "accompaniment")
-        order.service_state = "active"
-        order.request_status = "accepted"
-        order.updated_at = _utcnow()
-    templates = (await session.scalars(select(TaskTemplate).where(TaskTemplate.active.is_(True)).order_by(TaskTemplate.due_offset_days))).all()
-    for template in templates:
-        due = datetime.combine(payload.starts_on + timedelta(days=template.due_offset_days), time(hour=12), tzinfo=timezone.utc)
-        recurrence = template.recurrence_days or 0
-        while due.date() <= program.ends_on:
-            task = TaskInstance(id=uuid.uuid4(), program_id=program.id, template_id=template.id, title=template.title,
-                                description=template.description, due_at=due, status="pending")
-            session.add(task)
-            await _enqueue_task_reminder(session, task, suffix=f"template:{template.version}")
-            if recurrence <= 0:
-                break
-            due += timedelta(days=recurrence)
-    user = await session.scalar(select(User).where(User.id == program.client_id).with_for_update())
-    if user is not None:
-        zone = _zone(user.timezone)
-        program.next_review_at = datetime.combine(payload.starts_on + timedelta(days=6), time(hour=10), tzinfo=zone).astimezone(timezone.utc)
-        active_program = await session.scalar(select(Program.id).where(Program.client_id == user.id, Program.id != program.id, Program.status.in_(("active", "paused"))).limit(1))
-        if active_program:
-            raise HTTPException(status_code=409, detail="Сначала завершите текущее сопровождение")
-        for week in range(1, program.duration_days // 7 + 1):
-            reminder_date = payload.starts_on + timedelta(days=week * 7 - 1)
-            run_at = datetime.combine(reminder_date, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
-            if run_at > _utcnow():
-                await enqueue_job(session, job_type="program_weekly_reminder", payload={"program_id": str(program.id), "week": week},
-                                  run_at=run_at, idempotency_key=f"program-weekly:{program.id}:{week}")
-        for days_before in (7, 3, 1):
-            reminder_date = program.ends_on - timedelta(days=days_before)
-            run_at = datetime.combine(reminder_date, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
-            if run_at > _utcnow():
-                await enqueue_job(session, job_type="program_ending_reminder", payload={"program_id": str(program.id), "days_before": days_before},
-                                  run_at=run_at, idempotency_key=f"program-ending:{program.id}:{days_before}")
-    _audit(session, admin, "program.start", "program", str(program.id), {"starts_on": program.starts_on.isoformat(), "ends_on": program.ends_on.isoformat()})
-    await session.commit()
-    return {"id": str(program.id), "status": program.status, "starts_on": program.starts_on.isoformat(), "ends_on": program.ends_on.isoformat()}
-
-
-@router.post("/programs/{program_id}/pause")
-async def pause_program(program_id: uuid.UUID, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    program = await session.scalar(select(Program).where(Program.id == program_id).with_for_update())
-    if not program or program.status != "active":
-        raise HTTPException(status_code=409, detail="Программу нельзя приостановить")
-    today = _utcnow().date()
-    session.add(PauseInterval(program_id=program.id, starts_on=today, created_by_admin_id=admin.id))
-    program.status = "paused"
-    program.updated_at = _utcnow()
-    order = await session.get(Order, program.order_id)
-    if order is not None:
-        order.service_state = "paused"
-        order.updated_at = _utcnow()
-    await _cancel_program_reminders(session, program.id)
-    _audit(session, admin, "program.pause", "program", str(program.id), {"starts_on": today.isoformat()})
-    await session.commit()
-    return {"id": str(program.id), "status": program.status}
-
-
-@router.post("/programs/{program_id}/resume")
-async def resume_program(program_id: uuid.UUID, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    program = await session.scalar(select(Program).where(Program.id == program_id).with_for_update())
-    if not program or program.status != "paused":
-        raise HTTPException(status_code=409, detail="Программу нельзя возобновить")
-    pause = await session.scalar(select(PauseInterval).where(PauseInterval.program_id == program.id, PauseInterval.ends_on.is_(None)).order_by(PauseInterval.starts_on.desc()).limit(1).with_for_update())
-    if pause is None:
-        raise HTTPException(status_code=409, detail="Период паузы не найден")
-    today = _utcnow().date()
-    pause.ends_on = max(pause.starts_on, today - timedelta(days=1))
-    paused_days = max(0, (pause.ends_on - pause.starts_on).days + 1)
-    await _cancel_program_reminders(session, program.id)
-    if program.ends_on:
-        program.ends_on += timedelta(days=paused_days)
-    if paused_days:
-        tasks = (await session.scalars(select(TaskInstance).where(
-            TaskInstance.program_id == program.id,
-            TaskInstance.due_at >= datetime.combine(pause.starts_on, time.min, tzinfo=timezone.utc),
-        ).with_for_update())).all()
-        for task in tasks:
-            task.due_at += timedelta(days=paused_days)
-            task.updated_at = _utcnow()
-        if program.next_review_at:
-            program.next_review_at += timedelta(days=paused_days)
-    program.status = "active"
-    program.updated_at = _utcnow()
-    order = await session.get(Order, program.order_id)
-    if order is not None:
-        order.service_state = "active"
-        order.updated_at = _utcnow()
-    tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id == program.id, TaskInstance.status == "pending"))).all()
-    for task in tasks:
-        await _enqueue_task_reminder(session, task, suffix=f"resume:{pause.id}")
-    user = await session.get(User, program.client_id) if program.client_id else None
-    if user is not None and program.starts_on and program.ends_on:
-        zone = _zone(user.timezone)
-        intervals = (await session.scalars(select(PauseInterval).where(
-            PauseInterval.program_id == program.id, PauseInterval.ends_on.is_not(None),
-        ))).all()
-        total_paused_days = sum((interval.ends_on - interval.starts_on).days + 1 for interval in intervals if interval.ends_on)
-        for week in range(1, program.duration_days // 7 + 1):
-            reminder_date = program.starts_on + timedelta(days=week * 7 - 1 + total_paused_days)
-            run_at = datetime.combine(reminder_date, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
-            if run_at > _utcnow():
-                await enqueue_job(session, job_type="program_weekly_reminder", payload={"program_id": str(program.id), "week": week},
-                                  run_at=run_at, idempotency_key=f"program-weekly:{program.id}:{pause.id}:{week}")
-        for days_before in (7, 3, 1):
-            reminder_date = program.ends_on - timedelta(days=days_before)
-            run_at = datetime.combine(reminder_date, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
-            if run_at > _utcnow():
-                await enqueue_job(session, job_type="program_ending_reminder", payload={"program_id": str(program.id), "days_before": days_before},
-                                  run_at=run_at, idempotency_key=f"program-ending:{program.id}:{pause.id}:{days_before}")
-    _audit(session, admin, "program.resume", "program", str(program.id), {"paused_days": paused_days, "ends_on": program.ends_on.isoformat() if program.ends_on else None})
-    await session.commit()
-    return {"id": str(program.id), "status": program.status, "ends_on": program.ends_on.isoformat() if program.ends_on else None}
-
-
-@router.post("/programs/{program_id}/finish")
-async def finish_program(program_id: uuid.UUID, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    program = await session.scalar(select(Program).where(Program.id == program_id).with_for_update())
-    if not program or program.status not in {"active", "paused", "awaiting_start"}:
-        raise HTTPException(status_code=409, detail="Программу нельзя завершить")
-    await _cancel_program_reminders(session, program.id)
-    program.status = "completed"
-    program.updated_at = _utcnow()
-    order = await session.get(Order, program.order_id)
-    if order is not None:
-        order.service_state = "completed"
-        order.updated_at = _utcnow()
-    _audit(session, admin, "program.finish", "program", str(program.id))
-    await session.commit()
-    return {"id": str(program.id), "status": program.status}
-
-
 @router.patch("/programs/{program_id}/review")
 async def update_program_review(program_id: uuid.UUID, payload: ProgramReviewPayload, admin: AdminUser = Depends(require_admin_csrf),
                                 session: AsyncSession = Depends(get_session)) -> dict[str, object]:
@@ -1236,7 +1073,10 @@ async def create_program_task(program_id: uuid.UUID, payload: TaskPayload, reque
         raise HTTPException(status_code=404, detail="Активная программа не найдена")
     if payload.due_at.tzinfo is None:
         raise HTTPException(status_code=400, detail="Срок задачи должен содержать часовой пояс")
-    task = TaskInstance(id=uuid.uuid4(), program_id=program.id, title=payload.title.strip(), description=payload.description.strip(), due_at=payload.due_at.astimezone(timezone.utc), status="pending")
+    from miniapp.programs import cycle_period
+    cycle = await cycle_period(session, program)
+    task = TaskInstance(id=uuid.uuid4(), program_id=program.id, period_id=cycle.id if cycle else None,
+                        title=payload.title.strip(), description=payload.description.strip(), due_at=payload.due_at.astimezone(timezone.utc), status="pending")
     session.add(task)
     await _enqueue_task_reminder(session, task, suffix="24h")
     _audit(session, admin, "task.create", "task", "new", {"program_id": str(program.id), "due_at": task.due_at.isoformat()})
@@ -1509,3 +1349,8 @@ async def export_orders(start: date, end: date, admin: AdminUser = Depends(curre
     _audit(session, admin, "orders.export", "orders", f"{start.isoformat()}:{end.isoformat()}")
     await session.commit()
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=orders.csv"})
+
+
+from miniapp.program_admin import (router as program_router, StartProgramPayload, start_program, pause_program, resume_program, finish_program)
+
+router.include_router(program_router)

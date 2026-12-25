@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
-from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
+from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, Program, RateLimit, User, UserSession
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
 
 
@@ -53,10 +53,14 @@ async def _access_state(session: AsyncSession, user_id: int) -> dict[str, object
         )
     )).all()
     types = set(grants)
+    history = await session.scalar(select(AccessGrant.id).join(Program, Program.order_id == AccessGrant.order_id).where(
+        AccessGrant.client_id == user_id, AccessGrant.grant_type == "accompaniment",
+        AccessGrant.status == "active", Program.status.in_(("completed", "terminated"))).limit(1))
     return {
         "cabinet": "cabinet" in types,
         "consultation": "consultation" in types,
         "accompaniment": "accompaniment" in types,
+        "accompaniment_history": bool(history),
     }
 
 

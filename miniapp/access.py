@@ -30,7 +30,7 @@ async def grant_order_access(session: AsyncSession, order: Order, grant_type: st
     if grant is None:
         session.add(AccessGrant(id=uuid.uuid4(), order_id=order.id, client_id=order.client_id,
                                grant_type=grant_type, status="active"))
-    elif grant.status != "active":
+    elif grant.status != "active" or (grant.ends_at is not None and grant.ends_at <= datetime.now(timezone.utc)):
         grant.status = "active"
         grant.starts_at = datetime.now(timezone.utc)
         grant.ends_at = None

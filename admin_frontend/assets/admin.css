@@ -406,3 +406,47 @@ button:active:not(:disabled) { filter: brightness(.96); }
     border-radius: 18px 18px 8px 8px;
   }
 }
+.admin-program-tabs, .admin-program-counts, .admin-program-card__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.admin-program-tabs .admin-button[aria-pressed="true"] {
+  background: var(--admin-primary);
+  border-color: var(--admin-primary);
+  color: var(--admin-white);
+}
+.admin-program-counts { margin: 14px 0; color: var(--admin-muted); font-size: 13px; }
+.admin-program-counts span { padding: 5px 9px; border-radius: 5px; background: #f4eff9; }
+.admin-program-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin: 16px 0; }
+.admin-program-filters label:not(.admin-toggle), .admin-program-form label {
+  display: grid; gap: 5px; min-width: 0; color: var(--admin-muted); font-size: 13px; font-weight: 600;
+}
+.admin-program-filters label:first-child { flex: 1 1 180px; }
+.admin-program-filters input:not([type="checkbox"]), .admin-program-filters select,
+.admin-program-form input, .admin-program-form select {
+  width: 100%; min-width: 0; min-height: 44px; padding: 8px 10px;
+  border: 1px solid var(--admin-line); border-radius: 5px; background: var(--admin-white); color: var(--admin-ink); font-size: 16px;
+}
+.admin-program-card { border-radius: 8px; overflow-wrap: anywhere; }
+.admin-program-card__heading { justify-content: space-between; }
+.admin-program-badge { padding: 5px 9px; border-radius: 5px; color: var(--admin-primary); background: #f4eff9; font-size: 13px; }
+.admin-program-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 12px; margin: 0; }
+.admin-program-details dt { color: var(--admin-muted); font-size: 12px; }
+.admin-program-details dd { margin: 3px 0 0; color: var(--admin-ink); font-size: 14px; font-weight: 600; }
+.admin-program-card progress { width: 100%; height: 8px; accent-color: var(--admin-primary); }
+.admin-program-form { display: grid; gap: 12px; }
+.admin-program-date-field { display: grid; gap: 5px; color: var(--admin-muted); font-size: 13px; font-weight: 600; }
+.admin-program-date-field .admin-button { justify-content: flex-start; }
+.admin-program-payment.is-paid { color: #17643e; }
+.admin-program-payment.is-unpaid { color: #a52b42; }
+.admin-program-more summary { min-height: 44px; display: list-item; align-content: center; cursor: pointer; color: var(--admin-primary); font-weight: 600; }
+.admin-program-more .admin-console-row-actions { padding-top: 8px; }
+.admin-program-period { padding: 12px 0; border-bottom: 1px solid var(--admin-line); }
+.admin-program-period p { margin: 5px 0; }
+@media (max-width: 600px) {
+  .admin-program-filters { align-items: stretch; }
+  .admin-program-filters label:not(.admin-toggle) { flex: 1 1 100%; }
+  .admin-program-filters .admin-button { width: 100%; }
+}

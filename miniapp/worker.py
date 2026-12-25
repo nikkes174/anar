@@ -29,11 +29,14 @@ from miniapp.models import (
     NotificationDelivery,
     Order,
     Program,
+    ProgramPeriod,
+    ProgramRenewalRequest,
     Service,
     ServiceVersion,
     TaskInstance,
     User,
 )
+from miniapp.programs import activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period
 
 logger = logging.getLogger("anar.worker")
 LEASE_SECONDS = 120
@@ -220,36 +223,40 @@ async def _reservation_expire(factory: async_sessionmaker[AsyncSession], job: di
 
 
 async def expire_due_programs(factory: async_sessionmaker[AsyncSession], clinic_timezone: str) -> int:
-    today = _utcnow().astimezone(ZoneInfo(clinic_timezone)).date()
+    """Advance scheduled programs at the clinic's day boundary, under row locks."""
     async with factory() as session:
         async with session.begin():
-            programs = (await session.scalars(
-                select(Program).where(Program.status == "active", Program.ends_on < today)
-                .with_for_update(skip_locked=True)
-            )).all()
-            for program in programs:
-                program.status = "completed"
-                program.updated_at = _utcnow()
+            zone = await clinic_zone(session, clinic_timezone)
+            today = _utcnow().astimezone(zone).date()
+            expired = (await session.scalars(select(Program).where(
+                Program.status == "active", Program.ends_on < today
+            ).with_for_update(skip_locked=True))).all()
+            for program in expired:
+                await complete(session, program, automatic=True)
+            await session.flush()
+            due = (await session.scalars(select(Program).where(
+                Program.status == "awaiting_start", Program.starts_on.is_not(None), Program.starts_on <= today
+            ).order_by(Program.starts_on, Program.created_at).with_for_update(skip_locked=True))).all()
+            activated = 0
+            for program in due:
                 order = await session.get(Order, program.order_id)
-                if order is not None:
-                    order.service_state = "completed"
-                    order.updated_at = _utcnow()
-                await session.execute(
-                    BackgroundJob.__table__.update().where(
-                        BackgroundJob.status.in_(("pending", "retry")),
-                        BackgroundJob.payload["program_id"].astext == str(program.id),
-                    ).values(status="canceled", updated_at=_utcnow(), last_error="Сопровождение завершено")
-                )
-                task_ids = (await session.scalars(select(TaskInstance.id).where(TaskInstance.program_id == program.id))).all()
-                if task_ids:
-                    await session.execute(
-                        BackgroundJob.__table__.update().where(
-                            BackgroundJob.status.in_(("pending", "retry")),
-                            BackgroundJob.job_type == "task_reminder",
-                            BackgroundJob.payload["task_id"].astext.in_([str(task_id) for task_id in task_ids]),
-                        ).values(status="canceled", updated_at=_utcnow(), last_error="Сопровождение завершено")
-                    )
-            return len(programs)
+                if not order or order.request_status in {"rejected", "canceled"}:
+                    program.status, program.updated_at = "terminated", _utcnow()
+                    program.schedule_revision += 1
+                    await cancel_scheduled_jobs(session, program.id)
+                    continue
+                if program.ends_on and program.ends_on < today:
+                    await complete(session, program, automatic=True)
+                    activated += 1
+                    continue
+                try:
+                    await activate(session, program, zone)
+                except ValueError:
+                    # Another program is active for this client; retry on the next pass.
+                    continue
+                activated += 1
+                await session.flush()
+            return len(expired) + activated
 
 
 async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any], admin_telegram_id: int, text: str, markup: InlineKeyboardMarkup | None = None) -> None:
@@ -333,8 +340,88 @@ async def _send_admin_alert(factory: async_sessionmaker[AsyncSession], bot: Bot,
             await session.commit()
 
 
+def _client_chat_markup(user: User) -> InlineKeyboardMarkup | None:
+    handle = (user.username or "").lstrip("@")
+    url = f"https://t.me/{handle}" if re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle) else (
+        f"tg://user?id={user.telegram_user_id}" if user.telegram_user_id else None)
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть диалог", url=url)]]) if url else None
+
+
+async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings,
+                         job: dict[str, Any]) -> None:
+    payload = job["payload"]
+    async with factory() as session:
+        program = await session.get(Program, uuid.UUID(payload["program_id"]))
+        if not program:
+            return
+        user = await session.get(User, program.client_id)
+        if not user:
+            return
+        if job["job_type"] == "admin_program_renewal_request":
+            request = await session.get(ProgramRenewalRequest, uuid.UUID(payload["request_id"]))
+            if not request or request.client_id != user.id:
+                return
+            text = "Клиент запросил продление персонального сопровождения."
+        else:
+            event = payload.get("event")
+            if event not in {"started", "ending", "completed", "extended"}:
+                raise ValueError("Неизвестное событие сопровождения")
+            if event == "ending" and (program.status != "active" or payload.get("revision") != program.schedule_revision):
+                return
+            period = await session.get(ProgramPeriod, uuid.UUID(payload["period_id"])) if payload.get("period_id") else await latest_period(session, program.id)
+            if not period or period.program_id != program.id:
+                return
+            end = program.ends_on if event == "ending" else period.ends_on
+            days = payload.get("days_before")
+            if event == "ending" and (not end or days not in (7, 3, 1)):
+                return
+            if event == "ending":
+                zone = await clinic_zone(session, settings.clinic_timezone)
+                if (end - _utcnow().astimezone(zone).date()).days != days:
+                    return
+            if job["job_type"] == "program_event_client":
+                messages = {
+                    "started": "Ваше персональное сопровождение началось.",
+                    "ending": f"Ваше персональное сопровождение заканчивается {end:%d.%m.%Y}. Если хотите продолжить ведение, свяжитесь со специалистом.",
+                    "completed": "Ваше персональное сопровождение завершено.",
+                    "extended": f"Персональное сопровождение продлено до {end:%d.%m.%Y}.",
+                }
+                text = messages[event]
+            else:
+                text = {
+                    "started": "Персональное сопровождение началось.",
+                    "ending": f"Сопровождение заканчивается через {days} дн.",
+                    "completed": "Персональное сопровождение завершено.",
+                    "extended": "Персональное сопровождение продлено.",
+                }[event]
+            if job["job_type"] == "program_event_client":
+                client_job = {**job, "payload": {"user_id": user.id, "text": text}}
+            else:
+                client_job = None
+        name = " ".join(part.strip() for part in (user.first_name or "", user.last_name or "") if part.strip()) or "Клиент"
+        if job["job_type"] != "program_event_client":
+            text = f"{text}\nКлиент: {name}"
+            if job["job_type"] != "admin_program_renewal_request":
+                text += f"\nДата окончания: {end:%d.%m.%Y}\nОплата: {'оплачено' if period.payment_status == 'paid' else 'не оплачено'}"
+            markup = _client_chat_markup(user)
+    if job["job_type"] == "program_event_client":
+        await _send_notification(factory, bot, client_job)
+        return
+    retry = False
+    for admin_id in settings.admin_telegram_ids:
+        try:
+            await _send_admin_alert(factory, bot, job, admin_id, text, markup)
+        except RuntimeError:
+            retry = True
+    if retry:
+        raise RuntimeError("Временная ошибка уведомления администратора")
+
+
 async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings, job: dict[str, Any]) -> None:
     job_type = job["job_type"]
+    if job_type in {"program_event_client", "program_event_admin", "admin_program_renewal_request"}:
+        await _program_event(factory, bot, settings, job)
+        return
     if job_type in {"payment_reconcile", "refund_reconcile", "payment_confirmation", "admin_payment_review", "admin_refund_review", "admin_late_payment"}:
         # Legacy jobs must never contact the retired payment provider.
         return
@@ -430,7 +517,7 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 task = await session.scalar(select(TaskInstance).where(TaskInstance.id == uuid.UUID(job["payload"]["task_id"])))
                 program = await session.scalar(select(Program).where(Program.id == task.program_id)) if task else None
                 user = await session.scalar(select(User).where(User.id == program.client_id)) if program and program.client_id else None
-                today = _utcnow().astimezone(ZoneInfo(settings.clinic_timezone)).date()
+                today = _utcnow().astimezone(await clinic_zone(session, settings.clinic_timezone)).date()
                 grant = await session.scalar(select(AccessGrant.id).where(
                     AccessGrant.order_id == program.order_id, AccessGrant.client_id == program.client_id,
                     AccessGrant.grant_type == "accompaniment", AccessGrant.status == "active",
@@ -439,6 +526,8 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 )) if program else None
                 if (not task or task.status != "pending" or not program or program.status != "active"
                         or program.ends_on is not None and program.ends_on < today or grant is None
+                        or job["payload"].get("revision", program.schedule_revision) != program.schedule_revision
+                        or task.due_at > _utcnow() + timedelta(days=1)
                         or not user or not user.notifications_enabled or not user.telegram_user_id):
                     return
                 text = await _notification_text(session, "task_reminder",
@@ -449,8 +538,9 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
         elif job_type in {"program_weekly_reminder", "program_ending_reminder"}:
             async with factory() as session:
                 program = await session.scalar(select(Program).where(Program.id == uuid.UUID(job["payload"]["program_id"])))
-                today = _utcnow().astimezone(ZoneInfo(settings.clinic_timezone)).date()
+                today = _utcnow().astimezone(await clinic_zone(session, settings.clinic_timezone)).date()
                 if (not program or program.status != "active" or not program.client_id
+                        or job["payload"].get("revision", program.schedule_revision) != program.schedule_revision
                         or program.ends_on is not None and program.ends_on < today):
                     return
                 grant = await session.scalar(select(AccessGrant.id).where(
