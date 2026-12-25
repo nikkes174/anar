@@ -138,8 +138,10 @@ function renderUpcoming(items, target) {
   for (const item of items) {
     const row = make("article", "admin-upcoming__item");
     row.append(make("time", "", `${dateLabel(item.date, { weekday: "short" })}, ${item.start}–${item.end}`));
-    row.append(make("strong", "", item.patient_name));
-    row.append(make("span", "", item.patient_phone));
+    const name = make("button", "admin-patient-link", item.patient_name);
+    name.type = "button";
+    name.addEventListener("click", () => void showAppointment(item.id));
+    row.append(name);
     row.append(make("span", "", `${item.duration_minutes} мин.`));
     const open = make("button", "admin-table__open", "Открыть");
     open.type = "button";
@@ -418,7 +420,7 @@ async function showAppointment(id, context = {}) {
   const requestId = ++state.appointmentDetailRequestId;
   state.activeAppointmentId = id;
   state.confirmedAppointmentId = null;
-  for (const selector of ["[data-detail-id]", "[data-detail-name]", "[data-detail-phone]", "[data-detail-time]", "[data-detail-created]", "[data-detail-duration]"]) {
+  for (const selector of ["[data-detail-time]", "[data-detail-service]", "[data-detail-price]"]) {
     $(selector).textContent = "";
   }
   $("[data-detail-status]").textContent = "";
@@ -443,27 +445,48 @@ async function showAppointment(id, context = {}) {
     });
     related.append(button);
   }
+  const questionnaireFields = ["[data-patient-name]", "[data-patient-age]", "[data-patient-weight]", "[data-patient-topic]"];
+  for (const selector of questionnaireFields) $(selector).textContent = "—";
+  $("[data-patient-error]").textContent = "";
+  const dialogLink = $("[data-patient-dialog]");
+  dialogLink.hidden = true;
+  dialogLink.removeAttribute("href");
   const dialog = $("[data-appointment-dialog]");
   window.AdminUI.openDialog(dialog);
   try {
-    const item = await api(`/appointments/${id}`);
+    const item = await api(`/consultations/${id}`);
     if (requestId !== state.appointmentDetailRequestId || state.activeAppointmentId !== id) return;
     if (item.id !== id) throw new Error("Не удалось подтвердить актуальную запись.");
     state.confirmedAppointmentId = item.id;
-    $("[data-detail-id]").textContent = item.booking_id;
-    $("[data-detail-name]").textContent = item.patient_name;
-    $("[data-detail-phone]").textContent = item.patient_phone;
-    $("[data-detail-time]").textContent = `${dateLabel(item.date, { weekday: "long", day: "numeric", month: "long", year: "numeric" })}, ${item.start}–${item.end}`;
-    $("[data-detail-created]").textContent = item.created_at;
-    $("[data-detail-duration]").textContent = `${item.duration_minutes} мин.`;
-    $("[data-detail-status]").textContent = item.status === "booked" ? "Активна" : "Отменена";
-    $("[data-start-cancel]").hidden = item.status !== "booked";
+    const format = value => value ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: state.timezone }).format(new Date(value)) : "Не назначено";
+    $("[data-detail-time]").textContent = format(item.starts_at) + (item.ends_at ? " – " + new Intl.DateTimeFormat("ru-RU", { timeStyle: "short", timeZone: state.timezone }).format(new Date(item.ends_at)) : "");
+    $("[data-detail-service]").textContent = item.service_name || "—";
+    $("[data-detail-price]").textContent = item.amount_cents == null ? "—" : new Intl.NumberFormat("ru-RU", { style: "currency", currency: item.currency || "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(item.amount_cents / 100);
+    $("[data-detail-status]").textContent = ({ scheduled: "Запланирована", moved: "Перенесена", done: "Завершена", no_show: "Не состоялась", canceled: "Отменена", awaiting_booking: "Ожидает записи", time_review: "Время согласуется" })[item.status] || "Статус уточняется";
+    const active = ["scheduled", "moved", "awaiting_booking", "time_review"].includes(item.status);
+    $("[data-start-cancel]").hidden = !active;
     $("[data-reopen-slot]").checked = false;
+    $("[data-patient-name]").textContent = item.patient_name || "—";
+    $("[data-patient-age]").textContent = item.patient_age == null ? "Не указан" : item.patient_age + " лет";
+    $("[data-patient-weight]").textContent = item.patient_weight_kg == null ? "Не указан" : item.patient_weight_kg + " кг";
+    $("[data-patient-topic]").textContent = item.consultation_topic || "Не указана";
+    if (item.dialog_url && /^(https:\/\/t\.me\/[A-Za-z0-9_]{1,32}|tg:\/\/user\?id=\d+)$/.test(item.dialog_url)) {
+      dialogLink.href = item.dialog_url;
+      dialogLink.hidden = false;
+    }
+    if (active) {
+      const move = make("button", "admin-button admin-button--quiet", "Перенести запись");
+      move.type = "button";
+      move.addEventListener("click", () => { move.remove(); window.AdminConsole?.mountMove(related, id, async () => {
+        dialog.close(); await refreshAfterScheduleChange(); await window.AdminConsole?.refreshCurrent();
+      }); });
+      related.append(move);
+    }
   } catch (error) {
     if (requestId !== state.appointmentDetailRequestId || state.activeAppointmentId !== id) return;
     state.activeAppointmentId = null;
     state.confirmedAppointmentId = null;
-    for (const selector of ["[data-detail-id]", "[data-detail-name]", "[data-detail-phone]", "[data-detail-time]", "[data-detail-created]", "[data-detail-duration]", "[data-detail-status]"]) {
+    for (const selector of ["[data-detail-time]", "[data-detail-service]", "[data-detail-price]", "[data-detail-status]", ...questionnaireFields]) {
       $(selector).textContent = "";
     }
     $("[data-appointment-error]").textContent = error.message;
@@ -472,6 +495,13 @@ async function showAppointment(id, context = {}) {
 
 for (const button of $$("[data-close-appointment]")) button.addEventListener("click", () => $("[data-appointment-dialog]").close());
 $("[data-appointment-dialog]").addEventListener("close", () => {
+  for (const selector of ["[data-patient-name]", "[data-patient-age]", "[data-patient-weight]", "[data-patient-topic]", "[data-detail-service]", "[data-detail-price]", "[data-detail-time]"]) {
+    $(selector).textContent = "";
+  }
+  const link = $("[data-patient-dialog]");
+  link.hidden = true;
+  link.removeAttribute("href");
+  $("[data-appointment-related]").replaceChildren();
   state.appointmentDetailRequestId += 1;
   state.activeAppointmentId = null;
   state.confirmedAppointmentId = null;
@@ -519,7 +549,7 @@ function renderAppointments(data) {
   if (!data.items.length) {
     const row = make("tr");
     const cell = make("td", "", "Записей не найдено.");
-    cell.colSpan = 8;
+    cell.colSpan = 6;
     row.append(cell);
     body.append(row);
   }
@@ -527,18 +557,25 @@ function renderAppointments(data) {
     const row = make("tr");
     row.classList.add("is-clickable");
     row.tabIndex = 0;
-    row.setAttribute("aria-label", `Открыть запись ${item.booking_id.slice(0, 8)} от ${item.patient_name}`);
+    row.setAttribute("aria-label", `Открыть запись: ${item.patient_name}`);
     row.addEventListener("click", () => void showAppointment(item.id));
     row.addEventListener("keydown", event => {
+      if (event.target !== row) return;
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         void showAppointment(item.id);
       }
     });
-    const values = [item.booking_id.slice(0, 8), dateLabel(item.date, { day: "numeric", month: "short", year: "numeric" }), `${item.start}–${item.end}`, item.patient_name, item.patient_phone, `${item.duration_minutes} мин.`];
-    const labels = ["Номер", "Дата", "Время", "Пациент", "Телефон", "Длительность"];
+    const values = [dateLabel(item.date, { day: "numeric", month: "short", year: "numeric" }), `${item.start}–${item.end}`, item.patient_name, `${item.duration_minutes} мин.`];
+    const labels = ["Дата", "Время", "Пациент", "Длительность"];
     for (const [index, value] of values.entries()) {
-      const cell = make("td", "", value);
+      const cell = make("td", "", index === 2 ? "" : value);
+      if (index === 2) {
+        const name = make("button", "admin-patient-link", value);
+        name.type = "button";
+        name.addEventListener("click", event => { event.stopPropagation(); void showAppointment(item.id); });
+        cell.append(name);
+      }
       cell.dataset.label = labels[index];
       row.append(cell);
     }

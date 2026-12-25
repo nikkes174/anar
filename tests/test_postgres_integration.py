@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from miniapp.api import create_app
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
-from miniapp.migrate import _dsn, apply_migrations
+from miniapp.migrate import _dsn, apply_migrations, migration_files
 from miniapp.cabinet import ConsultationChangePayload, request_consultation_change
 from tests.test_miniapp_core import signed_init_data
 from miniapp.worker import expire_due_programs
@@ -43,7 +43,10 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
         connection = await asyncpg.connect(_dsn(self.database_url))
         try:
             names = await connection.fetchval("SELECT count(*) FROM schema_migrations")
-            self.assertEqual(names, 5)
+            self.assertEqual(names, len(migration_files()))
+            self.assertTrue(await connection.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name='006_consultation_intake.sql')"
+            ))
             self.assertTrue(await connection.fetchval("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname='btree_gist')"))
             self.assertTrue(await connection.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name='consultation_change_requests')"

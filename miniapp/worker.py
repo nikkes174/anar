@@ -362,7 +362,8 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
             service = await session.get(Service, order.service_id)
             if not service or order.request_status in {"canceled", "rejected"}:
                 return
-            client_name = " ".join(part for part in (user.first_name.strip(), user.last_name.strip()) if part) or "не указано"
+            profile_name = " ".join(part for part in (user.first_name.strip(), user.last_name.strip()) if part) or "не указано"
+            client_name = (consultation.patient_name or profile_name) if consultation and service.service_type == "consultation" else profile_name
             handle = (user.username or "").lstrip("@")
             handle = handle if re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle) else ""
             username = f"@{handle}" if handle else "не указан"

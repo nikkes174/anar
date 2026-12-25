@@ -11,7 +11,7 @@ from miniapp.config import CoreSettings
 def create_engine(settings: CoreSettings) -> AsyncEngine | None:
     if not settings.database_url:
         return None
-    return create_async_engine(settings.database_url, pool_pre_ping=True, pool_recycle=1800)
+    return create_async_engine(settings.database_url, pool_pre_ping=True, pool_recycle=1800, hide_parameters=True)
 
 
 def create_session_factory(engine: AsyncEngine | None) -> async_sessionmaker[AsyncSession] | None:

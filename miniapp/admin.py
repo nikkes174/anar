@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 import hashlib
+import re
 from pathlib import Path
 from datetime import date, datetime, time, timedelta, timezone
 from datetime import date as Date
@@ -84,6 +85,17 @@ def _order_data(order: Order) -> dict[str, object]:
             "request_status": order.request_status, "service_status": order.service_state,
             "amount_cents": order.amount_cents, "currency": order.currency, "source": order.source,
             "created_at": order.created_at.isoformat() if order.created_at else None}
+
+
+def _patient_name(item: Consultation, user: User | None = None) -> str:
+    return item.patient_name or (" ".join(filter(None, (user.first_name, user.last_name))) if user else "") or "Клиент Mini App"
+
+
+def _dialog_url(user: User | None) -> str | None:
+    if not user or not user.telegram_user_id:
+        return None
+    handle = (user.username or "").lstrip("@")
+    return f"https://t.me/{handle}" if re.fullmatch(r"[A-Za-z0-9_]{1,32}", handle) else f"tg://user?id={user.telegram_user_id}"
 
 
 async def _cancel_program_reminders(session: AsyncSession, program_id: uuid.UUID) -> None:
@@ -282,12 +294,13 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     due_tasks = await session.scalar(select(func.count(TaskInstance.id)).where(TaskInstance.due_at <= now, TaskInstance.status == "pending"))
     ending_soon = await session.scalar(select(func.count(Program.id)).where(Program.status == "active", Program.ends_on >= today, Program.ends_on <= today + timedelta(days=7)))
     notification_errors = await session.scalar(select(func.count(NotificationDelivery.id)).where(NotificationDelivery.status.in_(("failed", "unknown"))))
-    upcoming_rows = (await session.execute(select(Consultation, BookingReservation).join(BookingReservation, BookingReservation.id == Consultation.reservation_id)
+    upcoming_rows = (await session.execute(select(Consultation, BookingReservation, User).join(BookingReservation, BookingReservation.id == Consultation.reservation_id)
+        .outerjoin(User, User.id == Consultation.client_id)
         .where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.status == "booked", BookingReservation.starts_at >= now)
         .order_by(BookingReservation.starts_at).limit(10))).all()
     upcoming = []
-    for consultation, reservation in upcoming_rows:
-        upcoming.append({"id": str(consultation.id), "booking_id": str(consultation.id), "patient_name": consultation.patient_name or "Клиент Mini App",
+    for consultation, reservation, user in upcoming_rows:
+        upcoming.append({"id": str(consultation.id), "booking_id": str(consultation.id), "patient_name": _patient_name(consultation, user),
             "patient_phone": consultation.contact_phone or "", "status": "booked", "date": reservation.starts_at.astimezone(zone).date().isoformat(),
             "start": reservation.starts_at.astimezone(zone).strftime("%H:%M"), "end": reservation.ends_at.astimezone(zone).strftime("%H:%M"),
             "duration_minutes": int((reservation.ends_at - reservation.starts_at).total_seconds() // 60)})
@@ -331,7 +344,7 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
                         "last_name": user.last_name, "timezone": user.timezone, "notifications_enabled": user.notifications_enabled},
             "orders": [_order_data(order) for order in orders],
             "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat(),
-                               "ends_at": reservation.ends_at.isoformat(), "patient_name": item.patient_name, "contact_phone": item.contact_phone}
+                               "ends_at": reservation.ends_at.isoformat(), "patient_name": _patient_name(item, user), "contact_phone": item.contact_phone}
                               for item, reservation in consultations],
             "grants": [{"id": str(grant.id), "type": grant.grant_type, "status": grant.status, "starts_at": grant.starts_at.isoformat(), "ends_at": grant.ends_at.isoformat() if grant.ends_at else None} for grant in grants],
             "programs": [{"id": str(program.id), "status": program.status, "starts_on": program.starts_on.isoformat() if program.starts_on else None, "ends_on": program.ends_on.isoformat() if program.ends_on else None} for program in programs],
@@ -466,7 +479,7 @@ async def schedule(request: Request, start: date = Query(alias="from"), end: dat
                 record["is_available"] = False
             record["appointments"].append({"id": str(consultation.id) if consultation else str(reservation.id),
                 "booking_id": str(consultation.id) if consultation else str(reservation.id),
-                "patient_name": (consultation.patient_name if consultation else None) or (" ".join(filter(None, (user.first_name, user.last_name))) if user else "Клиент Mini App"),
+                "patient_name": _patient_name(consultation, user) if consultation else (" ".join(filter(None, (user.first_name, user.last_name))) if user else "Клиент Mini App"),
                 "patient_phone": consultation.contact_phone if consultation else "", "status": appointment_status,
                 "date": start_local.date().isoformat(), "start": start_local.strftime("%H:%M"), "end": end_local.strftime("%H:%M"),
                 "duration_minutes": int((slot.ends_at - slot.starts_at).total_seconds() // 60),
@@ -557,6 +570,7 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
 
 @router.get("/consultations")
 async def consultations(status: str | None = Query(default=None, max_length=40), start: date | None = None, end: date | None = None,
+                        q: str = Query(default="", max_length=100),
                         admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     query = select(Consultation, BookingReservation, User).outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id).outerjoin(User, User.id == Consultation.client_id)
@@ -566,18 +580,44 @@ async def consultations(status: str | None = Query(default=None, max_length=40),
         query = query.where(BookingReservation.starts_at >= datetime.combine(start, time.min, tzinfo=timezone.utc))
     if end:
         query = query.where(BookingReservation.starts_at < datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc))
+    if q.strip():
+        term = f"%{q.strip()}%"
+        query = query.where(or_(Consultation.patient_name.ilike(term),
+            func.concat_ws(" ", User.first_name, User.last_name).ilike(term)))
     rows = (await session.execute(query.order_by(BookingReservation.starts_at.nullslast(), Consultation.created_at.desc()).limit(500))).all()
     return {"consultations": [{"id": str(item.id), "order_id": str(item.order_id) if item.order_id else None,
-        "client_id": item.client_id, "client_name": item.patient_name or (" ".join(filter(None, (user.first_name, user.last_name))) if user else ""),
+        "client_id": item.client_id, "patient_name": _patient_name(item, user), "client_name": _patient_name(item, user),
         "phone": item.contact_phone, "status": item.status,
         "starts_at": reservation.starts_at.isoformat() if reservation else None, "ends_at": reservation.ends_at.isoformat() if reservation else None,
         "instructions": item.meeting_instructions} for item, reservation, user in rows]}
 
 
-def _legacy_appointment(item: Consultation, reservation: BookingReservation | None, zone: ZoneInfo) -> dict[str, object]:
+@router.get("/consultations/{consultation_id}")
+async def consultation_detail(consultation_id: uuid.UUID, admin: AdminUser = Depends(current_admin),
+                              session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    item = await session.get(Consultation, consultation_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Запись не найдена")
+    user = await session.get(User, item.client_id) if item.client_id else None
+    reservation = await session.get(BookingReservation, item.reservation_id) if item.reservation_id else None
+    order = await session.get(Order, item.order_id) if item.order_id else None
+    version = await session.scalar(select(ServiceVersion).where(
+        ServiceVersion.service_id == order.service_id, ServiceVersion.version == order.service_version,
+    )) if order else None
+    return {"id": str(item.id), "patient_name": _patient_name(item, user), "patient_age": item.patient_age,
+            "patient_weight_kg": str(item.patient_weight_kg) if item.patient_weight_kg is not None else None,
+            "consultation_topic": item.consultation_topic, "service_name": version.title if version else None,
+            "amount_cents": order.amount_cents if order else None, "currency": order.currency if order else None,
+            "starts_at": reservation.starts_at.isoformat() if reservation else None,
+            "ends_at": reservation.ends_at.isoformat() if reservation else None,
+            "status": item.status, "dialog_url": _dialog_url(user)}
+
+
+def _legacy_appointment(item: Consultation, reservation: BookingReservation | None, zone: ZoneInfo, user: User | None = None) -> dict[str, object]:
     starts = reservation.starts_at.astimezone(zone) if reservation else None
     ends = reservation.ends_at.astimezone(zone) if reservation else None
-    return {"id": str(item.id), "booking_id": str(item.id), "patient_name": item.patient_name or "Клиент Mini App",
+    return {"id": str(item.id), "booking_id": str(item.id), "patient_name": _patient_name(item, user),
             "patient_phone": item.contact_phone or "", "status": "booked" if item.status in {"scheduled", "moved"} else "cancelled" if item.status == "canceled" else item.status,
             "date": starts.date().isoformat() if starts else "", "start": starts.strftime("%H:%M") if starts else "", "end": ends.strftime("%H:%M") if ends else "",
             "duration_minutes": int((reservation.ends_at - reservation.starts_at).total_seconds() // 60) if reservation else 0,
@@ -593,7 +633,7 @@ async def legacy_admin_appointments(request: Request, page: int = Query(default=
     _owner(admin)
     timezone_setting = await session.get(AppSetting, "clinic.timezone")
     zone = _zone(str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone)
-    query = select(Consultation, BookingReservation).outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id)
+    query = select(Consultation, BookingReservation, User).outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id).outerjoin(User, User.id == Consultation.client_id)
     now = _utcnow()
     if period == "upcoming":
         query = query.where(Consultation.status.in_(("scheduled", "moved")), BookingReservation.starts_at >= now)
@@ -607,10 +647,11 @@ async def legacy_admin_appointments(request: Request, page: int = Query(default=
         query = query.where(BookingReservation.starts_at >= start_at, BookingReservation.starts_at < end_at)
     if q.strip():
         term = f"%{q.strip()}%"
-        query = query.where(or_(Consultation.patient_name.ilike(term), Consultation.contact_phone.ilike(term), Consultation.legacy_id.ilike(term)))
+        query = query.where(or_(Consultation.patient_name.ilike(term), func.concat_ws(" ", User.first_name, User.last_name).ilike(term),
+                                Consultation.contact_phone.ilike(term), Consultation.legacy_id.ilike(term)))
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     rows = (await session.execute(query.order_by(BookingReservation.starts_at.desc().nullslast(), Consultation.created_at.desc()).offset((page - 1) * per_page).limit(per_page))).all()
-    items = [_legacy_appointment(item, reservation, zone) for item, reservation in rows]
+    items = [_legacy_appointment(item, reservation, zone, user) for item, reservation, user in rows]
     return {"items": items, "page": page, "per_page": per_page, "total": int(total or 0), "pages": max(1, (int(total or 0) + per_page - 1) // per_page)}
 
 
@@ -622,7 +663,8 @@ async def legacy_admin_appointment_detail(consultation_id: uuid.UUID, request: R
     if item is None:
         raise HTTPException(status_code=404, detail="Запись не найдена")
     reservation = await session.get(BookingReservation, item.reservation_id) if item.reservation_id else None
-    return _legacy_appointment(item, reservation, await _clinic_zone(session, request))
+    user = await session.get(User, item.client_id) if item.client_id else None
+    return _legacy_appointment(item, reservation, await _clinic_zone(session, request), user)
 
 
 @router.get("/consultation-change-requests")

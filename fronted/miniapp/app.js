@@ -28,6 +28,7 @@
     orderFingerprint: "",
     orderId: "",
     order: null,
+    intakeDraft: null,
     notice: null,
     cabinetData: Object.create(null),
     busy: false
@@ -261,6 +262,8 @@
           state.selectedSlot = null;
           state.selectedDate = "";
           state.orderKey = "";
+          state.orderFingerprint = "";
+          state.intakeDraft = null;
           state.order = null;
           state.notice = null;
           if (service.type === "consultation") {
@@ -338,8 +341,6 @@
     state.selectedSlot = null;
     state.slotsLoading = false;
     ++slotRequest;
-    state.orderKey = "";
-    state.orderFingerprint = "";
     void loadMonth();
   }
 
@@ -349,8 +350,6 @@
     const requestId = ++slotRequest;
     state.selectedDate = date;
     state.selectedSlot = null;
-    state.orderKey = "";
-    state.orderFingerprint = "";
     state.slots = [];
     state.slotsLoading = true;
     state.notice = null;
@@ -458,7 +457,6 @@
             attrs: { "aria-pressed": Boolean(state.selectedSlot && state.selectedSlot.id === slot.id), "data-booking-focus": "slot-" + slot.id },
             onClick: () => {
               state.selectedSlot = slot;
-              state.orderKey = "";
               state.notice = null;
               render();
             }
@@ -482,8 +480,32 @@
     ]);
   }
 
+  function bindIntakeField(field, error, draft, name) {
+    function validate() {
+      const value = field.value.trim();
+      if (!value) return "Заполните это поле.";
+      if (name === "patient_age" && (!/^\d+$/.test(value) || Number(value) < 18 || Number(value) > 120)) {
+        return "Укажите возраст от 18 до 120 лет.";
+      }
+      if (name === "patient_weight_kg" && (!/^\d+(?:[.,]\d{1,2})?$/.test(value) || Number(value.replace(",", ".")) <= 0 || Number(value.replace(",", ".")) > 500)) {
+        return "Укажите вес до 500 кг, не более двух знаков после запятой.";
+      }
+      return "";
+    }
+    const update = () => {
+      draft[name] = field.value;
+      const message = validate();
+      field.setCustomValidity(message);
+      error.textContent = message;
+    };
+    field.addEventListener("input", update);
+    field.addEventListener("blur", update);
+    field.addEventListener("invalid", () => { error.textContent = validate(); });
+    field.setCustomValidity(validate());
+  }
+
   function createCheckoutForm() {
-    const form = node("form", { className: "miniapp-form" });
+    const form = node("form", { className: "miniapp-form", attrs: { autocomplete: "off" } });
     const timezoneField = node("label", { className: "miniapp-field" }, [
       node("span", { text: "Часовой пояс" }),
       node("input", {
@@ -491,11 +513,47 @@
         attrs: { autocomplete: "off", maxlength: "100", required: "required" }
       })
     ]);
-    form.append(timezoneField);
+    if (state.service.type !== "consultation") form.append(timezoneField);
     form.append(node("label", { className: "miniapp-checkbox" }, [
       node("input", { type: "checkbox", name: "age_confirmed", className: "miniapp-check", attrs: { required: "required" } }),
       node("span", { text: "Подтверждаю, что мне исполнилось 18 лет." })
     ]));
+    if (state.service.type === "consultation") {
+      const draft = state.intakeDraft ||= {
+        patient_name: [state.client?.first_name, state.client?.last_name].filter(Boolean).join(" "),
+        patient_age: "", patient_weight_kg: "", consultation_topic: ""
+      };
+      const fields = node("fieldset", { className: "miniapp-patient-fields" }, [
+        node("legend", { text: "Краткая анкета" })
+      ]);
+      for (const [name, label, type, attrs] of [
+        ["patient_name", "Имя пациента", "text", { maxlength: "120", required: "required", autocomplete: "off" }],
+        ["patient_age", "Возраст, лет", "number", { min: "18", max: "120", step: "1", required: "required", inputmode: "numeric" }],
+        ["patient_weight_kg", "Вес, кг", "text", { maxlength: "6", required: "required", inputmode: "decimal" }]
+      ]) {
+        const input = node("input", { className: "miniapp-input", name, type, attrs, value: draft[name] });
+        const error = node("span", { className: "miniapp-field-error", attrs: { id: name + "-error", "aria-live": "polite" } });
+        input.setAttribute("aria-describedby", name + "-error");
+        bindIntakeField(input, error, draft, name);
+        fields.append(node("label", { className: "miniapp-field" }, [
+          node("span", { text: label }),
+          input, error
+        ]));
+      }
+      const topic = node("textarea", { className: "miniapp-input", name: "consultation_topic",
+        value: draft.consultation_topic, attrs: { maxlength: "4000", required: "required", rows: "3", "aria-describedby": "consultation_topic-error" } });
+      const topicError = node("span", { className: "miniapp-field-error", attrs: { id: "consultation_topic-error", "aria-live": "polite" } });
+      bindIntakeField(topic, topicError, draft, "consultation_topic");
+      const resize = () => { topic.style.height = "auto"; topic.style.height = topic.scrollHeight + "px"; };
+      topic.addEventListener("input", resize);
+      requestAnimationFrame(resize);
+      fields.append(node("label", { className: "miniapp-field" }, [
+        node("span", { text: "Тема консультации" }),
+        topic, topicError
+      ]));
+      fields.append(node("p", { className: "miniapp-caption", text: "Анкета нужна специалисту для подготовки к консультации." }));
+      form.append(fields);
+    }
     const submit = button(state.service.type === "consultation" ? "Подтвердить запись" : "Оставить заявку", () => {});
     submit.type = "submit";
     submit.classList.add("miniapp-button--block");
@@ -504,15 +562,22 @@
       event.preventDefault();
       if (state.busy) return;
       const data = new FormData(form);
-      state.busy = true;
-      submit.disabled = true;
-      submit.textContent = "Оформляем…";
       const payload = {
         service_id: state.service.id,
         slot_id: state.selectedSlot ? state.selectedSlot.id : null,
         timezone: timezoneValue(String(data.get("timezone") || state.timezone).trim()),
         age_confirmed: data.get("age_confirmed") === "on"
       };
+      if (state.service.type === "consultation") {
+        payload.patient_name = String(data.get("patient_name") || "").trim();
+        payload.patient_age = Number(data.get("patient_age"));
+        payload.patient_weight_kg = String(data.get("patient_weight_kg") || "").replace(",", ".").trim();
+        payload.consultation_topic = String(data.get("consultation_topic") || "").trim();
+        if (!payload.patient_name || !payload.consultation_topic) return;
+      }
+      state.busy = true;
+      submit.disabled = true;
+      submit.textContent = "Оформляем…";
       const fingerprint = JSON.stringify(payload);
       if (!state.orderKey || state.orderFingerprint !== fingerprint) {
         state.orderKey = newIdempotencyKey();
@@ -526,6 +591,9 @@
         });
         state.order = order;
         state.orderId = order.id;
+        state.orderFingerprint = "";
+        state.orderKey = "";
+        state.intakeDraft = null;
         state.page = "success";
         state.notice = null;
         state.cabinetData = Object.create(null);
@@ -618,6 +686,8 @@
             state.selectedSlot = null;
             state.selectedDate = "";
             state.orderKey = "";
+            state.orderFingerprint = "";
+            state.intakeDraft = null;
             state.order = null;
             state.notice = null;
             if (service.type === "consultation") {

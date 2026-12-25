@@ -125,7 +125,9 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
             user = await session.get(User, self.users[user_index])
             response = Response()
             payload = CreateOrderPayload(service_id=self.services[service_index], timezone="Europe/Moscow",
-                                         age_confirmed=age, slot_id=self.slot_id if slot else None)
+                age_confirmed=age, slot_id=self.slot_id if slot else None,
+                **(dict(patient_name="Synthetic Patient", patient_age=32, patient_weight_kg="72.50",
+                        consultation_topic="Synthetic consultation question") if service_index == 0 else {}))
             result = await create_order(payload, SimpleNamespace(), response, user, session, key)
             return result, response.status_code
 
@@ -166,6 +168,124 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(success), 1, results)
         self.assertEqual([e.status_code for e in errors], [409], results)
         self.assertEqual(len(await self.rows("SELECT id FROM booking_reservations WHERE slot_id=$1 AND status='booked'", self.slot_id)), 1)
+
+    async def test_intake_is_atomic_scoped_and_idempotent(self):
+        from decimal import Decimal
+
+        first, _ = await self.place()
+        order_id = uuid.UUID(first["id"])
+        row = (await self.rows("SELECT id,patient_name,patient_age,patient_weight_kg,consultation_topic "
+                               "FROM consultations WHERE order_id=$1", order_id))[0]
+        self.assertEqual((row["patient_name"], row["patient_age"], row["patient_weight_kg"], row["consultation_topic"]),
+                         ("Synthetic Patient", 32, Decimal("72.50"), "Synthetic consultation question"))
+        async with self.factory() as session:
+            user = await session.get(User, self.users[0])
+            changed = CreateOrderPayload(service_id=self.services[0], slot_id=self.slot_id, timezone="Europe/Moscow",
+                age_confirmed=True, patient_name="Synthetic Patient", patient_age=32,
+                patient_weight_kg="72.5", consultation_topic="A different synthetic question")
+            with self.assertRaises(HTTPException) as error:
+                await create_order(changed, SimpleNamespace(), Response(), user, session, "synthetic-request-key")
+            self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(len(await self.rows("SELECT id FROM consultations WHERE order_id=$1", order_id)), 1)
+        self.assertEqual(len(await self.rows("SELECT id FROM background_jobs WHERE job_type='admin_service_request' "
+                                             "AND payload->>'order_id'=$1", str(order_id))), 1)
+
+        job_id = (await self.rows("SELECT id FROM background_jobs WHERE job_type='admin_service_request' "
+                                  "AND payload->>'order_id'=$1", str(order_id)))[0]["id"]
+        bot = Mock()
+        bot.send_message = AsyncMock(return_value=Mock(message_id=42))
+        await execute_job(self.factory, bot, self.settings, {"id": job_id, "job_type": "admin_service_request",
+                                                           "payload": {"order_id": str(order_id)}})
+        self.assertEqual(bot.send_message.await_count, 3)
+        for call in bot.send_message.await_args_list:
+            self.assertIn("Synthetic Patient", call.args[1])
+            self.assertNotIn("Synthetic consultation question", call.args[1])
+            self.assertNotIn("72.50", call.args[1])
+            self.assertNotIn("32", call.args[1])
+            self.assertEqual(call.kwargs["reply_markup"].inline_keyboard[0][0].url, "https://t.me/synthetic_client")
+
+    async def test_new_consultation_requires_intake_but_legacy_replay_remains_possible(self):
+        async with self.factory() as session:
+            user = await session.get(User, self.users[0])
+            payload = CreateOrderPayload(service_id=self.services[0], slot_id=self.slot_id,
+                                         timezone="Europe/Moscow", age_confirmed=True)
+            with self.assertRaises(HTTPException) as error:
+                await create_order(payload, SimpleNamespace(), Response(), user, session, "synthetic-no-intake-key")
+            self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(len(await self.rows("SELECT id FROM orders WHERE service_id=$1", self.services[0])), 0)
+
+        from miniapp.booking import _order_fingerprint
+        first, _ = await self.place()
+        async with self.factory() as session:
+            from miniapp.models import Order
+            order = await session.get(Order, uuid.UUID(first["id"]))
+            order.request_fingerprint = _order_fingerprint(payload)
+            await session.commit()
+            user = await session.get(User, self.users[0])
+            response = Response()
+            replay = await create_order(payload, SimpleNamespace(), response, user, session, "synthetic-request-key")
+            self.assertEqual((replay["id"], response.status_code), (first["id"], 200))
+
+    async def test_admin_intake_detail_is_private_and_search_uses_entered_name(self):
+        from dataclasses import replace
+        from httpx import ASGITransport, AsyncClient
+        from miniapp.api import create_app
+        from miniapp.models import Consultation
+        from tests.test_miniapp_core import signed_init_data
+
+        result, _ = await self.place()
+        row = (await self.rows("SELECT id FROM consultations WHERE order_id=$1", uuid.UUID(result["id"])))[0]
+        cid = row["id"]
+        telegram_ids = [r["telegram_user_id"] for r in await self.rows(
+            "SELECT telegram_user_id FROM users WHERE id=ANY($1::bigint[]) ORDER BY id", self.users)]
+        client_tid, admin_tid = telegram_ids
+        token = "123456:synthetic-test-token"
+        app = create_app(replace(self.settings, telegram_bot_token=token, admin_telegram_ids=(admin_tid,)))
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                async def login(tid):
+                    response = await client.post("/api/miniapp/auth/telegram", json={"init_data": signed_init_data(
+                        token, auth_date=int(datetime.now(timezone.utc).timestamp()), user_id=tid)})
+                    self.assertEqual(response.status_code, 200, response.text)
+
+                endpoint = f"/api/admin/consultations/{cid}"
+                self.assertEqual((await client.get(endpoint)).status_code, 401)
+                await login(client_tid)
+                self.assertEqual((await client.get(endpoint)).status_code, 401)
+                client.cookies.clear()
+                await login(admin_tid)
+                self.assertEqual((await client.get("/api/miniapp/bootstrap")).status_code, 200)
+                detail = await client.get(endpoint)
+                self.assertEqual(detail.status_code, 200, detail.text)
+                self.assertEqual(detail.headers.get("cache-control"), "no-store")
+                data = detail.json()
+                self.assertEqual((data["patient_name"], data["patient_age"], data["patient_weight_kg"],
+                                  data["consultation_topic"], data["service_name"], data["amount_cents"], data["dialog_url"]),
+                                 ("Synthetic Patient", 32, "72.50", "Synthetic consultation question",
+                                  "Synthetic consultation", 123456, "https://t.me/synthetic"))
+                found = await client.get("/api/admin/consultations", params={"q": "Synthetic Patient"})
+                self.assertEqual(found.status_code, 200)
+                self.assertEqual([item["id"] for item in found.json()["consultations"]], [str(cid)])
+                for path in ("/api/admin/consultations", "/api/admin/dashboard", f"/api/admin/clients/{self.users[0]}"):
+                    listed = await client.get(path)
+                    self.assertEqual(listed.status_code, 200, listed.text)
+                    self.assertIn("Synthetic Patient", listed.text)
+                    for field in ("consultation_topic", "patient_age", "patient_weight_kg", "Synthetic consultation question"):
+                        self.assertNotIn(field, listed.text)
+                async with self.factory() as session:
+                    item = await session.get(Consultation, cid)
+                    item.patient_name = item.patient_age = item.patient_weight_kg = item.consultation_topic = None
+                    await session.commit()
+                legacy = (await client.get(endpoint)).json()
+                self.assertEqual((legacy["patient_name"], legacy["patient_age"], legacy["patient_weight_kg"], legacy["consultation_topic"]),
+                                 ("Test", None, None, None))
+        finally:
+            await app.state.engine.dispose()
+            conn = await asyncpg.connect(_dsn(self.database_url))
+            try:
+                await conn.execute("DELETE FROM admin_users WHERE telegram_user_id=$1", admin_tid)
+            finally:
+                await conn.close()
 
     async def test_queue_failure_rolls_back_booking_and_access(self):
         from miniapp.jobs import enqueue_job
@@ -242,6 +362,9 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.rows("SELECT status FROM booking_reservations WHERE id=$1", new_reservation))[0]["status"], "canceled")
         self.assertEqual(len(await self.rows("SELECT id FROM background_jobs WHERE job_type='consultation_reminder' AND payload->>'consultation_id'=$1 AND status='canceled'", str(cid))), 4)
         self.assertEqual((await self.rows("SELECT payment_state FROM orders WHERE id=$1", order_id))[0]["payment_state"], "unpaid")
+        intake = (await self.rows("SELECT patient_name,patient_age,patient_weight_kg,consultation_topic FROM consultations WHERE id=$1", cid))[0]
+        self.assertEqual((intake["patient_name"], intake["patient_age"], str(intake["patient_weight_kg"]), intake["consultation_topic"]),
+                         ("Synthetic Patient", 32, "72.50", "Synthetic consultation question"))
 
     async def test_admin_notifications_use_direct_chat_and_retry_independently(self):
         first, _ = await self.place()

@@ -4,7 +4,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
@@ -55,6 +57,15 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     app.include_router(habits_router)
     app.include_router(admin_habits_router)
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError):
+        if request.url.path == "/api/miniapp/orders":
+            # Pydantic errors otherwise include the submitted sensitive input.
+            details = [{key: item[key] for key in ("loc", "msg", "type") if key in item}
+                       for item in error.errors()]
+            return JSONResponse(status_code=422, content={"detail": details}, headers={"Cache-Control": "no-store"})
+        return await request_validation_exception_handler(request, error)
+
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
@@ -66,7 +77,9 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        if "cache-control" not in response.headers and "/assets/" in request.url.path:
+        if request.url.path.startswith("/api/admin/") or request.url.path == "/api/miniapp/orders":
+            response.headers["Cache-Control"] = "no-store"
+        elif "cache-control" not in response.headers and "/assets/" in request.url.path:
             response.headers["Cache-Control"] = "no-cache"
         return response
 

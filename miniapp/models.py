@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Identity, Index, Integer, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Identity, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -253,6 +254,9 @@ class Consultation(Base):
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("booking_reservations.id", ondelete="RESTRICT"), unique=True)
     client_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     patient_name: Mapped[str | None] = mapped_column(Text)
+    patient_age: Mapped[int | None] = mapped_column(Integer)
+    patient_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))
+    consultation_topic: Mapped[str | None] = mapped_column(Text)
     contact_phone: Mapped[str | None] = mapped_column(Text)
     booking_fingerprint: Mapped[str | None] = mapped_column(String(64))
     privacy_policy_version: Mapped[str | None] = mapped_column(Text)

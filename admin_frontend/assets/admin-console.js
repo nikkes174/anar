@@ -49,6 +49,14 @@
     notificationTimer = setTimeout(() => { notice.hidden = true; }, 6000);
   }
 
+  function patientLink(id, label) {
+    if (!id) return label || "—";
+    const button = make("button", "admin-patient-link", label || "Пациент");
+    button.type = "button";
+    button.addEventListener("click", () => void window.showAppointment(id));
+    return button;
+  }
+
   function make(tag, className, text) {
     const item = document.createElement(tag);
     if (className) item.className = className;
@@ -275,6 +283,41 @@
     select.disabled = !slots.length;
   }
 
+  window.AdminConsole = {
+    mountMove(target, id, onSaved) {
+      const form = make("form", "admin-console-form");
+      const label = make("label", "", "Новое время");
+      const select = make("select");
+      select.required = true;
+      select.disabled = true;
+      label.append(select);
+      const error = make("p", "admin-form-error");
+      const save = make("button", "admin-button admin-button--primary", "Сохранить перенос");
+      save.type = "submit";
+      save.disabled = true;
+      form.append(label, error, save);
+      target.append(form);
+      void getAvailableSlots().then(slots => { selectSlots(select, slots); save.disabled = !slots.length; })
+        .catch(reason => { error.textContent = reason.message; });
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (!select.value || save.disabled) return;
+        save.disabled = true;
+        try {
+          await api("/consultations/" + encodeURIComponent(id) + "/move", {
+            method: "POST", body: { slot_id: Number(select.value) }
+          });
+          availableSlotsCache = null;
+          await onSaved();
+        } catch (reason) { error.textContent = reason.message; save.disabled = false; }
+      });
+    },
+    async refreshCurrent() {
+      if (!one('[data-view="consultations"]').hidden) await loadConsultations();
+      if (!one('[data-view="clients"]').hidden) await loadClients();
+    }
+  };
+
   async function loadClients() {
     const searchSequence = ++clientDetailSequence;
     const form = one("[data-client-search]");
@@ -284,12 +327,8 @@
     try {
       const result = await api("/clients?" + params);
       if (searchSequence !== clientDetailSequence) return;
-      const rows = (result.clients || []).map(client => [
-        client.id,
-        [client.first_name, client.last_name].filter(Boolean).join(" ") || "Без имени",
-        client.username ? "@" + client.username : "—",
-        client.telegram_user_id || "—",
-        action("Открыть", async () => {
+      const rows = (result.clients || []).map(client => {
+        const openClient = async () => {
           const detailSequence = ++clientDetailSequence;
           detail.hidden = true;
           try {
@@ -307,8 +346,8 @@
               ({ cabinet: "Кабинет", consultation: "Консультация", accompaniment: "Сопровождение" })[grant.type] || "Доступ", statusLabel(grant.status, "grant"), displayDateTime(grant.starts_at), displayDateTime(grant.ends_at)
             ])));
             detail.append(make("h3", "", "Записи"));
-            detail.append(table(["Статус", "Начало", "Имя", "Телефон"], (data.consultations || []).map(consultation => [
-              statusLabel(consultation.status, "consultation"), displayDateTime(consultation.starts_at), consultation.patient_name || "—", consultation.contact_phone || "—"
+            detail.append(table(["Статус", "Начало", "Имя"], (data.consultations || []).map(consultation => [
+              statusLabel(consultation.status, "consultation"), displayDateTime(consultation.starts_at), patientLink(consultation.id, consultation.patient_name)
             ])));
             detail.append(make("h3", "", "Сопровождение"));
             detail.append(table(["Статус", "Начало", "Окончание"], (data.programs || []).map(program => [
@@ -322,8 +361,12 @@
           } catch (error) {
             if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
           }
-        })
-      ]);
+        };
+        const name = make("button", "admin-patient-link", [client.first_name, client.last_name].filter(Boolean).join(" ") || "Без имени");
+        name.type = "button";
+        name.addEventListener("click", () => void openClient());
+        return [client.id, name, client.username ? "@" + client.username : "—", client.telegram_user_id || "—", action("Открыть", openClient)];
+      });
       target.replaceChildren(table(["ID", "Клиент", "Username", "Telegram ID", ""], rows));
       detail.hidden = true;
     } catch (error) { if (searchSequence === clientDetailSequence) errorBox(target, error); }
@@ -410,6 +453,7 @@
     const params = new URLSearchParams();
     if (data.get("start")) params.set("start", data.get("start"));
     if (data.get("end")) params.set("end", data.get("end"));
+    if (data.get("q")) params.set("q", data.get("q"));
     const target = one("[data-consultation-list]");
     try {
       const query = params.toString();
@@ -447,9 +491,10 @@
           }, false));
           actions.append(details);
         }
-        return [item.id, item.client_name || "—", item.phone || "—", displayDateTime(item.starts_at), statusLabel(item.status, "consultation"), actions];
+        const name = patientLink(item.id, item.patient_name || item.client_name);
+        return [name, displayDateTime(item.starts_at), statusLabel(item.status, "consultation"), actions];
       });
-      target.replaceChildren(table(["ID", "Клиент", "Телефон", "Время", "Статус", "Действия"], rows));
+      target.replaceChildren(table(["Клиент", "Время", "Статус", "Действия"], rows));
     } catch (error) { errorBox(target, error); }
   }
 

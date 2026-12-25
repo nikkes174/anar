@@ -5,10 +5,11 @@ import hmac
 import json
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -156,10 +157,36 @@ class CreateOrderPayload(BaseModel):
     timezone: str = Field(min_length=1, max_length=100)
     age_confirmed: bool
     consents: list[ConsentSelection] = Field(default_factory=list, max_length=20)
+    patient_name: str | None = Field(default=None, min_length=1, max_length=120)
+    patient_age: int | None = Field(default=None, strict=True, ge=18, le=120)
+    patient_weight_kg: Decimal | None = Field(default=None, gt=0, le=500, max_digits=5, decimal_places=2, allow_inf_nan=False)
+    consultation_topic: str | None = Field(default=None, min_length=1, max_length=4000)
+
+    @field_validator("patient_name", "consultation_topic", mode="before")
+    @classmethod
+    def trim_intake_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            if "\x00" in value:
+                raise ValueError("Недопустимый символ")
+            return value.strip()
+        return value
+
+    @field_validator("patient_name")
+    @classmethod
+    def single_line_name(cls, value: str | None) -> str | None:
+        if value and any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("Имя должно быть в одной строке")
+        return value
 
 
 def _order_fingerprint(payload: CreateOrderPayload) -> str:
     value = payload.model_dump(mode="json")
+    # Preserve the original fingerprint for requests created before intake existed.
+    for key in ("patient_name", "patient_age", "patient_weight_kg", "consultation_topic"):
+        if value[key] is None:
+            del value[key]
+    if payload.patient_weight_kg is not None:
+        value["patient_weight_kg"] = format(payload.patient_weight_kg, ".2f")
     value["consents"] = sorted(value["consents"], key=lambda item: (item["document_id"], item["version"]))
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
@@ -230,6 +257,9 @@ async def create_order(
 
             slot: AvailabilitySlot | None = None
             if service.service_type == "consultation":
+                if any(value is None for value in (payload.patient_name, payload.patient_age,
+                                                    payload.patient_weight_kg, payload.consultation_topic)):
+                    raise HTTPException(status_code=422, detail="Заполните имя, возраст, вес и тему консультации")
                 if payload.slot_id is None:
                     raise HTTPException(status_code=409, detail="Выберите свободное время для консультации")
                 else:
@@ -310,7 +340,9 @@ async def create_order(
                 session.add(reservation)
                 await session.flush()
                 consultation = Consultation(id=uuid.uuid4(), order_id=order.id, reservation_id=reservation.id,
-                                            client_id=user.id, status="scheduled", source="telegram")
+                    client_id=user.id, status="scheduled", source="telegram", patient_name=payload.patient_name,
+                    patient_age=payload.patient_age, patient_weight_kg=payload.patient_weight_kg,
+                    consultation_topic=payload.consultation_topic)
                 session.add(consultation)
                 await grant_order_access(session, order, "consultation")
                 for hours in (24, 1):
@@ -320,6 +352,9 @@ async def create_order(
                             payload={"consultation_id": str(consultation.id), "hours_before": hours}, run_at=run_at,
                             idempotency_key=f"consultation-reminder:{consultation.id}:{reservation.id}:{hours}")
             elif service.service_type == "accompaniment":
+                if any(value is not None for value in (payload.patient_name, payload.patient_age,
+                                                       payload.patient_weight_kg, payload.consultation_topic)):
+                    raise HTTPException(status_code=400, detail="Анкета предназначена для консультации")
                 await ensure_pending_program(session, order)
             await enqueue_job(session, job_type="admin_service_request", payload={"order_id": str(order.id)},
                               run_at=now, idempotency_key=f"admin-service-request:{order.id}")

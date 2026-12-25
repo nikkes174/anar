@@ -478,6 +478,10 @@ def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
     assert not order_requests and count_reservations() == before, "Selection/continue must not reserve a slot"
     if width == 390:
         # The explicit confirmation creates a real booking without a payment redirect.
+        page.locator('[name="patient_name"]').fill("Synthetic Patient")
+        page.locator('[name="patient_age"]').fill("32")
+        page.locator('[name="patient_weight_kg"]').fill("72.5")
+        page.locator('[name="consultation_topic"]').fill("Synthetic consultation question")
         page.locator('[name="age_confirmed"]').check()
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/miniapp/orders")) as pending:
             page.get_by_role("button", name="Подтвердить запись").tap()

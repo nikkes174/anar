@@ -142,3 +142,27 @@
 @media (prefers-reduced-motion: reduce) {
   .miniapp *, .miniapp *::before, .miniapp *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; }
 }
+
+.miniapp-patient-fields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border, #806795);
+  border-radius: 14px;
+}
+.miniapp-patient-fields legend { padding: 0 5px; font-weight: 700; }
+.miniapp-patient-fields .miniapp-input { width: 100%; min-width: 0; box-sizing: border-box; font-size: 16px; }
+.miniapp-patient-fields textarea { resize: vertical; }
+.miniapp-patient-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.miniapp-patient-fields > .miniapp-field:first-of-type,
+.miniapp-patient-fields > .miniapp-field:has(textarea),
+.miniapp-patient-fields > .miniapp-caption { grid-column: 1 / -1; }
+.miniapp-patient-fields .miniapp-field { min-width: 0; }
+.miniapp-patient-fields textarea { resize: none; overflow-y: hidden; min-height: 80px; }
+.miniapp-field-error { color: #ffd4df; font-size: 13px; overflow-wrap: anywhere; }
+.miniapp-field-error:empty { display: none; }
+@media (max-width: 340px) {
+  .miniapp-patient-fields { grid-template-columns: minmax(0, 1fr); }
+}
