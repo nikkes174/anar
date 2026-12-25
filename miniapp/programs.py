@@ -43,13 +43,31 @@ async def cycle_period(session: AsyncSession, program: Program) -> ProgramPeriod
         ProgramPeriod.starts_on == program.starts_on).order_by(ProgramPeriod.created_at.desc()).limit(1))
 
 
+async def renewal_period(session: AsyncSession, program: Program) -> ProgramPeriod | None:
+    """The current cycle ends only after contiguous, manually paid extensions."""
+    period = await cycle_period(session, program)
+    if not period:
+        return await latest_period(session, program.id)
+    later = (await session.scalars(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id,
+        ProgramPeriod.starts_on > period.starts_on).order_by(ProgramPeriod.starts_on, ProgramPeriod.created_at.desc()))).all()
+    for candidate in later:
+        if candidate.starts_on <= period.ends_on:
+            continue
+        if (candidate.starts_on != period.ends_on + timedelta(days=1) or candidate.payment_status != "paid"
+                or candidate.payment_source != "manual" or candidate.payment_marked_by is None):
+            break
+        period = candidate
+    return period
+
+
 async def cancel_scheduled_jobs(session: AsyncSession, program_id: uuid.UUID) -> None:
     await session.execute(update(BackgroundJob).where(
         BackgroundJob.status.in_(("pending", "retry")),
         BackgroundJob.payload["program_id"].astext == str(program_id),
         ((BackgroundJob.job_type.in_(("program_weekly_reminder", "program_ending_reminder"))) |
          ((BackgroundJob.job_type.in_(("program_event_client", "program_event_admin"))) &
-          (BackgroundJob.payload["event"].astext == "ending"))),
+          ((BackgroundJob.payload["event"].astext == "ending") |
+           (BackgroundJob.payload["scheduled_completion"].astext == "true")))),
     ).values(status="canceled", updated_at=now_utc()))
     task_ids = (await session.scalars(select(TaskInstance.id).where(TaskInstance.program_id == program_id))).all()
     if task_ids:
@@ -60,7 +78,8 @@ async def cancel_scheduled_jobs(session: AsyncSession, program_id: uuid.UUID) ->
 
 async def queue_event(session: AsyncSession, program: Program, event: str, run_at: datetime,
                       *, days_before: int | None = None, period_id: uuid.UUID | None = None,
-                      audiences: tuple[str, ...] = ("client", "admin"), actual_ends_on: date | None = None) -> None:
+                      audiences: tuple[str, ...] = ("client", "admin"), actual_ends_on: date | None = None,
+                      scheduled_completion: bool = False) -> None:
     payload = {"program_id": str(program.id), "event": event, "revision": program.schedule_revision}
     if period_id:
         payload["period_id"] = str(period_id)
@@ -68,6 +87,8 @@ async def queue_event(session: AsyncSession, program: Program, event: str, run_a
         payload["days_before"] = days_before
     if actual_ends_on:
         payload["actual_ends_on"] = actual_ends_on.isoformat()
+    if scheduled_completion:
+        payload["scheduled_completion"] = True
     identity = f"{period_id or program.id}:{event}:{days_before or 0}:{program.schedule_revision}"
     for audience in audiences:
         await enqueue_job(session, job_type=f"program_event_{audience}", payload=payload, run_at=run_at,
@@ -137,6 +158,10 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
     if not program.ends_on or not program.starts_on:
         return
     now = now_utc()
+    period = await renewal_period(session, program)
+    if not period:
+        return
+    end = period.ends_on
     legacy_jobs = []
     legacy_zone = zone
     if legacy:
@@ -152,14 +177,18 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
             BackgroundJob.payload["program_id"].astext == str(program.id),
             or_(BackgroundJob.status == "running", NotificationDelivery.status.in_(("pending", "sent", "unknown")))
         ))).scalars().all()
-    for days in (7, 3, 1):
-        day = program.ends_on - timedelta(days=days)
+    for days in (2, 1):
+        day = end - timedelta(days=days)
         run_at = datetime.combine(day, time(hour=10), tzinfo=zone).astimezone(timezone.utc)
         if run_at > now and day >= program.starts_on:
             already_sent = any(str((job.payload or {}).get("days_before")) == str(days)
                 and job.run_at.astimezone(legacy_zone).date() == day for job in legacy_jobs)
-            await queue_event(session, program, "ending", run_at, days_before=days,
+            await queue_event(session, program, "ending", run_at, days_before=days, period_id=period.id,
                               audiences=("admin",) if already_sent else ("client", "admin"))
+    if program.ends_on > end:
+        boundary = datetime.combine(end + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
+        await queue_event(session, program, "completed", max(now, boundary), period_id=period.id,
+                          actual_ends_on=end, scheduled_completion=True)
 
 
 async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> None:
@@ -186,6 +215,7 @@ async def activate(session: AsyncSession, program: Program, zone: ZoneInfo) -> N
 
 
 async def complete(session: AsyncSession, program: Program, *, automatic: bool, actual_ends_on: date | None = None) -> None:
+    renewal = await renewal_period(session, program)
     program.schedule_revision += 1
     program.status, program.updated_at = "completed", now_utc()
     await cancel_scheduled_jobs(session, program.id)
@@ -197,7 +227,7 @@ async def complete(session: AsyncSession, program: Program, *, automatic: bool, 
     order = await session.get(Order, program.order_id)
     if order:
         order.service_state, order.updated_at = "completed", now_utc()
-    period = await latest_period(session, program.id)
+    period = renewal or await latest_period(session, program.id)
     if period:
         await queue_event(session, program, "completed", now_utc(), period_id=period.id,
-                          actual_ends_on=actual_ends_on or program.ends_on or period.ends_on)
+                          actual_ends_on=actual_ends_on or period.ends_on)

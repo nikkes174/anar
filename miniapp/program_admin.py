@@ -304,7 +304,8 @@ async def extend_program(program_id: uuid.UUID, payload: ExtendProgramPayload,
 
 @router.patch("/{program_id}/periods/{period_id}/payment")
 async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, payload: PeriodPaymentPayload,
-                                admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict:
+                                admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session),
+                                request: Request = None) -> dict:
     owner(admin)
     program = await locked_program(session, program_id)
     period = await session.scalar(select(ProgramPeriod).where(ProgramPeriod.id == period_id,
@@ -321,6 +322,9 @@ async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, pay
         audit(session, admin, "program.period.payment", program, {"period_id": str(period.id), "before": before,
             "after": period.payment_status, "previous_paid_at": prior_paid_at.isoformat() if prior_paid_at else None,
             "paid_at": period.payment_paid_at.isoformat() if period.payment_paid_at else None})
+        if program.status == "active":
+            program.schedule_revision += 1
+            await reschedule(session, program, await zone_for(session, request))
     await session.commit()
     return period_data(period)
 

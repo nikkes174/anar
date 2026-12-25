@@ -103,11 +103,12 @@ async function api(path, options = {}) {
   if (["POST", "PATCH", "DELETE", "PUT"].includes(method) && state.csrf) headers["X-CSRF-Token"] = state.csrf;
   const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
   try {
-    const { response, data: result } = await window.DNALoader.requestJSON(`${API}${path}`, { credentials: "same-origin", cache: "no-store", ...options, headers });
+    const { noRedirect = false, ...requestOptions } = options;
+    const { response, data: result } = await window.DNALoader.requestJSON(`${API}${path}`, { credentials: "same-origin", cache: "no-store", ...requestOptions, headers });
     const data = result || {};
     if (response.status === 401) {
-      window.location.assign("/miniapp/");
-      throw new Error("Требуется повторный вход");
+      if (!noRedirect) window.location.assign("/miniapp/");
+      throw Object.assign(new Error("Требуется повторный вход"), { status: 401 });
     }
     if (!response.ok) throw Object.assign(new Error(messageFrom(data)), { status: response.status, code: data.code });
     return data;
@@ -684,18 +685,45 @@ $("[data-logout]").addEventListener("click", async event => {
   }
 });
 
+async function ensureTelegramAdminSession() {
+  const initData = window.Telegram?.WebApp?.initData;
+  const options = { credentials: "same-origin", cache: "no-store" };
+  let result = await window.DNALoader.requestJSON("/api/miniapp/bootstrap", options);
+  if (result.response.status === 401 && initData) {
+    const login = await window.DNALoader.requestJSON("/api/miniapp/auth/telegram", {
+      ...options, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ init_data: initData })
+    });
+    if (!login.response.ok) throw Object.assign(new Error("Не удалось войти через Telegram"), { status: login.response.status });
+    result = await window.DNALoader.requestJSON("/api/miniapp/bootstrap", options);
+  }
+  if (!result.response.ok || !result.data?.is_admin) {
+    throw Object.assign(new Error("Требуется административный доступ"), { status: 403 });
+  }
+}
+
 async function initialize() {
+  const clientId = new URLSearchParams(window.location.search).get("client");
+  const hasClientLink = Boolean(clientId && /^[1-9]\d{0,18}$/.test(clientId));
   try {
-    const me = await api("/auth/me");
+    let me;
+    try { me = await api("/auth/me", { noRedirect: true }); }
+    catch (error) {
+      if (error.status !== 401 || !hasClientLink) throw error;
+      await ensureTelegramAdminSession();
+      me = await api("/auth/me", { noRedirect: true });
+    }
     state.csrf = me.csrf_token;
     state.timezone = me.timezone;
     state.selectedDate = localToday();
     $("[data-admin-timezone]").textContent = state.timezone === "Europe/Moscow" ? "Московское время" : state.timezone;
     setView("overview");
+    return true;
   } catch (error) {
-    if (error.status !== 401) window.DNALoader?.announce(error.message, { error: true });
+    if (error.status === 401 || error.status === 403) window.location.assign("/miniapp/");
+    else window.DNALoader?.announce(error.message, { error: true });
     document.querySelector("dna-loader[data-initial-loader]")?.remove();
+    return false;
   }
 }
 
-void initialize();
+window.AdminReady = initialize();

@@ -1287,6 +1287,7 @@
 
   async function initializeConsole() {
     try {
+      if (!await window.AdminReady) return;
       const me = await api("/auth/me");
       csrf = me.csrf_token || "";
       const settings = await api("/settings");
@@ -1295,6 +1296,8 @@
         const token = await api("/auth/csrf");
         csrf = token.csrf_token || token.token || "";
       }
+      const clientId = new URLSearchParams(window.location.search).get("client");
+      if (clientId && /^[1-9]\d{0,18}$/.test(clientId)) await window.AdminConsole.openClient(clientId);
     } catch (_error) {
       return;
     }

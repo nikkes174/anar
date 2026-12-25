@@ -309,7 +309,8 @@ class PostgreSQLDefectIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
 class MiniAppRenewalFilterTestCase(unittest.TestCase):
     def test_accompaniment_renewal_requests_existing_program_without_creating_order(self) -> None:
         source = (Path(__file__).resolve().parents[1] / "fronted" / "miniapp" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('"/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request"', source)
+        self.assertIn('requestRenewal(program.id)', source)
+        self.assertIn('"/api/miniapp/cabinet/programs/" + encodeURIComponent(programId) + "/renewal-request"', source)
         self.assertNotIn('state.serviceTypeFilter = "program"', source)
         self.assertIn('service.type === state.serviceTypeFilter', source)
 

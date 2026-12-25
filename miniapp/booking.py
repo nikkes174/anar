@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_client
+from miniapp.booking_followup import complete_booking_followup
 from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
@@ -223,6 +224,7 @@ async def create_order(
     await session.commit()
     try:
         async with session.begin():
+            await session.scalar(select(User.id).where(User.id == user.id).with_for_update())
             user.timezone = zone.key
             user.updated_at = now
             rate_key = hashlib.sha256(f"miniapp-order:{user.id}".encode()).hexdigest()
@@ -326,6 +328,7 @@ async def create_order(
 
             await grant_order_access(session, order, "cabinet")
             if slot is not None:
+                await complete_booking_followup(session, user.id)
                 reservation = BookingReservation(
                     id=uuid.uuid4(),
                     slot_id=slot.id,

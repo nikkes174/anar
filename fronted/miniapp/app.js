@@ -6,6 +6,9 @@
   let renderedMonth = "";
   let cabinetLoad = 0;
   let accessRefresh = null;
+  let activityPending = false;
+  let activityStarted = false;
+  let lastActivityPing = 0;
   const state = {
     page: "services",
     tab: "home",
@@ -212,12 +215,55 @@
       const control = event.currentTarget;
       if (control.disabled) return;
       control.disabled = true;
-      try {
-        const result = await request("/api/miniapp/cabinet/programs/" + encodeURIComponent(program.id) + "/renewal-request", { method: "POST" });
-        showNotice(result.reused ? "Заявка на продление уже отправлена." : "Заявка на продление отправлена специалисту.", "success");
-      } catch (error) { showNotice(error.message, "error"); }
+      try { await requestRenewal(program.id); }
       finally { control.disabled = false; }
     }, true);
+  }
+
+  async function requestRenewal(programId) {
+    try {
+      const result = await request("/api/miniapp/cabinet/programs/" + encodeURIComponent(programId) + "/renewal-request", { method: "POST" });
+      showNotice(result.reused ? "Заявка на продление уже отправлена." : "Заявка на продление отправлена специалисту.", "success");
+    } catch (error) { showNotice(error.message, "error"); }
+  }
+
+  // Only interaction with the consultation flow counts as activity. Never send form data.
+  async function reportBookingActivity(started = false) {
+    if (state.service?.type !== "consultation" || !["booking", "checkout"].includes(state.page)) return;
+    const now = Date.now();
+    if (activityPending || (!started && now - lastActivityPing < 60000)) return;
+    activityPending = true;
+    lastActivityPing = now;
+    try {
+      await request("/api/miniapp/booking-activity", {
+        method: "POST", silent: true, body: { state: started || !activityStarted ? "started" : "active" }
+      });
+      activityStarted = true;
+    } catch (_) {
+      // Booking remains available if the optional follow-up cannot be scheduled.
+      activityStarted = false;
+      lastActivityPing = 0;
+    } finally { activityPending = false; }
+  }
+
+  function selectService(service) {
+    state.serviceTypeFilter = null;
+    state.service = service;
+    state.selectedSlot = null;
+    state.selectedDate = "";
+    state.orderKey = "";
+    state.orderFingerprint = "";
+    state.intakeDraft = null;
+    state.order = null;
+    state.notice = null;
+    activityStarted = false;
+    lastActivityPing = 0;
+    if (service.type === "consultation") {
+      state.page = "booking";
+      void reportBookingActivity(true);
+      void loadMonth();
+    } else state.page = "checkout";
+    render();
   }
 
   // The session is unchanged when an administrator marks a period paid.
@@ -322,24 +368,7 @@
       ]));
       card.append(node("p", { text: service.description }));
       if (facts.length) card.append(node("div", { className: "miniapp-meta", text: facts.join(" · ") }));
-      const chooseButton = button(service.type === "accompaniment" ? "Оставить заявку" : "Выбрать", () => {
-          state.serviceTypeFilter = null;
-          state.service = service;
-          state.selectedSlot = null;
-          state.selectedDate = "";
-          state.orderKey = "";
-          state.orderFingerprint = "";
-          state.intakeDraft = null;
-          state.order = null;
-          state.notice = null;
-          if (service.type === "consultation") {
-            state.page = "booking";
-            void loadMonth();
-          } else {
-            state.page = "checkout";
-          }
-          render();
-        });
+      const chooseButton = button(service.type === "accompaniment" ? "Оставить заявку" : "Выбрать", () => selectService(service));
       chooseButton.setAttribute("aria-label", "Выбрать услугу: " + service.title);
       card.append(node("div", { className: "miniapp-actions" }, [chooseButton]));
       list.append(card);
@@ -1211,10 +1240,22 @@
     } catch (error) {
       state.notice = { message: error.message, kind: "error" };
     }
+    const launch = new URLSearchParams(window.location.search);
+    if (launch.get("screen") === "consultation") {
+      const service = state.services.find(item => item.type === "consultation");
+      if (service) { selectService(service); return; }
+    }
     if (state.access.cabinet) {
       state.page = "cabinet";
       state.tab = "home";
       await loadCabinetTab("home");
+      const renewal = launch.get("renew");
+      if (renewal && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(renewal)) {
+        launch.delete("renew");
+        const query = launch.toString();
+        window.history.replaceState(null, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+        await requestRenewal(renewal);
+      }
     } else {
       state.page = "services";
       render();
@@ -1223,6 +1264,9 @@
 
   if (root) {
     void initialize();
+    for (const event of ["pointerdown", "keydown", "input", "scroll"]) {
+      root.addEventListener(event, () => { void reportBookingActivity(); }, { capture: true, passive: true });
+    }
     window.addEventListener("focus", () => void refreshAccess());
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") void refreshAccess();

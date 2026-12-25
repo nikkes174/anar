@@ -19,6 +19,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from miniapp.accompaniment_access import paid_programs
+from miniapp.booking_followup import prepare_booking_followup
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.models import (
@@ -36,7 +37,9 @@ from miniapp.models import (
     TaskInstance,
     User,
 )
-from miniapp.programs import activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period, schedule_ending_reminders
+from miniapp.notification_links import admin_card_button, client_webapp_markup
+from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, latest_period,
+                              renewal_period, reschedule, schedule_ending_reminders)
 
 logger = logging.getLogger("anar.worker")
 LEASE_SECONDS = 120
@@ -117,7 +120,8 @@ async def finish_job(factory: async_sessionmaker[AsyncSession], job_id: uuid.UUI
             return True
 
 
-async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any]) -> None:
+async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot, job: dict[str, Any],
+                             markup: InlineKeyboardMarkup | None = None) -> None:
     payload = job["payload"]
     user_id = payload.get("user_id")
     text = payload.get("text")
@@ -150,7 +154,8 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
         telegram_id = user.telegram_user_id
         await session.commit()
     try:
-        message = await bot.send_message(telegram_id, text, disable_web_page_preview=True)
+        options = {"reply_markup": markup} if markup else {}
+        message = await bot.send_message(telegram_id, text, disable_web_page_preview=True, **options)
     except TelegramRetryAfter as error:
         async with factory() as session:
             delivery = await session.scalar(select(NotificationDelivery).where(
@@ -366,9 +371,52 @@ def _client_chat_markup(user: User) -> InlineKeyboardMarkup | None:
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть диалог", url=url)]]) if url else None
 
 
+async def _prior_ending_deliveries(session: AsyncSession, program_id: uuid.UUID, job_id: uuid.UUID,
+                                   day: date, zone: ZoneInfo) -> tuple[bool, set[int]]:
+    """Avoid repeating delivered or uncertain messages after rescheduling."""
+    start = datetime.combine(day, datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
+    end = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=zone).astimezone(timezone.utc)
+    rows = (await session.execute(select(NotificationDelivery.client_id, NotificationDelivery.admin_telegram_id)
+        .join(BackgroundJob, BackgroundJob.id == NotificationDelivery.job_id).where(
+            BackgroundJob.id != job_id, BackgroundJob.payload["program_id"].astext == str(program_id),
+            BackgroundJob.run_at >= start, BackgroundJob.run_at < end,
+            or_(BackgroundJob.job_type == "program_ending_reminder",
+                (BackgroundJob.job_type.in_(("program_event_client", "program_event_admin"))) &
+                (BackgroundJob.payload["event"].astext == "ending")),
+            NotificationDelivery.channel == "telegram", NotificationDelivery.status.in_(("pending", "sent", "unknown")),
+        ))).all()
+    return any(client is not None for client, _ in rows), {admin for _, admin in rows if admin is not None}
+
+
+async def _prior_completion_deliveries(session: AsyncSession, period_id: uuid.UUID, job_id: uuid.UUID) -> tuple[bool, set[int]]:
+    rows = (await session.execute(select(NotificationDelivery.client_id, NotificationDelivery.admin_telegram_id)
+        .join(BackgroundJob, BackgroundJob.id == NotificationDelivery.job_id).where(
+            BackgroundJob.id != job_id, BackgroundJob.payload["period_id"].astext == str(period_id),
+            BackgroundJob.payload["event"].astext == "completed",
+            NotificationDelivery.channel == "telegram", NotificationDelivery.status.in_(("pending", "sent", "unknown")),
+        ))).all()
+    return any(client is not None for client, _ in rows), {admin for _, admin in rows if admin is not None}
+
+
+async def upgrade_program_notifications(factory: async_sessionmaker[AsyncSession], job: dict[str, Any],
+                                        clinic_timezone: str) -> None:
+    async with factory() as session:
+        async with session.begin():
+            stored = await session.scalar(select(BackgroundJob).where(BackgroundJob.id == job["id"]).with_for_update())
+            if not stored or (stored.payload or {}).get("applied"):
+                return
+            program = await session.scalar(select(Program).where(Program.id == uuid.UUID(job["payload"]["program_id"])).with_for_update())
+            if program and program.status == "active":
+                program.schedule_revision += 1
+                await reschedule(session, program, await clinic_zone(session, clinic_timezone))
+            stored.payload = {**stored.payload, "applied": True}
+
+
 async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings,
                          job: dict[str, Any]) -> None:
     payload = job["payload"]
+    client_markup = None
+    skip_client, skip_admins = False, set()
     async with factory() as session:
         program = await session.get(Program, uuid.UUID(payload["program_id"]))
         if not program:
@@ -387,35 +435,50 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
                 raise ValueError("Неизвестное событие сопровождения")
             if event == "ending" and (program.status != "active" or payload.get("revision") != program.schedule_revision):
                 return
-            if event == "ending" and job["job_type"] == "program_event_client" and not await paid_programs(
-                session, program.client_id, program_id=program.id, clinic_timezone=settings.clinic_timezone
-            ):
-                return
             period = await session.get(ProgramPeriod, uuid.UUID(payload["period_id"])) if payload.get("period_id") else await latest_period(session, program.id)
             if not period or period.program_id != program.id:
                 return
-            end = program.ends_on if event == "ending" else period.ends_on
+            end = period.ends_on
+            if event == "ending" or payload.get("scheduled_completion"):
+                current = await renewal_period(session, program)
+                if not current or current.id != period.id:
+                    return
+                end = current.ends_on
+            if payload.get("scheduled_completion"):
+                zone = await clinic_zone(session, settings.clinic_timezone)
+                if (program.status != "active" or payload.get("revision") != program.schedule_revision
+                        or _utcnow().astimezone(zone).date() <= end):
+                    return
             if event == "completed":
                 end = date.fromisoformat(payload["actual_ends_on"]) if payload.get("actual_ends_on") else (program.ends_on or end)
+                skip_client, skip_admins = await _prior_completion_deliveries(session, period.id, job["id"])
             days = payload.get("days_before")
-            if event == "ending" and (not end or days not in (7, 3, 1)):
+            if event == "ending" and (not end or days not in (2, 1)):
                 return
             if event == "ending":
                 zone = await clinic_zone(session, settings.clinic_timezone)
                 if (end - _utcnow().astimezone(zone).date()).days != days:
                     return
+                skip_client, skip_admins = await _prior_ending_deliveries(
+                    session, program.id, job["id"], end - timedelta(days=days), zone)
             if job["job_type"] == "program_event_client":
                 messages = {
                     "started": "Ваше персональное сопровождение началось.",
-                    "ending": f"Ваше персональное сопровождение заканчивается {end:%d.%m.%Y}. Если хотите продолжить ведение, свяжитесь со специалистом.",
-                    "completed": f"Ваше персональное сопровождение завершено {end:%d.%m.%Y}.",
+                    "ending": ("До окончания вашего персонального сопровождения осталось 2 дня.\n\n"
+                               "Если вы хотите продолжить совместную работу, вы можете продлить сопровождение." if days == 2 else
+                               "Ваше персональное сопровождение заканчивается завтра.\n\n"
+                               "Чтобы продолжить работу без перерыва, вы можете заранее продлить сопровождение."),
+                    "completed": ("Ваш период персонального сопровождения завершён.\n\n"
+                                  "Спасибо за доверие и совместную работу!\nЕсли хотите продолжить, вы можете оформить продление."),
                     "extended": f"Персональное сопровождение продлено до {end:%d.%m.%Y}.",
                 }
                 text = messages[event]
+                if event in {"ending", "completed"}:
+                    client_markup = client_webapp_markup(settings.miniapp_url, "Продлить сопровождение", renew=str(program.id))
             else:
                 text = {
                     "started": "Персональное сопровождение началось.",
-                    "ending": f"Сопровождение заканчивается через {days} дн.",
+                    "ending": "Сопровождение заканчивается через 2 дня." if days == 2 else "Сопровождение заканчивается завтра.",
                     "completed": "Персональное сопровождение завершено.",
                     "extended": "Персональное сопровождение продлено.",
                 }[event]
@@ -427,13 +490,20 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
         if job["job_type"] != "program_event_client":
             text = f"{text}\nКлиент: {name}"
             if job["job_type"] != "admin_program_renewal_request":
-                text += f"\nДата окончания: {end:%d.%m.%Y}\nОплата: {'оплачено' if period.payment_status == 'paid' else 'не оплачено'}"
+                text += f"\nДата окончания: {end:%d.%m.%Y}\nСтатус оплаты: {'Оплачено' if period.payment_status == 'paid' else 'Не оплачено'}"
             markup = _client_chat_markup(user)
+            if job["job_type"] == "program_event_admin" and event in {"ending", "completed"}:
+                card = admin_card_button(settings.miniapp_url, user.id)
+                if card:
+                    markup = InlineKeyboardMarkup(inline_keyboard=[*(markup.inline_keyboard if markup else []), [card]])
     if job["job_type"] == "program_event_client":
-        await _send_notification(factory, bot, client_job)
+        if not skip_client:
+            await _send_notification(factory, bot, client_job, markup=client_markup)
         return
     retry = False
     for admin_id in settings.admin_telegram_ids:
+        if admin_id in skip_admins:
+            continue
         try:
             await _send_admin_alert(factory, bot, job, admin_id, text, markup)
         except RuntimeError:
@@ -444,6 +514,23 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
 
 async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings, job: dict[str, Any]) -> None:
     job_type = job["job_type"]
+    if job_type == "consultation_abandonment":
+        async with factory() as session:
+            async with session.begin():
+                send = await prepare_booking_followup(session, job, _utcnow(), settings.admin_telegram_ids)
+        if send:
+            message = ("Вы хотели записаться на консультацию, но не завершили запись.\n\n"
+                       "Если у вас остались вопросы или вы ещё не определились со временем, вы можете вернуться к записи и выбрать удобную дату.\n\n"
+                       "Буду рад помочь вам!")
+            await _send_notification(factory, bot, {**job, "payload": {"user_id": job["payload"]["user_id"], "text": message}},
+                markup=client_webapp_markup(settings.miniapp_url, "Записаться на консультацию", screen="consultation"))
+        return
+    if job_type == "program_notification_upgrade":
+        await upgrade_program_notifications(factory, job, settings.clinic_timezone)
+        return
+    if job_type == "program_ending_reminder":
+        # Legacy jobs are replaced by the notification upgrade.
+        return
     if job_type == "program_legacy_reminders":
         await restore_legacy_reminders(factory, uuid.UUID(job["payload"]["program_id"]), settings.clinic_timezone)
         return
