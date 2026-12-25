@@ -47,7 +47,7 @@
 .miniapp-price { flex: 0 0 auto; color: var(--primary-active); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .miniapp-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 12px; color: var(--muted); font-size: 11px; }
 .miniapp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.miniapp-button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; padding: 10px 15px; border: 1px solid var(--primary); border-radius: 5px; background: var(--primary); color: var(--action-ink); font: 700 13px/1.2 var(--font); text-align: center; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease; }
+.miniapp-button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; padding: 10px 15px; border: 1px solid var(--primary); border-radius: 999px; background: var(--primary); color: var(--action-ink); font: 700 13px/1.2 var(--font); text-align: center; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease; }
 .miniapp-button:hover:not(:disabled) { border-color: var(--primary-hover); background: var(--primary-hover); }
 .miniapp-button:active:not(:disabled) { transform: translateY(1px); }
 .miniapp-button:focus-visible, .miniapp-link:focus-visible, .miniapp-input:focus-visible, .miniapp-check:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
@@ -82,14 +82,14 @@
 .miniapp-date:focus-visible, .miniapp-calendar-arrow:focus-visible, .miniapp-slot:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; z-index: 1; }
 .miniapp-calendar-toolbar { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 8px; max-width: 520px; margin: 0 auto 10px; }
 .miniapp-calendar-toolbar strong { color: var(--ink); font-size: 16px; font-weight: 700; text-align: center; text-transform: capitalize; }
-.miniapp-calendar-arrow { display: grid; width: 44px; height: 44px; place-items: center; border: 0; border-radius: 10px; background: var(--control); color: var(--ink); cursor: pointer; }
+.miniapp-calendar-arrow { display: grid; width: 44px; height: 44px; place-items: center; border: 0; border-radius: 50%; background: var(--control); color: var(--ink); cursor: pointer; }
 .miniapp-calendar-arrow svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .miniapp-calendar-legend { display: flex; align-items: center; gap: 8px; max-width: 520px; margin: 12px auto 0 !important; color: var(--muted); font-size: 12px !important; }
 .miniapp-calendar-legend::before { flex: 0 0 5px; content: ""; }
 .miniapp-calendar.is-entering { animation: calendar-enter 160ms ease-out; }
 @keyframes calendar-enter { from { opacity: .65; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 .miniapp-slots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-.miniapp-slot { min-width: 0; min-height: 44px; padding: 6px 3px; border: 1px solid transparent; border-radius: 10px; background: var(--control); color: var(--ink); font: 700 13px var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
+.miniapp-slot { min-width: 0; min-height: 44px; padding: 6px 3px; border: 1px solid transparent; border-radius: 999px; background: var(--control); color: var(--ink); font: 700 13px var(--font); font-variant-numeric: tabular-nums; cursor: pointer; }
 .miniapp-slot.is-selected { border-color: var(--calendar-selected); background: var(--calendar-selected); color: var(--calendar-selected-ink); }
 .miniapp-calendar-arrow:active, .miniapp-slot:active, .miniapp-date:active:not(:disabled) { filter: brightness(.9); }
 .miniapp-booking-times { margin-top: 12px; }
@@ -98,7 +98,7 @@
 .miniapp-booking-summary strong { color: var(--ink); font-size: 13px; line-height: 1.35; }
 .miniapp-booking-summary span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .miniapp-bottom-nav { z-index: 3; display: grid; flex: 0 0 auto; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: 0 -18px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--paper); }
-.miniapp-bottom-nav button { min-width: 0; min-height: 44px; padding: 6px 2px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font: 600 9px/1.2 var(--font); overflow-wrap: anywhere; cursor: pointer; }
+.miniapp-bottom-nav button { min-width: 0; min-height: 44px; padding: 6px 2px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 600 9px/1.2 var(--font); overflow-wrap: anywhere; cursor: pointer; }
 .miniapp-bottom-nav button[aria-current="page"] { background: var(--lavender-light); color: var(--primary-active); }
 .miniapp-bottom-nav button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 .miniapp-record { display: grid; gap: 6px; padding: 11px 0; border-top: 1px solid var(--line); }

@@ -198,7 +198,7 @@
       }
 
       const columns = mobile ? 3 : Math.min(7, Math.ceil(width / 220));
-      const rows = Math.min(mobile ? 5 : 5, Math.max(3, Math.ceil(height / 190)));
+      const rows = Math.min(4, Math.max(3, Math.ceil(height / 190)));
       for (let row = 0; row < rows; row++) {
         for (let col = 0; col < columns; col++) {
           const seed = row * columns + col + 1;
