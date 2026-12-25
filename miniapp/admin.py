@@ -51,7 +51,7 @@ from miniapp.models import (
 )
 from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.jobs import enqueue_job
-from miniapp.programs import cancel_scheduled_jobs, clinic_zone, confirmed_period, renewal_period
+from miniapp.programs import cancel_scheduled_jobs, clinic_zone, paid_coverage
 from miniapp.schedule import generate_slot_candidates
 
 
@@ -292,12 +292,10 @@ async def dashboard(request: Request, admin: AdminUser = Depends(current_admin),
     orders_new = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "new"))
     accepted_requests = await session.scalar(select(func.count(Order.id)).where(Order.request_status == "accepted"))
     due_tasks = await session.scalar(select(func.count(TaskInstance.id)).where(TaskInstance.due_at <= now, TaskInstance.status == "pending"))
-    paid_until = (select(func.max(ProgramPeriod.ends_on)).where(ProgramPeriod.program_id == Program.id,
-        ProgramPeriod.starts_on >= Program.starts_on, ProgramPeriod.payment_status == "paid",
-        ProgramPeriod.payment_source == "manual", ProgramPeriod.payment_marked_by.is_not(None))
-        .correlate(Program).scalar_subquery())
-    ending_soon = await session.scalar(select(func.count(Program.id)).where(paid_program_condition(today, now),
-        paid_until >= today, paid_until <= today + timedelta(days=7)))
+    coverage = paid_coverage(today)
+    ending_soon = await session.scalar(select(func.count(Program.id)).join(coverage, coverage.c.program_id == Program.id)
+        .where(paid_program_condition(today, now), coverage.c.paid_ends_on >= today,
+               coverage.c.paid_ends_on <= today + timedelta(days=7)))
     notification_errors = await session.scalar(select(func.count(NotificationDelivery.id)).where(NotificationDelivery.status.in_(("failed", "unknown"))))
     upcoming_rows = (await session.execute(select(Consultation, BookingReservation, User).join(BookingReservation, BookingReservation.id == Consultation.reservation_id)
         .outerjoin(User, User.id == Consultation.client_id)
@@ -344,16 +342,19 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     fallback = request.app.state.settings.clinic_timezone if request else CoreSettings.load().clinic_timezone
     today = instant.astimezone(await clinic_zone(session, fallback)).date()
     paid_ids = {p.id for p in await paid_programs(session, client_id, clinic_timezone=fallback, now=instant)}
+    coverage = paid_coverage(today)
+    paid_ends = dict((await session.execute(select(coverage.c.program_id, coverage.c.paid_ends_on)
+        .where(coverage.c.program_id.in_([p.id for p in programs])))).all()) if programs else {}
     program_data = []
     for program in programs:
         status = program.status
         if status == "active" and program.id not in paid_ids:
             status = "completed" if program.ends_on and program.ends_on < today else "awaiting_payment"
-        period = await renewal_period(session, program, today)
+        paid_end = paid_ends.get(program.id)
         program_data.append({"id": str(program.id), "status": status,
             "starts_on": program.starts_on.isoformat() if program.starts_on else None,
             "ends_on": program.ends_on.isoformat() if program.ends_on else None,
-            "paid_ends_on": period.ends_on.isoformat() if period and confirmed_period(period) else None})
+            "paid_ends_on": paid_end.isoformat() if paid_end else None})
     consultations = (await session.execute(select(Consultation, BookingReservation).outerjoin(
         BookingReservation, BookingReservation.id == Consultation.reservation_id,
     ).where(Consultation.client_id == client_id).order_by(BookingReservation.starts_at.desc().nulls_last()).limit(100))).all()

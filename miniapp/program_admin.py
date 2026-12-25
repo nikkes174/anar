@@ -18,8 +18,8 @@ from miniapp.auth import current_admin, require_admin_csrf
 from miniapp.db import get_session
 from miniapp.models import (AdminUser, AuditLog, Order, PauseInterval, Program, ProgramPeriod,
                             Service, ServiceVersion, User, TaskInstance)
-from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, confirmed_period, current_period,
-                             cycle_period, latest_period, now_utc, queue_confirmed_extension, renewal_period,
+from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, current_period,
+                             cycle_period, latest_period, now_utc, paid_coverage, queue_confirmed_extension,
                              reschedule, schedule_tasks)
 from sqlalchemy import update
 
@@ -116,10 +116,7 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
     today = instant.astimezone(zone).date()
     soon = today + timedelta(days=7)
     paid = paid_program_condition(today, instant)
-    paid_until = (select(func.max(ProgramPeriod.ends_on)).where(ProgramPeriod.program_id == Program.id,
-        ProgramPeriod.starts_on >= Program.starts_on, ProgramPeriod.payment_status == "paid",
-        ProgramPeriod.payment_source == "manual", ProgramPeriod.payment_marked_by.is_not(None))
-        .correlate(Program).scalar_subquery())
+    coverage = paid_coverage(today)
     cycle = aliased(ProgramPeriod)
     cycle_created = (select(cycle.created_at).where(cycle.program_id == Program.id, cycle.starts_on == Program.starts_on)
         .order_by(cycle.created_at.desc()).limit(1).correlate(Program).scalar_subquery())
@@ -130,14 +127,16 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
         "active": int(await session.scalar(select(func.count(func.distinct(Program.client_id))).where(paid)) or 0),
         "new": int(await session.scalar(select(func.count(Program.id)).where(Program.status == "awaiting_start")) or 0),
         "unpaid": int(await session.scalar(select(func.count(Program.id)).where(Program.status == "active", unpaid_period)) or 0),
-        "ending_soon": int(await session.scalar(select(func.count(Program.id)).where(
-            paid, paid_until >= today, paid_until <= soon)) or 0),
+        "ending_soon": int(await session.scalar(select(func.count(Program.id))
+            .join(coverage, coverage.c.program_id == Program.id).where(
+                paid, coverage.c.paid_ends_on >= today, coverage.c.paid_ends_on <= soon)) or 0),
     }
     latest_status = (select(ProgramPeriod.payment_status).where(ProgramPeriod.program_id == Program.id)
         .order_by(case((and_(ProgramPeriod.starts_on <= today, ProgramPeriod.ends_on >= today), 0), else_=1),
                   ProgramPeriod.created_at.desc(), ProgramPeriod.starts_on.desc()).limit(1).scalar_subquery())
-    query = (select(Program, User, Order, ServiceVersion).join(User, User.id == Program.client_id)
+    query = (select(Program, User, Order, ServiceVersion, coverage.c.paid_ends_on).join(User, User.id == Program.client_id)
         .join(Order, Order.id == Program.order_id).join(Service, Service.id == Order.service_id)
+        .outerjoin(coverage, coverage.c.program_id == Program.id)
         .outerjoin(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)))
     if status == "archived":
         query = query.where(or_(Program.status.in_(("completed", "terminated")),
@@ -161,12 +160,11 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
     elif payment_status == "paid":
         query = query.where(~unpaid_period, latest_status == "paid")
     if ending_soon:
-        query = query.where(paid, paid_until >= today, paid_until <= soon)
+        query = query.where(paid, coverage.c.paid_ends_on >= today, coverage.c.paid_ends_on <= soon)
     rows = (await session.execute(query.order_by(Program.created_at.desc()).limit(500))).all()
     result = []
-    for p, user, order, service_version in rows:
+    for p, user, order, service_version, paid_ends_on in rows:
         period = await current_period(session, p.id, today)
-        paid_period = await renewal_period(session, p, today)
         has_access = bool(await session.scalar(select(Program.id).where(Program.id == p.id, paid)))
         effective_status = p.status
         if p.status == "active" and not has_access:
@@ -198,11 +196,10 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
             "client_name": " ".join(filter(None, (user.first_name, user.last_name))) or "Клиент",
             "username": user.username, "dialog_url": dialog, "status": effective_status,
             "effective_status": effective_status, "lifecycle_status": p.status,
-            "paid_ends_on": paid_period.ends_on.isoformat() if paid_period and confirmed_period(paid_period) else None,
+            "paid_ends_on": paid_ends_on.isoformat() if paid_ends_on else None,
             "duration_days": p.duration_days,
             "starts_on": p.starts_on.isoformat() if p.starts_on else None, "ends_on": p.ends_on.isoformat() if p.ends_on else None,
-            "remaining_days": max(0, (paid_period.ends_on - today).days + 1)
-                if paid_period and confirmed_period(paid_period) and paid_period.starts_on <= today else 0,
+            "remaining_days": max(0, (paid_ends_on - today).days + 1) if paid_ends_on else 0,
             "progress": min(100, period_progress),
             "amount_cents": period.amount_cents if period else order.amount_cents,
             "service_price_cents": service_version.price_cents if service_version else order.amount_cents,

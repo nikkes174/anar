@@ -5,8 +5,9 @@ import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import case, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from miniapp.access import grant_order_access
 from miniapp.jobs import enqueue_job
@@ -41,6 +42,26 @@ async def current_period(session: AsyncSession, program_id: uuid.UUID, today: da
 async def cycle_period(session: AsyncSession, program: Program) -> ProgramPeriod | None:
     return await session.scalar(select(ProgramPeriod).where(ProgramPeriod.program_id == program.id,
         ProgramPeriod.starts_on == program.starts_on).order_by(ProgramPeriod.created_at.desc()).limit(1))
+
+
+def paid_coverage(today: date):
+    """Last day of the uninterrupted, manually paid run reached from today."""
+    started = aliased(ProgramPeriod)
+    latest_started_paid = (select(started.id).where(started.program_id == Program.id,
+        started.starts_on >= Program.starts_on, started.starts_on <= today,
+        started.payment_status == "paid", started.payment_source == "manual",
+        started.payment_marked_by.is_not(None))
+        .order_by(started.starts_on.desc(), started.created_at.desc()).limit(1).correlate(Program).scalar_subquery())
+    coverage = (select(ProgramPeriod.program_id.label("program_id"), ProgramPeriod.ends_on.label("ends_on"))
+        .join(Program, Program.id == ProgramPeriod.program_id)
+        .where(ProgramPeriod.id == latest_started_paid).cte("paid_coverage", recursive=True))
+    following = aliased(ProgramPeriod)
+    coverage = coverage.union(select(following.program_id, following.ends_on).join(coverage, and_(
+        following.program_id == coverage.c.program_id, following.starts_on == coverage.c.ends_on + 1,
+    )).where(following.payment_status == "paid", following.payment_source == "manual",
+             following.payment_marked_by.is_not(None)))
+    return (select(coverage.c.program_id, func.max(coverage.c.ends_on).label("paid_ends_on"))
+        .group_by(coverage.c.program_id).subquery())
 
 
 async def renewal_period(session: AsyncSession, program: Program, today: date | None = None) -> ProgramPeriod | None:

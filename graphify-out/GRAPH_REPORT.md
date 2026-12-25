@@ -1,17 +1,17 @@
 # Graph Report - anar  (2026-12-25)
 
 ## Corpus Check
-- 87 files · ~91,142 words
+- 87 files · ~91,345 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 4 file(s) not represented in the graph (top: (none) 3, .lock 1)
 
 ## Summary
-- 1235 nodes · 4483 edges · 54 communities (34 shown, 20 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 125 edges (avg confidence: 0.88)
+- 1239 nodes · 4503 edges · 58 communities (35 shown, 23 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 132 edges (avg confidence: 0.88)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `5b1c5677`
+- Built from commit: `2cd36d2c`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -33,7 +33,7 @@
 - MiniAppHealthTestCase
 - Product
 - miniapp/migrations/001_initial.sql
-- _dsn
+- CreateOrderPayload
 - browser_smoke.cjs
 - test_program_lifecycle.py
 - test_program_lifecycle.py
@@ -48,60 +48,64 @@
 - ServiceRequestIntegrationTest
 - telegram-shell.js
 - main
-- create_app
+- booking_followup.py
 - admin-controls.js
 - admin-habits.js
 - mobile-shell.md
 - habits.js
-- browser_intake.py
+- create_session_factory
 - HabitPostgresTestCase
 - worker.py
-- models.py
-- .load
+- booking.py
+- _dsn
 - .test_checks_database_then_migrates_and_stops_components
 - MiniAppSchemaInvariantTestCase
+- enqueue_job
 - backup-postgres.sh
 - BookingFollowupTests
 - auth.py
 - generate_slot_candidates
-- PaidAccessBrowserTests
+- AdminServiceEditorIntegrationTest
+- browser_paid_access.py
+- test_local_launcher.py
+- MiniAppRenewalFilterTestCase
 
 ## God Nodes (most connected - your core abstractions)
 1. `AdminUser` - 84 edges
 2. `User` - 61 edges
 3. `_owner()` - 45 edges
-4. `_dsn()` - 43 edges
-5. `Base` - 41 edges
-6. `execute_job()` - 41 edges
-7. `create_app()` - 39 edges
-8. `ProgramLifecycleIntegrationTests` - 38 edges
-9. `extend_program()` - 37 edges
+4. `ProgramLifecycleIntegrationTests` - 44 edges
+5. `_dsn()` - 43 edges
+6. `Base` - 41 edges
+7. `execute_job()` - 41 edges
+8. `create_app()` - 39 edges
+9. `extend_program()` - 38 edges
 10. `CoreSettings` - 36 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `PostgreSQLDefectIntegrationTestCase` --uses--> `ScheduleOrderPayload`  [INFERRED]
-  tests/test_postgres_defect_integration.py → miniapp/admin.py
-- `PostgreSQLDefectIntegrationTestCase` --uses--> `AdminUser`  [INFERRED]
-  tests/test_postgres_defect_integration.py → miniapp/models.py
-- `ServiceRequestIntegrationTest` --uses--> `PeriodPaymentPayload`  [INFERRED]
-  tests/test_service_requests.py → miniapp/program_admin.py
-- `AssetCacheTest` --uses--> `CoreSettings`  [INFERRED]
-  tests/test_schedule_assets.py → miniapp/config.py
+- `ProgramLifecycleIntegrationTests` --uses--> `OrderStatusPayload`  [INFERRED]
+  tests/test_program_lifecycle.py → miniapp/admin.py
+- `ServiceRequestIntegrationTest` --uses--> `OrderStatusPayload`  [INFERRED]
+  tests/test_service_requests.py → miniapp/admin.py
+- `ProgramLifecycleIntegrationTests` --uses--> `ConsultationStatusPayload`  [INFERRED]
+  tests/test_program_lifecycle.py → miniapp/admin.py
 - `ServiceRequestIntegrationTest` --uses--> `ConsultationStatusPayload`  [INFERRED]
+  tests/test_service_requests.py → miniapp/admin.py
+- `ServiceRequestIntegrationTest` --uses--> `MoveConsultationPayload`  [INFERRED]
   tests/test_service_requests.py → miniapp/admin.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (54 total, 20 thin omitted)
+## Communities (58 total, 23 thin omitted)
 
 ### Community 0 - "initDnaBackground"
 Cohesion: 0.29
 Nodes (8): initDnaBackground(), layout(), paint(), point(), rails(), render(), sync(), tick()
 
 ### Community 1 - "habits_api.py"
-Cohesion: 0.10
-Nodes (43): require_accompaniment(), archive_habit(), create_habit(), Frequency, habit_status(), habit_view(), is_active(), is_scheduled() (+35 more)
+Cohesion: 0.09
+Nodes (44): require_accompaniment(), archive_habit(), create_habit(), Frequency, habit_status(), habit_view(), is_active(), is_scheduled() (+36 more)
 
 ### Community 2 - "app.js"
 Cohesion: 0.16
@@ -116,16 +120,16 @@ Cohesion: 0.19
 Nodes (30): addDays(), api(), compactSchedule(), dateLabel(), dateParts(), ensureTelegramAdminSession(), initialize(), loadAppointments() (+22 more)
 
 ### Community 6 - "admin.py"
-Cohesion: 0.09
-Nodes (78): admin_documents(), admin_materials(), admin_services(), admin_settings(), assign_material(), _audit(), audit_log(), _cancel_consultation() (+70 more)
+Cohesion: 0.08
+Nodes (83): ensure_pending_program(), unfinished_accompaniment_order(), admin_documents(), admin_materials(), admin_services(), admin_settings(), assign_material(), _audit() (+75 more)
 
 ### Community 7 - "План самостоятельного Telegram Mini App"
 Cohesion: 0.33
 Nodes (5): Выполнение, Ограничения и сохранность, План самостоятельного Telegram Mini App, Проверки, требующие окружения, Этапы
 
 ### Community 9 - "User"
-Cohesion: 0.14
-Nodes (33): require_cabinet(), _appointments(), cabinet_appointments(), cabinet_materials(), cabinet_orders(), cabinet_progress(), cabinet_summary(), cabinet_tasks() (+25 more)
+Cohesion: 0.10
+Nodes (50): require_cabinet(), _appointments(), cabinet_appointments(), cabinet_materials(), cabinet_orders(), cabinet_progress(), cabinet_summary(), cabinet_tasks() (+42 more)
 
 ### Community 10 - "dna-loader.js"
 Cohesion: 0.31
@@ -155,17 +159,21 @@ Nodes (10): Brand Commitments, Capabilities and Constraints, Evidence on Hand, O
 Cohesion: 0.07
 Nodes (60): access_grants, admin_sessions, admin_users, app_settings, audit_log, availability_slots, background_jobs, booking_reservations (+52 more)
 
-### Community 19 - "_dsn"
-Cohesion: 0.17
-Nodes (6): apply_migrations(), _dsn(), main(), migration_files(), MiniAppMigrationHelperTestCase, PostgreSQLDefectIntegrationTestCase
+### Community 19 - "CreateOrderPayload"
+Cohesion: 0.27
+Nodes (5): ConsentSelection, CreateOrderPayload, _order_fingerprint(), ConsultationIntakeTest, MiniAppOrderFingerprintTestCase
 
 ### Community 20 - "browser_smoke.cjs"
 Cohesion: 0.12
 Nodes (9): chrome, crypto, fields, fs, initData, os, path, profile (+1 more)
 
+### Community 21 - "test_program_lifecycle.py"
+Cohesion: 0.15
+Nodes (5): apply_migrations(), main(), migration_files(), BackgroundJob, Order
+
 ### Community 22 - "test_program_lifecycle.py"
-Cohesion: 0.08
-Nodes (43): paid_program_condition(), paid_programs(), AuditLog, PauseInterval, Program, ProgramPeriod, TaskInstance, add_period() (+35 more)
+Cohesion: 0.07
+Nodes (46): grant_order_access(), paid_program_condition(), paid_programs(), AccessGrant, Program, ProgramPeriod, TaskInstance, add_period() (+38 more)
 
 ### Community 23 - "Telegram Mini App Anar Suleymanov"
 Cohesion: 0.17
@@ -180,24 +188,24 @@ Cohesion: 0.24
 Nodes (17): activityCalendar(), draw(), move(), addDays(), button(), dateField(), update(), dateLabel() (+9 more)
 
 ### Community 27 - "main.py"
-Cohesion: 0.16
-Nodes (6): main(), run(), main(), _open_app_keyboard(), run_bot(), CoreSettings
+Cohesion: 0.17
+Nodes (9): main(), run(), main(), main(), _open_app_keyboard(), run_bot(), CoreSettings, main() (+1 more)
 
 ### Community 28 - "browser_playwright.py"
-Cohesion: 0.12
-Nodes (27): admin_calendar(), auth_failure(), browser_without_telegram(), calendar_screenshot(), client_calendar(), console_forms(), count_reservations(), db_rows() (+19 more)
+Cohesion: 0.07
+Nodes (46): database_url(), exercise(), main(), seed(), telegram_script(), verify_row(), admin_calendar(), auth_failure() (+38 more)
 
-### Community 31 - "ServiceRequestIntegrationTest"
-Cohesion: 0.14
-Nodes (6): ConsentSelection, CreateOrderPayload, _order_fingerprint(), ConsultationIntakeTest, MiniAppOrderFingerprintTestCase, ServiceRequestIntegrationTest
+### Community 30 - "api.py"
+Cohesion: 0.07
+Nodes (4): create_app(), AssetBundle, MiniAppRetiredPaymentRoutesTestCase, AssetCacheTest
 
 ### Community 32 - "telegram-shell.js"
 Cohesion: 0.73
 Nodes (5): expand(), positive(), setPixels(), updateInsets(), updateViewport()
 
-### Community 36 - "create_app"
-Cohesion: 0.08
-Nodes (6): create_app(), MiniAppTelegramVerificationTestCase, signed_init_data(), PostgreSQLIntegrationTestCase, login(), login()
+### Community 36 - "booking_followup.py"
+Cohesion: 0.24
+Nodes (7): complete_booking_followup(), _enqueue(), prepare_booking_followup(), record_booking_activity(), _utcnow(), get_session(), BookingFollowup
 
 ### Community 38 - "admin-controls.js"
 Cohesion: 0.53
@@ -211,45 +219,45 @@ Nodes (17): archive(), attachClient(), choose(), clientState(), edit(), fillSumm
 Cohesion: 0.38
 Nodes (13): archive(), card(), edit(), empty(), habitHistory(), load(), loader(), loadStats() (+5 more)
 
-### Community 42 - "browser_intake.py"
-Cohesion: 0.18
-Nodes (8): main(), check_password_hash(), generate_password_hash(), database_url(), exercise(), main(), seed(), verify_row()
+### Community 42 - "create_session_factory"
+Cohesion: 0.36
+Nodes (4): create_engine(), create_session_factory(), Service, ServiceVersion
 
 ### Community 44 - "worker.py"
 Cohesion: 0.08
-Nodes (28): NotificationDelivery, admin_card_button(), client_webapp_markup(), webapp_link(), clinic_zone(), claim_job(), _client_chat_markup(), execute_job() (+20 more)
+Nodes (23): NotificationDelivery, admin_card_button(), client_webapp_markup(), webapp_link(), claim_job(), _client_chat_markup(), execute_job(), finish_job() (+15 more)
 
-### Community 45 - "models.py"
-Cohesion: 0.07
-Nodes (44): ensure_pending_program(), grant_order_access(), unfinished_accompaniment_order(), availability(), _available_slots_query(), create_order(), complete_booking_followup(), _enqueue() (+36 more)
+### Community 45 - "booking.py"
+Cohesion: 0.20
+Nodes (12): availability(), _available_slots_query(), create_order(), get_order(), list_documents(), list_services(), list_slots(), _local_bounds() (+4 more)
 
-### Community 46 - ".load"
-Cohesion: 0.14
-Nodes (6): _dotenv_values(), _integer(), create_engine(), create_session_factory(), MiniAppConfigurationTestCase, MiniAppRetiredPaymentRoutesTestCase
+### Community 46 - "_dsn"
+Cohesion: 0.11
+Nodes (8): _dotenv_values(), _integer(), _dsn(), MiniAppConfigurationTestCase, MiniAppMigrationHelperTestCase, signed_init_data(), PostgreSQLIntegrationTestCase, login()
 
 ### Community 52 - "auth.py"
-Cohesion: 0.10
-Nodes (37): _access_state(), admin_csrf(), _admin_csrf_hash(), admin_me(), AdminLoginPayload, authenticate_telegram(), current_admin(), current_client() (+29 more)
+Cohesion: 0.13
+Nodes (23): _access_state(), admin_csrf(), _admin_csrf_hash(), admin_me(), AdminLoginPayload, authenticate_telegram(), current_admin(), current_client() (+15 more)
 
 ## Knowledge Gaps
 - **1 isolated node(s):** `anar`
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 235 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 236 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **23 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `create_app()` connect `create_app` to `MiniAppHealthTestCase`, `test_program_lifecycle.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `HabitPostgresTestCase`, `.load`?**
+- **Why does `User` connect `User` to `habits_api.py`, `admin.py`, `test_program_lifecycle.py`, `test_program_lifecycle.py`, `main.py`, `booking_followup.py`, `create_session_factory`, `worker.py`, `booking.py`, `auth.py`?**
   _High betweenness centrality (0.037) - this node is a cross-community bridge._
 - **Are the 6 inferred relationships involving `User` (e.g. with `availability()` and `create_order()`) actually correct?**
   _`User` has 6 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `anar` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `habits_api.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.09974424552429667 - nodes in this community are weakly interconnected._
-- **Why does `User` connect `User` to `habits_api.py`, `admin.py`, `test_program_lifecycle.py`, `test_program_lifecycle.py`, `worker.py`, `models.py`, `.load`, `auth.py`?**
-  _High betweenness centrality (0.028) - this node is a cross-community bridge._
+  _Cohesion score 0.0899666790077749 - nodes in this community are weakly interconnected._
+- **Why does `AdminUser` connect `admin.py` to `habits_api.py`, `User`, `test_program_lifecycle.py`, `test_program_lifecycle.py`, `create_session_factory`, `auth.py`?**
+  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+- **Are the 5 inferred relationships involving `ProgramLifecycleIntegrationTests` (e.g. with `ConsultationStatusPayload` and `OrderStatusPayload`) actually correct?**
+  _`ProgramLifecycleIntegrationTests` has 5 INFERRED edges - model-reasoned connections that need verification._
 - **Should `AGENTS.md — правила работы Codex в проекте anar` be split into smaller, more focused modules?**
   _Cohesion score 0.125 - nodes in this community are weakly interconnected._
-- **Why does `CoreSettings` connect `main.py` to `admin.py`, `User`, `_dsn`, `test_program_lifecycle.py`, `test_program_lifecycle.py`, `api.py`, `create_app`, `browser_intake.py`, `worker.py`, `.load`, `auth.py`?**
-  _High betweenness centrality (0.026) - this node is a cross-community bridge._

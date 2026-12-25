@@ -17,7 +17,7 @@ import asyncpg
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 
-from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, assign_material, update_consultation_status, update_order_status
+from miniapp.admin import ConsultationStatusPayload, OrderStatusPayload, assign_material, dashboard, update_consultation_status, update_order_status
 from miniapp.accompaniment_access import paid_programs
 from miniapp.auth import _access_state
 from miniapp.cabinet import (CheckInPayload, TaskResultPayload, cabinet_materials, cabinet_progress, cabinet_tasks,
@@ -668,6 +668,42 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
             AND payload->>'event'='ending' AND status='pending'""", str(self.program_id))
         self.assertTrue(reminders)
         self.assertTrue(all(json.loads(row["payload"])["period_id"] == str(period_id) for row in reminders))
+
+    async def test_paid_end_is_contiguous_for_card_filters_and_dashboard(self):
+        initial = await self.start(days=14, paid="paid")
+        gap = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=7, payment_status="unpaid"),
+                                    idempotency_key=str(uuid.uuid4()))
+        future = await self.call_admin(extend_program, ExtendProgramPayload(duration_days=14, payment_status="paid"),
+                                       idempotency_key=str(uuid.uuid4()))
+        initial_end = datetime.fromisoformat(initial["ends_on"]).date()
+        future_end = datetime.fromisoformat(future["period"]["ends_on"]).date()
+        async with self.factory() as session:
+            zone = await clinic_zone(session, self.settings.clinic_timezone)
+        at = datetime.combine(initial_end - timedelta(days=2), time(12), zone).astimezone(timezone.utc)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
+
+        async def views():
+            async with self.factory() as session:
+                admin = await session.get(AdminUser, self.admin_id)
+                with patch("miniapp.program_admin.now_utc", return_value=at), patch("miniapp.admin._utcnow", return_value=at):
+                    listing = await admin_programs(client_id=self.user_ids[0], status=None, q="", payment_status=None,
+                                                  ending_soon=False, request=request, admin=admin, session=session)
+                    soon = await admin_programs(client_id=self.user_ids[0], status=None, q="", payment_status=None,
+                                               ending_soon=True, request=request, admin=admin, session=session)
+                    overview = await dashboard(request=request, admin=admin, session=session)
+                return listing["programs"][0], soon, overview
+
+        card, soon, overview = await views()
+        self.assertEqual(card["paid_ends_on"], initial_end.isoformat())
+        self.assertEqual(card["remaining_days"], 3)
+        self.assertEqual(len(soon["programs"]), 1)
+        self.assertGreaterEqual(overview["programs_ending_7_days"], 1)
+        await self.call_admin(update_period_payment, uuid.UUID(gap["period"]["id"]), PeriodPaymentPayload(payment_status="paid"))
+        extended, soon_after, overview_after = await views()
+        self.assertEqual(extended["paid_ends_on"], future_end.isoformat())
+        self.assertEqual(extended["remaining_days"], (future_end - at.astimezone(zone).date()).days + 1)
+        self.assertEqual(soon_after["programs"], [])
+        self.assertEqual(overview_after["programs_ending_7_days"], overview["programs_ending_7_days"] - 1)
 
     async def test_extension_and_pause_replace_pending_renewal_reminders(self):
         await self.start(days=14, paid="paid")
