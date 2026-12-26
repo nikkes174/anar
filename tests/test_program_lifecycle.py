@@ -941,6 +941,45 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(r["job_type"] == "program_event_admin" and r["days"] == "1" for r in jobs), 1)
         self.assertEqual(sum(r["job_type"] == "program_event_client" and r["days"] == "1" for r in jobs), 0)
 
+    async def test_moscow_upgrade_preserves_deliveries_across_utc_midnight(self):
+        from miniapp.worker import _prior_ending_deliveries, upgrade_program_notifications
+
+        await self.start(days=30, paid="paid")
+        async with self.factory() as session:
+            program = await session.get(Program, self.program_id)
+            end, revision = program.ends_on, program.schedule_revision
+            day = end - timedelta(days=2)
+            # A legacy sender used another timezone, so the UTC date differs
+            # from the clinic date. Delivery must still be recognized.
+            old_time = datetime.combine(day - timedelta(days=1), time(22, 30), timezone.utc)
+            old_id = await enqueue_job(session, job_type="program_ending_reminder",
+                payload={"program_id": str(program.id), "days_before": 2}, run_at=old_time,
+                idempotency_key=f"synthetic-tz-legacy:{program.id}")
+            session.add_all([
+                NotificationDelivery(id=uuid.uuid4(), job_id=old_id, client_id=self.user_ids[0],
+                                     channel="telegram", status="sent"),
+                NotificationDelivery(id=uuid.uuid4(), job_id=old_id, admin_telegram_id=111111111,
+                                     channel="telegram", status="unknown"),
+            ])
+            upgrade_id = await enqueue_job(session, job_type="program_notification_upgrade",
+                payload={"program_id": str(program.id)}, run_at=datetime.now(timezone.utc),
+                idempotency_key=f"synthetic-tz-upgrade:{program.id}")
+            await session.commit()
+            client, admins = await _prior_ending_deliveries(session, program.id, uuid.uuid4(), day,
+                ZoneInfo("Europe/Moscow"), days_before=2, ending_on=end)
+            self.assertTrue(client)
+            self.assertEqual(admins, {111111111})
+            client, admins = await _prior_ending_deliveries(session, program.id, uuid.uuid4(), day,
+                ZoneInfo("Europe/Moscow"), days_before=1, ending_on=end)
+            self.assertFalse(client)
+            self.assertFalse(admins)
+        job = {"id": upgrade_id, "payload": {"program_id": str(self.program_id)}}
+        await upgrade_program_notifications(self.factory, job, "UTC")
+        await upgrade_program_notifications(self.factory, job, "UTC")
+        async with self.factory() as session:
+            program = await session.get(Program, self.program_id)
+            self.assertEqual(program.schedule_revision, revision + 1)
+
     async def test_legacy_restore_does_not_schedule_past_reminders(self):
         from miniapp.worker import restore_legacy_reminders
 

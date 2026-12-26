@@ -6,14 +6,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
-from sqlalchemy import or_, select
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_client
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
-from miniapp.models import BookingFollowup, BookingReservation, Consultation, Order, Service, User
+from miniapp.models import BookingFollowup, BookingReservation, Consultation, Order, Service, ServiceVersion, User
 
 router = APIRouter(prefix="/api/miniapp", tags=["booking-activity"])
 INACTIVITY = timedelta(minutes=30)
@@ -26,6 +26,16 @@ def _utcnow() -> datetime:
 
 class BookingActivityPayload(BaseModel):
     state: Literal["started", "active"]
+    service_id: int | None = Field(default=None, gt=0)
+
+
+async def available_consultation(session: AsyncSession, service_id: int | None) -> bool:
+    if service_id is None:
+        return False
+    return bool(await session.scalar(select(Service.id).join(ServiceVersion, and_(
+        ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(
+        Service.id == service_id, Service.service_type == "consultation", Service.published.is_(True),
+        Service.archived_at.is_(None), ServiceVersion.published.is_(True))))
 
 
 async def _enqueue(session: AsyncSession, followup: BookingFollowup, run_at: datetime) -> None:
@@ -45,13 +55,18 @@ async def record_booking_activity(payload: BookingActivityPayload, request: Requ
     now = _utcnow()
     if not user.notifications_enabled or not user.telegram_user_id:
         return {"scheduled": False}
+    if payload.service_id is not None and not await available_consultation(session, payload.service_id):
+        return {"scheduled": False}
     if followup and followup.status == "pending":
         followup.last_activity_at = now
+        if payload.service_id is not None:
+            followup.service_id = payload.service_id
     elif payload.state == "started" and (not followup or not followup.last_attempt_at or now - followup.last_attempt_at >= COOLDOWN):
         if followup is None:
             followup = BookingFollowup(user_id=user.id)
             session.add(followup)
         followup.generation = uuid.uuid4()
+        followup.service_id = payload.service_id
         followup.started_at = followup.last_activity_at = now
         followup.status = "pending"
         await _enqueue(session, followup, now + INACTIVITY)

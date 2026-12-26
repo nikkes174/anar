@@ -402,7 +402,8 @@ def console_forms(page: Page, engine: str) -> None:
     page.locator('[data-confirm-dialog] [data-confirm-accept]').tap()
     expect(page.locator('[data-console-notification]')).to_contain_text("Услуга удалена")
     services = page.request.get(BASE + "/api/admin/services").json()["services"]
-    assert any(s["title"] == service_name and not s["published"] for s in services)
+    assert all(s["title"] != service_name for s in services)
+    expect(saved_service).to_have_count(0)
     navigate_section(page, "programs", mobile=True)
     create = page.locator("[data-template-create]")
     template_name, edited_template = f"Тестовый шаблон {engine}", f"Изменённый шаблон {engine}"

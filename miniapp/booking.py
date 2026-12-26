@@ -75,7 +75,7 @@ async def _service_duration(session: AsyncSession, service_id: int) -> int:
         select(ServiceVersion.consultation_minutes)
         .join(Service, Service.id == ServiceVersion.service_id)
         .where(Service.id == service_id, Service.service_type == "consultation",
-               Service.published.is_(True), ServiceVersion.published.is_(True),
+               Service.published.is_(True), Service.archived_at.is_(None), ServiceVersion.published.is_(True),
                ServiceVersion.version == Service.current_version))
     row = duration.one_or_none()
     if row is None:
@@ -100,7 +100,7 @@ async def list_services(_user: User = Depends(current_client), session: AsyncSes
     rows = (await session.execute(
         select(Service, ServiceVersion)
         .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
-        .where(Service.published.is_(True), ServiceVersion.published.is_(True))
+        .where(Service.published.is_(True), Service.archived_at.is_(None), ServiceVersion.published.is_(True))
         .order_by(Service.id)
     )).all()
     return {"services": [
@@ -269,7 +269,7 @@ async def create_order(
             selected_service = await session.execute(
                 select(Service, ServiceVersion)
                 .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
-                .where(Service.id == payload.service_id, Service.published.is_(True), ServiceVersion.published.is_(True))
+                .where(Service.id == payload.service_id, Service.published.is_(True), Service.archived_at.is_(None), ServiceVersion.published.is_(True))
                 .with_for_update(of=Service)
             )
             pair = selected_service.one_or_none()

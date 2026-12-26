@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -26,7 +26,7 @@ class HabitFields(BaseModel):
     description: str = Field(default="", max_length=1000)
     icon: str = "check"
     frequency: Frequency
-    daily_goal: int = Field(default=1, ge=1, le=99)
+    daily_goal: int | None = Field(default=None, ge=1, le=99)
 
     @field_validator("name")
     @classmethod
@@ -45,6 +45,7 @@ class HabitFields(BaseModel):
 
 class HabitCreate(HabitFields):
     request_id: UUID
+    daily_goal: int = Field(default=1, ge=1, le=99)
 
 
 class MarkPayload(BaseModel):
@@ -154,9 +155,9 @@ async def admin_habit_clients(q: str = Query(default="", max_length=100), limit:
         term = f"%{q.strip()}%"
         query = query.where(or_(User.first_name.ilike(term), User.last_name.ilike(term), User.username.ilike(term)))
     users = list((await session.scalars(query.order_by(User.last_name, User.first_name, User.id).offset(offset).limit(limit))).all())
-    utc_day = datetime.now(timezone.utc).date()
+    clinic_day = local_today()
     habits, rules, marks = await load_data(session, [user.id for user in users],
-                                           utc_day - timedelta(days=31), utc_day + timedelta(days=1))
+                                           clinic_day - timedelta(days=31), clinic_day + timedelta(days=1))
     by_user = {user.id: [] for user in users}
     for habit in habits:
         by_user[habit.user_id].append(habit)

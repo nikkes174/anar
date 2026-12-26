@@ -9,7 +9,7 @@ def webapp_link(base: str, *, admin: bool = False, **params: str) -> str | None:
     if parts.scheme != "https" or not parts.netloc or parts.username or parts.password:
         return None
     path = "/admin/" if admin else (parts.path if parts.path not in ("", "/") else "/miniapp/")
-    query = [(key, value) for key, value in parse_qsl(parts.query) if key not in {"screen", "renew", "client"}]
+    query = [(key, value) for key, value in parse_qsl(parts.query) if key not in {"screen", "renew", "client", "service_id"}]
     return urlunsplit((parts.scheme, parts.netloc, path, urlencode([*query, *params.items()]), ""))
 
 

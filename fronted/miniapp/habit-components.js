@@ -132,7 +132,8 @@
     const name = field('Название', input('text', initial?.name, { required: '', maxlength: '100' }));
     const description = el('textarea', 'habit-input'); description.rows = 3; description.maxLength = 1000; description.value = initial?.description || '';
     field('Описание (необязательно)', description);
-    const goal = field('Количество выполнений в день', input('number', String(initial?.daily_goal || 1), { required: '', min: '1', max: '99', step: '1', inputmode: 'numeric' }));
+    const goal = field('Количество выполнений в день', input('number', String(initial?.latest_daily_goal ?? initial?.daily_goal ?? 1), { required: '', min: '1', max: '99', step: '1', inputmode: 'numeric' }));
+    if (initial?.goal_effective_on) body.append(el('p', 'habit-muted', 'Новая цель действует с ' + dateLabel(initial.goal_effective_on, { day: 'numeric', month: 'long', year: 'numeric' }) + '.'));
     const icons = el('fieldset', 'habit-icon-picker'); icons.append(el('legend', '', 'Иконка'));
     const iconOptions = el('div', 'habit-icon-options'); let selectedIcon = initial?.icon || 'check';
     for (const [key, label] of Object.entries(iconNames)) {

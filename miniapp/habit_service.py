@@ -109,6 +109,7 @@ async def load_data(session: AsyncSession, user_ids: list[int], mark_from: date 
 def habit_view(habit: Habit, rules: list[HabitSchedule], marks: dict, day: date, viewer: str, today: date) -> dict:
     latest = max(rules, key=lambda rule: rule.revision)
     displayed = rule_for_day(rules, day) or latest
+    current = rule_for_day(rules, today) or latest
     goal = displayed.daily_goal or 1
     count = int(marks.get(day, 0))
     return {"id": str(habit.id), "name": habit.name, "description": habit.description, "icon": habit.icon,
@@ -116,7 +117,9 @@ def habit_view(habit: Habit, rules: list[HabitSchedule], marks: dict, day: date,
             "display_frequency": rule_data(displayed),
             "status": habit_status(habit, rules, today),
             "scheduled": is_scheduled(habit, rules, day), "completed": count >= goal,
-            "count": count, "daily_goal": goal,
+            "count": count, "daily_goal": goal, "latest_daily_goal": latest.daily_goal or 1,
+            "goal_effective_on": (latest.effective_on.isoformat() if latest.effective_on > today
+                                  and latest.daily_goal != current.daily_goal else None),
             "can_edit": habit.archived_on is None and habit.source == viewer}
 
 
@@ -240,7 +243,7 @@ async def update_habit(session: AsyncSession, habit: Habit, payload, today: date
     latest = await session.scalar(select(HabitSchedule).where(HabitSchedule.habit_id == habit.id).order_by(HabitSchedule.revision.desc()).limit(1))
     rules = list((await session.scalars(select(HabitSchedule).where(HabitSchedule.habit_id == habit.id))).all())
     current = rule_for_day(rules, today) or latest
-    goal = getattr(payload, "daily_goal", 1)
+    goal = getattr(payload, "daily_goal", None) or latest.daily_goal or 1
     frequency = payload.frequency
     revision = latest.revision
 
@@ -252,7 +255,7 @@ async def update_habit(session: AsyncSession, habit: Habit, payload, today: date
             start_date=start, end_date=end, daily_goal=daily_goal))
 
     goal_effective = today
-    if goal != (current.daily_goal or 1):
+    if goal != (current.daily_goal or 1) and goal != (latest.daily_goal or 1):
         if await session.get(HabitMark, (habit.id, today)) is not None:
             goal_effective = today + DAY
         else:

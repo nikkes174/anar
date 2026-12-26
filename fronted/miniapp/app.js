@@ -8,6 +8,7 @@
   let accessRefresh = null;
   let activityPending = false;
   let activityStarted = false;
+  let activityGeneration = 0;
   let lastActivityPing = 0;
   const state = {
     page: "services",
@@ -229,20 +230,21 @@
   // Only interaction with the consultation flow counts as activity. Never send form data.
   async function reportBookingActivity(started = false) {
     if (state.service?.type !== "consultation" || !["booking", "checkout"].includes(state.page)) return;
+    const generation = activityGeneration;
     const now = Date.now();
     if (activityPending || (!started && now - lastActivityPing < 60000)) return;
     activityPending = true;
     lastActivityPing = now;
     try {
       await request("/api/miniapp/booking-activity", {
-        method: "POST", silent: true, body: { state: started || !activityStarted ? "started" : "active" }
+        method: "POST", silent: true, body: { state: started || !activityStarted ? "started" : "active", service_id: state.service.id }
       });
-      activityStarted = true;
+      if (generation === activityGeneration) activityStarted = true;
     } catch (_) {
       // Booking remains available if the optional follow-up cannot be scheduled.
-      activityStarted = false;
+      if (generation === activityGeneration) activityStarted = false;
       lastActivityPing = 0;
-    } finally { activityPending = false; }
+    } finally { if (generation === activityGeneration) activityPending = false; }
   }
 
   function selectService(service) {
@@ -256,6 +258,8 @@
     state.order = null;
     state.notice = null;
     activityStarted = false;
+    activityPending = false;
+    ++activityGeneration;
     lastActivityPing = 0;
     if (service.type === "consultation") {
       state.page = "booking";
@@ -1225,8 +1229,11 @@
     }
     const launch = new URLSearchParams(window.location.search);
     if (launch.get("screen") === "consultation") {
-      const service = state.services.find(item => item.type === "consultation");
+      const requested = launch.get("service_id");
+      const service = requested && state.services.find(item => item.type === "consultation" && String(item.id) === requested);
       if (service) { selectService(service); return; }
+      state.serviceTypeFilter = "consultation";
+      state.page = "services"; render(); return;
     }
     if (state.access.cabinet) {
       state.page = "cabinet";

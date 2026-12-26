@@ -100,7 +100,7 @@ async def cancel_scheduled_jobs(session: AsyncSession, program_id: uuid.UUID) ->
 async def queue_event(session: AsyncSession, program: Program, event: str, run_at: datetime,
                       *, days_before: int | None = None, period_id: uuid.UUID | None = None,
                       audiences: tuple[str, ...] = ("client", "admin"), actual_ends_on: date | None = None,
-                      scheduled_completion: bool = False) -> None:
+                      scheduled_completion: bool = False, ending_on: date | None = None) -> None:
     payload = {"program_id": str(program.id), "event": event, "revision": program.schedule_revision}
     if period_id:
         payload["period_id"] = str(period_id)
@@ -108,6 +108,8 @@ async def queue_event(session: AsyncSession, program: Program, event: str, run_a
         payload["days_before"] = days_before
     if actual_ends_on:
         payload["actual_ends_on"] = actual_ends_on.isoformat()
+    if ending_on:
+        payload["ending_on"] = ending_on.isoformat()
     if scheduled_completion:
         payload["scheduled_completion"] = True
     identity = f"{period_id or program.id}:{event}:{days_before or 0}:{program.schedule_revision}"
@@ -224,7 +226,7 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
             already_sent = any(str((job.payload or {}).get("days_before")) == str(days)
                 and job.run_at.astimezone(legacy_zone).date() == day for job in legacy_jobs)
             await queue_event(session, program, "ending", run_at, days_before=days, period_id=period.id,
-                              audiences=("admin",) if already_sent else ("client", "admin"))
+                              audiences=("admin",) if already_sent else ("client", "admin"), ending_on=end)
     if program.ends_on > end:
         boundary = datetime.combine(end + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
         await queue_event(session, program, "completed", max(now, boundary), period_id=period.id,

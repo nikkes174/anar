@@ -330,7 +330,10 @@
       save.disabled = true;
       form.append(label, error, save);
       target.append(form);
-      void getAvailableSlots().then(slots => { selectSlots(select, slots); save.disabled = !slots.length; })
+      void Promise.all([getAvailableSlots(), api("/consultations/" + encodeURIComponent(id))]).then(([slots, consultation]) => {
+        const matching = slots.filter(slot => slot.duration_minutes === (consultation.consultation_minutes || 60));
+        selectSlots(select, matching); save.disabled = !matching.length;
+      })
         .catch(reason => { error.textContent = reason.message; });
       form.addEventListener("submit", async event => {
         event.preventDefault();
@@ -456,7 +459,7 @@
             await loadOrders();
           } catch (error) { notify(error.message, true); }
         }));
-        if (service && service.type === "consultation" && !["scheduled", "moved", "done", "canceled", "no_show"].includes(order.service_status) && !["rejected", "canceled"].includes(order.request_status)) {
+        if ((order.service_type || service?.type) === "consultation" && !["scheduled", "moved", "done", "canceled", "no_show"].includes(order.service_status) && !["rejected", "canceled"].includes(order.request_status)) {
           const details = make("details");
           details.append(make("summary", "", "Назначить время"));
           const slotSelect = make("select");
@@ -488,7 +491,7 @@
             return name;
           })(),
           order.client_username ? "@" + order.client_username : "—",
-          service ? service.title : "Услуга недоступна",
+          order.service_name || service?.title || "Услуга недоступна",
           displayDateTime(order.created_at),
           money(order.amount_cents, order.currency),
           statusLabel(order.request_status, "request"),
@@ -531,7 +534,7 @@
           const details = make("details");
           details.append(make("summary", "", "Перенести"));
           const select = make("select");
-          selectSlots(select, slots);
+          selectSlots(select, slots.filter(slot => slot.duration_minutes === (item.consultation_minutes || 60)));
           details.append(select, action("Сохранить перенос", async () => {
             if (!select.value) return;
             try {

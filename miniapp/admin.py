@@ -20,7 +20,7 @@ from miniapp.auth import current_admin, require_admin_csrf
 from miniapp.accompaniment_access import paid_program_condition, paid_programs
 from miniapp.db import get_session
 from miniapp.config import CoreSettings
-from miniapp.clinic_time import CLINIC_TIMEZONE, clinic_tz
+from miniapp.clinic_time import CLINIC_TIMEZONE, calendar_bounds, clinic_tz
 from miniapp.models import (
     AccessGrant,
     AppSetting,
@@ -96,7 +96,7 @@ def _order_data(order: Order) -> dict[str, object]:
 
 
 def _patient_name(item: Consultation, user: User | None = None) -> str:
-    return item.patient_name or (" ".join(filter(None, (user.first_name, user.last_name))) if user else "") or "Клиент Mini App"
+    return (item.patient_name or "").strip() or (" ".join(filter(None, (user.first_name, user.last_name))) if user else "") or "Клиент Mini App"
 
 
 def _dialog_url(user: User | None) -> str | None:
@@ -383,19 +383,22 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
 @router.get("/orders")
 async def orders(status: str | None = Query(default=None, max_length=40), q: str = Query(default="", max_length=100), limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0), admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    query = (select(Order, User, ServiceVersion).outerjoin(User, User.id == Order.client_id)
+    query = (select(Order, User, ServiceVersion, Service, Consultation).outerjoin(User, User.id == Order.client_id)
+        .join(Service, Service.id == Order.service_id)
+        .outerjoin(Consultation, Consultation.order_id == Order.id)
         .join(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version)))
     if status:
         query = query.where(or_(Order.request_status == status, Order.service_state == status))
     if q:
         term = f"%{q.strip()}%"
         query = query.where(or_(User.username.ilike(term), func.concat_ws(" ", User.first_name, User.last_name).ilike(term),
-            select(Consultation.id).where(Consultation.order_id == Order.id, Consultation.patient_name.ilike(term)).exists()))
+            select(Consultation.id).where(Consultation.order_id == Order.id, Consultation.patient_name.ilike(term)).correlate(Order).exists()))
     rows = (await session.execute(query.order_by(Order.created_at.desc()).offset(offset).limit(limit))).all()
-    return {"orders": [{**_order_data(order), "client_name": " ".join(filter(None, (user.first_name, user.last_name))) if user else None,
+    return {"orders": [{**_order_data(order), "client_name": _patient_name(consultation, user) if consultation else
+        (" ".join(filter(None, (user.first_name, user.last_name))) if user else None),
         "client_username": user.username if user else None, "service_name": version.title,
-        "consultation_minutes": version.consultation_minutes or 60,
-        "created_at": order.created_at.isoformat()} for order, user, version in rows]}
+        "service_type": service.service_type, "consultation_minutes": version.consultation_minutes or 60,
+        "created_at": order.created_at.isoformat()} for order, user, version, service, consultation in rows]}
 
 
 @router.post("/orders", status_code=201)
@@ -405,7 +408,7 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
     pair = (await session.execute(
         select(Service, ServiceVersion)
         .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
-        .where(Service.id == payload.service_id, Service.published.is_(True), ServiceVersion.published.is_(True))
+        .where(Service.id == payload.service_id, Service.published.is_(True), Service.archived_at.is_(None), ServiceVersion.published.is_(True))
         .with_for_update(of=Service)
     )).one_or_none()
     if client is None or pair is None:
@@ -495,14 +498,17 @@ async def schedule(request: Request, start: date = Query(alias="from"), end: dat
     zone = clinic_tz()
     start_utc = datetime.combine(start, time.min, tzinfo=zone).astimezone(timezone.utc)
     end_utc = datetime.combine(end + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
-    rows = (await session.execute(select(AvailabilitySlot, BookingReservation, Consultation, User)
+    historical_minutes = (select(ServiceVersion.consultation_minutes).select_from(ServiceVersion)
+        .join(Order, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version))
+        .where(Order.id == Consultation.order_id).correlate(Consultation).scalar_subquery())
+    rows = (await session.execute(select(AvailabilitySlot, BookingReservation, Consultation, User, historical_minutes)
         .outerjoin(BookingReservation, BookingReservation.slot_id == AvailabilitySlot.id)
         .outerjoin(Consultation, Consultation.reservation_id == BookingReservation.id)
         .outerjoin(User, User.id == BookingReservation.client_id)
         .where(AvailabilitySlot.starts_at >= start_utc, AvailabilitySlot.starts_at < end_utc)
         .order_by(AvailabilitySlot.starts_at))).all()
     by_slot: dict[int, dict[str, object]] = {}
-    for slot, reservation, consultation, user in rows:
+    for slot, reservation, consultation, user, minutes in rows:
         start_local, end_local = slot.starts_at.astimezone(zone), slot.ends_at.astimezone(zone)
         record = by_slot.setdefault(slot.id, {"id": slot.id, "starts_at": start_local.isoformat(), "ends_at": end_local.isoformat(),
             "date": start_local.date().isoformat(), "start": start_local.strftime("%H:%M"), "end": end_local.strftime("%H:%M"),
@@ -519,6 +525,8 @@ async def schedule(request: Request, start: date = Query(alias="from"), end: dat
                 "patient_phone": consultation.contact_phone if consultation else "", "status": appointment_status,
                 "date": start_local.date().isoformat(), "start": start_local.strftime("%H:%M"), "end": end_local.strftime("%H:%M"),
                 "duration_minutes": int((slot.ends_at - slot.starts_at).total_seconds() // 60),
+                "consultation_minutes": (minutes or 60) if consultation and consultation.order_id else
+                    int((reservation.ends_at - reservation.starts_at).total_seconds() // 60),
                 "created_at": consultation.created_at.strftime("%Y-%m-%d %H:%M") if consultation else reservation.created_at.strftime("%Y-%m-%d %H:%M")})
     slots = list(by_slot.values())
     return {"timezone": zone.key, "slots": slots}
@@ -611,13 +619,16 @@ async def consultations(status: str | None = Query(default=None, max_length=40),
                         q: str = Query(default="", max_length=100),
                         admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    query = select(Consultation, BookingReservation, User).outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id).outerjoin(User, User.id == Consultation.client_id)
+    query = (select(Consultation, BookingReservation, User, ServiceVersion)
+        .outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id)
+        .outerjoin(User, User.id == Consultation.client_id).outerjoin(Order, Order.id == Consultation.order_id)
+        .outerjoin(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version)))
     if status:
         query = query.where(Consultation.status == status)
     if start:
-        query = query.where(BookingReservation.starts_at >= datetime.combine(start, time.min, tzinfo=timezone.utc))
+        query = query.where(BookingReservation.starts_at >= calendar_bounds(start, start)[0])
     if end:
-        query = query.where(BookingReservation.starts_at < datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc))
+        query = query.where(BookingReservation.starts_at < calendar_bounds(end, end)[1])
     if q.strip():
         term = f"%{q.strip()}%"
         query = query.where(or_(Consultation.patient_name.ilike(term),
@@ -627,7 +638,9 @@ async def consultations(status: str | None = Query(default=None, max_length=40),
         "client_id": item.client_id, "patient_name": _patient_name(item, user), "client_name": _patient_name(item, user),
         "phone": item.contact_phone, "status": item.status,
         "starts_at": reservation.starts_at.isoformat() if reservation else None, "ends_at": reservation.ends_at.isoformat() if reservation else None,
-        "instructions": item.meeting_instructions} for item, reservation, user in rows]}
+        "consultation_minutes": (version.consultation_minutes or 60) if version else
+            (int((reservation.ends_at - reservation.starts_at).total_seconds() // 60) if reservation else 60),
+        "instructions": item.meeting_instructions} for item, reservation, user, version in rows]}
 
 
 @router.get("/consultations/{consultation_id}")
@@ -649,6 +662,8 @@ async def consultation_detail(consultation_id: uuid.UUID, admin: AdminUser = Dep
             "amount_cents": order.amount_cents if order else None, "currency": order.currency if order else None,
             "starts_at": reservation.starts_at.isoformat() if reservation else None,
             "ends_at": reservation.ends_at.isoformat() if reservation else None,
+            "consultation_minutes": (version.consultation_minutes or 60) if version else
+                (int((reservation.ends_at - reservation.starts_at).total_seconds() // 60) if reservation else 60),
             "status": item.status, "dialog_url": _dialog_url(user)}
 
 
@@ -956,7 +971,7 @@ async def delete_slot(slot_id: int, admin: AdminUser = Depends(require_admin_csr
 @router.get("/services")
 async def admin_services(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    rows = (await session.execute(select(Service, ServiceVersion).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).order_by(Service.id))).all()
+    rows = (await session.execute(select(Service, ServiceVersion).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(Service.archived_at.is_(None)).order_by(Service.id))).all()
     return {"services": [{"id": service.id, "slug": service.slug, "type": service.service_type, "version": version.version, "title": version.title,
                           "description": version.description, "price_cents": version.price_cents, "currency": version.currency, "terms_version": version.terms_version,
                           "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity, "published": service.published and version.published} for service, version in rows]}
@@ -992,6 +1007,7 @@ async def archive_service(service_id: int, admin: AdminUser = Depends(require_ad
     if service is None:
         raise HTTPException(404, "Услуга не найдена")
     service.published = False
+    service.archived_at = service.archived_at or _utcnow()
     service.updated_at = _utcnow()
     await session.commit()
 
@@ -1045,6 +1061,8 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     service = await session.scalar(select(Service).where(Service.id == service_id).with_for_update())
     if service is None:
         raise HTTPException(status_code=404, detail="Услуга не найдена")
+    if service.archived_at is not None:
+        raise HTTPException(409, "Услуга находится в архиве")
     current = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == service.id, ServiceVersion.version == service.current_version))
     if current is None:
         raise HTTPException(status_code=409, detail="Текущая версия услуги отсутствует")
@@ -1338,8 +1356,7 @@ async def financials(start: date, end: date, admin: AdminUser = Depends(current_
     _owner(admin)
     if end < start or (end - start).days > 366:
         raise HTTPException(status_code=400, detail="Диапазон должен быть не больше года")
-    start_at = datetime.combine(start, time.min, tzinfo=timezone.utc)
-    end_at = datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    start_at, end_at = calendar_bounds(start, end)
     payment_window = func.coalesce(PaymentEvent.occurred_at, PaymentEvent.received_at)
     successful_events = (PaymentEvent.provider_status == "succeeded",
                          payment_window >= start_at, payment_window < end_at)
@@ -1399,7 +1416,8 @@ async def export_orders(start: date, end: date, admin: AdminUser = Depends(curre
     _owner(admin)
     if end < start or (end - start).days > 366:
         raise HTTPException(status_code=400, detail="Диапазон должен быть не больше года")
-    rows = (await session.scalars(select(Order).where(Order.created_at >= datetime.combine(start, time.min, tzinfo=timezone.utc), Order.created_at < datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc)).order_by(Order.created_at))).all()
+    start_at, end_at = calendar_bounds(start, end)
+    rows = (await session.scalars(select(Order).where(Order.created_at >= start_at, Order.created_at < end_at).order_by(Order.created_at))).all()
     import csv
     import io
     from fastapi.responses import StreamingResponse

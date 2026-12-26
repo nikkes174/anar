@@ -219,6 +219,33 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         stats = (await self.client.get("/api/miniapp/habits/stats?period=all")).json()
         self.assertTrue(stats["habits"])
 
+    async def test_pending_goal_survives_metadata_edit_and_is_visible_to_both_viewers(self):
+        payload = {**self.payload(), "daily_goal": 3}
+        response = await self.client.post("/api/miniapp/habits", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        habit = response.json()["id"]
+        mark = await self.client.put(f"/api/miniapp/habits/{habit}/marks/2026-01-15", json={"delta": 1})
+        self.assertEqual(mark.status_code, 200, mark.text)
+        fields = {key: value for key, value in payload.items() if key != "request_id"}
+        fields["daily_goal"] = 5
+        changed = await self.client.patch(f"/api/miniapp/habits/{habit}", json=fields)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        # Older clients may omit the goal when only editing the name.
+        fields.pop("daily_goal")
+        fields["name"] = "Updated walk"
+        changed = await self.client.patch(f"/api/miniapp/habits/{habit}", json=fields)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        for url, client in (("/api/miniapp/habits", self.client),
+                            (f"/api/admin/clients/{self.ids[0]}/habits", self.admin)):
+            result = await client.get(url)
+            self.assertEqual(result.status_code, 200, result.text)
+            item = next(h for h in result.json()["habits"] if h["id"] == habit)
+            self.assertEqual(item["daily_goal"], 3)
+            self.assertEqual(item["latest_daily_goal"], 5)
+            self.assertEqual(item["goal_effective_on"], "2026-01-16")
+        tomorrow = (await self.client.get("/api/miniapp/habits?date=2026-01-16")).json()
+        self.assertEqual(next(h for h in tomorrow["habits"] if h["id"] == habit)["daily_goal"], 5)
+
     async def test_reused_request_id_with_different_content_is_rejected(self):
         payload = self.payload()
         first = await self.client.post("/api/miniapp/habits", json=payload)

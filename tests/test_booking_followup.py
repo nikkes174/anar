@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import asyncpg
 from sqlalchemy import select
@@ -61,13 +61,13 @@ class BookingFollowupTests(unittest.IsolatedAsyncioTestCase):
             await conn.close()
             await self.engine.dispose()
 
-    async def activity(self, state, at):
+    async def activity(self, state, at, service_id=None):
         from miniapp.booking_followup import BookingActivityPayload, record_booking_activity
         async with self.factory() as session:
             user = await session.get(User, self.user_id)
             with patch("miniapp.booking_followup._utcnow", return_value=at):
                 request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
-                return await record_booking_activity(BookingActivityPayload(state=state), request, user, session)
+                return await record_booking_activity(BookingActivityPayload(state=state, service_id=service_id), request, user, session)
 
     async def jobs(self):
         async with self.factory() as session:
@@ -138,6 +138,43 @@ class BookingFollowupTests(unittest.IsolatedAsyncioTestCase):
             await session.commit()
         await self.deliver(job, self.now + timedelta(minutes=31))
         self.bot.send_message.assert_not_awaited()
+
+    async def test_followup_links_to_selected_service_or_catalog_if_unavailable(self):
+        from miniapp.models import BookingFollowup, ServiceVersion
+        async with self.factory() as session:
+            service = Service(slug=f"test-followup-{uuid.uuid4()}", service_type="consultation", published=True)
+            session.add(service)
+            await session.flush()
+            session.add(ServiceVersion(service_id=service.id, version=1, title="Synthetic", description="",
+                price_cents=100, currency="RUB", terms_version="test", consultation_minutes=45, published=True))
+            await session.commit()
+            service_id = service.id
+        try:
+            await self.activity("started", self.now, service_id)
+            job = (await self.jobs())[0]
+            await self.deliver(job, self.now + timedelta(minutes=31))
+            url = self.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url
+            self.assertEqual(parse_qs(urlsplit(url).query)["service_id"], [str(service_id)])
+            # Start a new generation after the cooldown, then unpublish the selected service.
+            await self.activity("started", self.now + timedelta(hours=25), service_id)
+            async with self.factory() as session:
+                selected = await session.get(Service, service_id)
+                selected.published = False
+                await session.commit()
+            next_job = (await self.jobs())[-1]
+            await self.deliver(next_job, self.now + timedelta(hours=25, minutes=31))
+            url = self.bot.send_message.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url
+            query = parse_qs(urlsplit(url).query)
+            self.assertEqual(query["screen"], ["consultation"])
+            self.assertNotIn("service_id", query)
+        finally:
+            conn = await asyncpg.connect(_dsn(self.url))
+            try:
+                await conn.execute("UPDATE booking_followups SET service_id=NULL WHERE user_id=$1", self.user_id)
+                await conn.execute("DELETE FROM service_versions WHERE service_id=$1", service_id)
+                await conn.execute("DELETE FROM services WHERE id=$1", service_id)
+            finally:
+                await conn.close()
 
     async def test_administrators_never_receive_followup(self):
         await self.activity("started", self.now)
