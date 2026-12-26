@@ -3,7 +3,7 @@
   const { el, icon, button, addDays, dateLabel, frequencyLabel } = ui;
   const state = { date: '', today: '', data: null, view: 'today', period: '7', stats: null, error: '', loading: false };
   let host, api, sequence = 0;
-  const pending = new Set();
+  const pending = new Map();
   function redraw() {
     if (!host?.isConnected) return;
     host.replaceChildren();
@@ -94,18 +94,37 @@
     const symbol = el('span', 'habit-card__icon'); symbol.append(icon(habit.icon));
     const info = el('div', 'habit-card__info');
     info.append(el('strong', '', habit.name), el('span', '', frequencyLabel(manage ? habit.frequency : (habit.display_frequency || habit.frequency))),
-      el('span', '', habit.source === 'doctor' ? 'Назначено врачом' : 'Моя привычка'));
+      el('span', '', habit.source === 'doctor' ? 'Назначено специалистом' : 'Моя привычка'));
     if (habit.archived) info.append(el('span', '', 'В архиве'));
     else if (manage && habit.status === 'scheduled') info.append(el('span', '', 'Запланирована'));
     else if (manage && habit.status === 'completed') info.append(el('span', '', 'Завершена'));
     item.append(symbol, info);
     if (!manage && !habit.archived && state.date <= state.data.today) {
-      const check = button('', () => void mark(habit), 'habit-check');
+      const goal = habit.daily_goal || 1;
+      if (goal > 1) {
+        const count = Math.min(goal, Math.max(0, habit.count || 0));
+        const controls = el('div', 'habit-count');
+        const minus = button('−', () => mark(habit, -1), 'habit-button habit-button--quiet');
+        const plus = button('+', () => mark(habit, 1), 'habit-button habit-button--quiet');
+        minus.disabled = count === 0; plus.disabled = count === goal;
+        minus.setAttribute('aria-label', 'Уменьшить число выполнений: ' + habit.name);
+        plus.setAttribute('aria-label', 'Увеличить число выполнений: ' + habit.name);
+        controls.append(minus, el('strong', '', count + ' из ' + goal), plus);
+        const progress = el('div', 'habit-count-progress');
+        const bar = el('div', 'habit-progress__bar');
+        bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', habit.name);
+        bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(goal)); bar.setAttribute('aria-valuenow', String(count));
+        const fill = el('span'); fill.style.width = (count / goal * 100) + '%'; bar.append(fill);
+        progress.append(controls, bar, el('span', '', Math.round(count / goal * 100) + '%'));
+        item.append(progress);
+      } else {
+      const check = button('', () => mark(habit, habit.completed ? -1 : 1), 'habit-check');
       check.setAttribute('aria-label', (habit.completed ? 'Отменить отметку: ' : 'Выполнить: ') + habit.name);
       check.setAttribute('aria-pressed', String(Boolean(habit.completed)));
       check.disabled = pending.has(habit.id + '/' + state.date);
       if (habit.completed) check.append(icon('check'));
       item.append(check);
+      }
     }
     if (habit.description?.trim()) {
       const description = habit.description.trim();
@@ -162,26 +181,33 @@
     } catch (error) { if (id === sequence) state.error = error.message || 'Не удалось загрузить статистику.'; }
     finally { if (id === sequence) { state.loading = false; redraw(); } }
   }
-  async function mark(habit) {
+  function mark(habit, delta) {
     if (state.loading || !state.data || state.data.date !== state.date || !state.data.habits.includes(habit)) return;
     const date = state.date, key = habit.id + '/' + date;
-    if (pending.has(key)) return;
-    pending.add(key); state.error = '';
-    const before = habit.completed; habit.completed = !before;
+    const goal = habit.daily_goal || 1;
+    const before = habit.completed, count = habit.count ?? (before ? 1 : 0);
+    if (count + delta < 0 || count + delta > goal) return;
+    let queue = pending.get(key);
+    if (!queue) { queue = []; pending.set(key, queue); }
+    queue.push(delta); state.error = '';
+    habit.count = count + delta; habit.completed = habit.count >= goal;
     const day = state.data.week.find(item => item.date === date);
-    if (day) day.completed += before ? -1 : 1;
+    if (day && before !== habit.completed) day.completed += habit.completed ? 1 : -1;
     redraw();
+    if (queue.length === 1) void flush(key, queue, habit.id, date, goal);
+  }
+  async function flush(key, queue, id, date, goal) {
     try {
-      await api('/api/miniapp/habits/' + encodeURIComponent(habit.id) + '/marks/' + date, { method: 'PUT', body: { completed: !before } });
-    } catch (error) {
-      if (state.date === date) {
-        habit.completed = before;
-        if (day) day.completed += before ? 1 : -1;
-        state.error = error.message || 'Не удалось сохранить отметку.';
+      while (queue.length) {
+        const delta = queue[0];
+        await api('/api/miniapp/habits/' + encodeURIComponent(id) + '/marks/' + date,
+          { method: 'PUT', body: goal > 1 ? { delta } : { completed: delta > 0 } });
+        queue.shift();
       }
+    } catch (error) {
+      if (state.date === date) state.error = error.message || 'Не удалось сохранить отметку.';
     } finally {
       pending.delete(key);
-      if (state.date === date) redraw();
       if (!pending.size && host?.isConnected) {
         if (state.view === 'stats') void loadStats(); else void load(true);
       }

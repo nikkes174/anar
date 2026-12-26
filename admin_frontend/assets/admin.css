@@ -451,3 +451,7 @@ button:active:not(:disabled) { filter: brightness(.96); }
   .admin-program-filters label:not(.admin-toggle) { flex: 1 1 100%; }
   .admin-program-filters .admin-button { width: 100%; }
 }
+.admin-client-picker { display: grid; gap: 8px; min-width: 0; }
+.admin-material-preview { min-width: 0; }
+.admin-material-preview summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; }
+.admin-material-preview__text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--admin-border, #ddd3e9); border-radius: 12px; }

@@ -144,14 +144,14 @@ class PostgreSQLIntegrationTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.get("/api/miniapp/bootstrap")).status_code, 200)
                 csrf = (await client.get("/api/admin/auth/me")).json()["csrf_token"]
                 headers = {"X-CSRF-Token": csrf}
-                self.assertEqual((await client.patch("/api/admin/settings", json={"clinic_timezone": "Asia/Yekaterinburg"}, headers=headers)).status_code, 200)
-                self.assertEqual((await client.get("/api/admin/auth/me")).json()["timezone"], "Asia/Yekaterinburg")
+                self.assertEqual((await client.patch("/api/admin/settings", json={"clinic_timezone": "Asia/Yekaterinburg"}, headers=headers)).status_code, 400)
+                self.assertEqual((await client.get("/api/admin/auth/me")).json()["timezone"], "Europe/Moscow")
                 response = await client.post("/api/admin/slots/bulk", json={
                     "mode": "single", "dates": ["2047-02-03"], "start": "10:00", "end": "11:00"}, headers=headers)
                 self.assertEqual(response.status_code, 201, response.text)
                 slot_id = response.json()["slots"][0]["id"]
                 starts = await connection.fetchval("SELECT starts_at FROM availability_slots WHERE id=$1", slot_id)
-                self.assertEqual(starts, datetime(2047, 2, 3, 5, tzinfo=timezone.utc))
+                self.assertEqual(starts, datetime(2047, 2, 3, 7, tzinfo=timezone.utc))
                 schedule = await client.get("/api/admin/schedule", params={"from": "2047-02-03", "to": "2047-02-03"})
                 self.assertEqual(schedule.json()["slots"][0]["start"], "10:00")
         finally:

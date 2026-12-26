@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from miniapp.access import grant_order_access
+from miniapp.clinic_time import clinic_tz
 from miniapp.jobs import enqueue_job
-from miniapp.models import (AccessGrant, AppSetting, BackgroundJob, NotificationDelivery, Order, PauseInterval, Program,
+from miniapp.models import (AccessGrant, BackgroundJob, NotificationDelivery, Order, PauseInterval, Program,
                             ProgramPeriod, TaskInstance, TaskTemplate, User)
 
 
@@ -20,12 +21,7 @@ def now_utc() -> datetime:
 
 
 async def clinic_zone(session: AsyncSession, fallback: str) -> ZoneInfo:
-    setting = await session.get(AppSetting, "clinic.timezone")
-    name = setting.setting_value.get("name") if setting and isinstance(setting.setting_value, dict) else None
-    try:
-        return ZoneInfo(name or fallback)
-    except (ZoneInfoNotFoundError, ValueError, TypeError):
-        return ZoneInfo(fallback)
+    return clinic_tz()
 
 
 async def latest_period(session: AsyncSession, program_id: uuid.UUID) -> ProgramPeriod | None:
@@ -213,11 +209,7 @@ async def schedule_ending_reminders(session: AsyncSession, program: Program, zon
     legacy_jobs = []
     legacy_zone = zone
     if legacy:
-        user = await session.get(User, program.client_id)
-        try:
-            legacy_zone = ZoneInfo(user.timezone) if user else zone
-        except (ZoneInfoNotFoundError, ValueError, TypeError):
-            legacy_zone = zone
+        legacy_zone = clinic_tz()
         legacy_jobs = (await session.execute(select(BackgroundJob).outerjoin(NotificationDelivery,
             (NotificationDelivery.job_id == BackgroundJob.id) & (NotificationDelivery.channel == "telegram") &
             NotificationDelivery.admin_telegram_id.is_(None)).where(

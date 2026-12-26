@@ -10,13 +10,13 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Response
 from sqlalchemy import delete, select
 
-from miniapp.admin import ServicePayload, finish_program, update_service
+from miniapp.admin import ServiceCreatePayload, ServicePayload, archive_service, create_service, finish_program, update_service
 from miniapp.booking import CreateOrderPayload, create_order, list_services
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.migrate import apply_migrations
 from miniapp.models import (
-    AccessGrant, AdminUser, AuditLog, BackgroundJob, Order, Program, RateLimit,
+    AccessGrant, AdminUser, BackgroundJob, Order, Program, RateLimit,
     Service, ServiceVersion, User,
 )
 
@@ -57,10 +57,12 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 order_ids = select(Order.id).where(Order.service_id == self.service_id)
                 ids = [str(value) for value in (await session.scalars(order_ids)).all()]
                 await session.execute(delete(BackgroundJob).where(BackgroundJob.payload["order_id"].astext.in_(ids)))
+                from sqlalchemy import text
+                await session.execute(text("DELETE FROM program_history WHERE program_id IN (SELECT id FROM programs WHERE order_id IN (SELECT id FROM orders WHERE service_id=:sid))"), {"sid": self.service_id})
+                await session.execute(text("DELETE FROM order_history WHERE order_id IN (SELECT id FROM orders WHERE service_id=:sid)"), {"sid": self.service_id})
                 await session.execute(delete(Program).where(Program.order_id.in_(order_ids)))
                 await session.execute(delete(AccessGrant).where(AccessGrant.order_id.in_(order_ids)))
                 await session.execute(delete(Order).where(Order.service_id == self.service_id))
-                await session.execute(delete(AuditLog).where(AuditLog.admin_id == self.admin_id))
                 await session.execute(delete(ServiceVersion).where(ServiceVersion.service_id == self.service_id))
                 await session.execute(delete(Service).where(Service.id == self.service_id))
                 await session.execute(delete(User).where(User.id == self.user_id))
@@ -119,11 +121,28 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
             await session.rollback()
         async with self.factory() as session:
             versions = (await session.scalars(select(ServiceVersion.version).where(ServiceVersion.service_id == self.service_id))).all()
-            audit = (await session.scalars(select(AuditLog).where(AuditLog.admin_id == self.admin_id))).all()
             self.assertEqual(versions, [1])
-            self.assertEqual(audit, [])
             service = await session.get(Service, self.service_id)
             self.assertEqual(service.current_version, 1)
+
+    async def test_create_and_archive_preserves_service_version(self):
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            result = await create_service(ServiceCreatePayload(service_type="consultation", title=" New ",
+                description=" Details ", price_cents=12345, consultation_minutes=45,
+                terms_version="test", published=True), admin, session)
+            sid = result["id"]
+            try:
+                await archive_service(sid, admin, session)
+                service = await session.get(Service, sid)
+                version = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == sid))
+                self.assertFalse(service.published)
+                self.assertEqual((version.title, version.description, version.consultation_minutes), ("New", "Details", 45))
+                self.assertNotIn(sid, [s["id"] for s in (await list_services(session=session))["services"]])
+            finally:
+                await session.execute(delete(ServiceVersion).where(ServiceVersion.service_id == sid))
+                await session.execute(delete(Service).where(Service.id == sid))
+                await session.commit()
 
     async def test_explicit_null_clears_capacity_and_omitted_fields_are_preserved(self) -> None:
         async with self.factory() as session:

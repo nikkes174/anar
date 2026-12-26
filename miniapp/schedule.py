@@ -16,7 +16,7 @@ def generate_slot_candidates(payload: dict, zone: ZoneInfo) -> list[dict]:
         end = time.fromisoformat(payload["end"])
         if start.tzinfo or end.tzinfo or start.second or end.second or start.microsecond or end.microsecond or end <= start:
             raise ValueError
-        duration = int(payload["duration_minutes"]) if mode == "series" else None
+        duration = int(60 if payload.get("duration_minutes") is None else payload["duration_minutes"]) if mode == "series" else None
         if duration is not None and not 1 <= duration <= 1440:
             raise ValueError
         days = [date.fromisoformat(day) for day in dates]

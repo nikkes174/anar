@@ -6,7 +6,7 @@ import json
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_client
+from miniapp.clinic_time import CLINIC_TIMEZONE, clinic_tz
 from miniapp.booking_followup import complete_booking_followup
 from miniapp.access import ensure_pending_program, grant_order_access, unfinished_accompaniment_order
 from miniapp.db import get_session
@@ -23,7 +24,6 @@ from miniapp.jobs import enqueue_job
 from miniapp.models import (
     RateLimit,
     AvailabilitySlot,
-    AppSetting,
     BookingReservation,
     ConsentVersion,
     Consultation,
@@ -43,10 +43,7 @@ def _utcnow() -> datetime:
 
 
 def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as error:
-        raise HTTPException(status_code=400, detail="Укажите корректный часовой пояс") from error
+    return clinic_tz()
 
 
 def _local_bounds(day: date, zone: ZoneInfo) -> tuple[datetime, datetime]:
@@ -71,6 +68,19 @@ def _available_slots_query(start: datetime, end: datetime, now: datetime):
         AvailabilitySlot.starts_at > now,
         ~occupied,
     ).order_by(AvailabilitySlot.starts_at)
+
+
+async def _service_duration(session: AsyncSession, service_id: int) -> int:
+    duration = await session.execute(
+        select(ServiceVersion.consultation_minutes)
+        .join(Service, Service.id == ServiceVersion.service_id)
+        .where(Service.id == service_id, Service.service_type == "consultation",
+               Service.published.is_(True), ServiceVersion.published.is_(True),
+               ServiceVersion.version == Service.current_version))
+    row = duration.one_or_none()
+    if row is None:
+        raise HTTPException(404, "Консультация недоступна")
+    return row[0] or 60
 
 
 def _slot_payload(slot: AvailabilitySlot, zone: ZoneInfo) -> dict[str, object]:
@@ -123,6 +133,7 @@ async def list_documents(_user: User = Depends(current_client), session: AsyncSe
 async def availability(
     start_date: date = Query(alias="from"),
     end_date: date = Query(alias="to"),
+    service_id: int | None = Query(default=None, gt=0),
     user: User = Depends(current_client),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, object]:
@@ -131,7 +142,11 @@ async def availability(
     zone = _zone(user.timezone)
     start, _ = _local_bounds(start_date, zone)
     _, end = _local_bounds(end_date, zone)
-    slots = (await session.scalars(_available_slots_query(start, end, _utcnow()))).all()
+    query = _available_slots_query(start, end, _utcnow())
+    if service_id is not None:
+        duration = await _service_duration(session, service_id)
+        query = query.where(AvailabilitySlot.ends_at - AvailabilitySlot.starts_at == timedelta(minutes=duration))
+    slots = (await session.scalars(query)).all()
     counts: dict[str, int] = {}
     for slot in slots:
         local_day = slot.starts_at.astimezone(zone).date().isoformat()
@@ -140,10 +155,15 @@ async def availability(
 
 
 @router.get("/slots")
-async def list_slots(day: date = Query(alias="date"), user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+async def list_slots(day: date = Query(alias="date"), service_id: int | None = Query(default=None, gt=0),
+                     user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     zone = _zone(user.timezone)
     start, end = _local_bounds(day, zone)
-    rows = (await session.scalars(_available_slots_query(start, end, _utcnow()))).all()
+    query = _available_slots_query(start, end, _utcnow())
+    if service_id is not None:
+        duration = await _service_duration(session, service_id)
+        query = query.where(AvailabilitySlot.ends_at - AvailabilitySlot.starts_at == timedelta(minutes=duration))
+    rows = (await session.scalars(query)).all()
     return {"date": day.isoformat(), "timezone": zone.key, "slots": [_slot_payload(slot, zone) for slot in rows]}
 
 
@@ -155,7 +175,7 @@ class ConsentSelection(BaseModel):
 class CreateOrderPayload(BaseModel):
     service_id: int = Field(gt=0)
     slot_id: int | None = Field(default=None, gt=0)
-    timezone: str = Field(min_length=1, max_length=100)
+    timezone: str = Field(default=CLINIC_TIMEZONE, min_length=1, max_length=100)
     age_confirmed: bool
     consents: list[ConsentSelection] = Field(default_factory=list, max_length=20)
     patient_name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -270,6 +290,8 @@ async def create_order(
                     )
                     if slot is None or slot.status != "free" or slot.starts_at <= now:
                         raise HTTPException(status_code=409, detail="Это время больше недоступно. Обновите календарь")
+                    if slot.ends_at - slot.starts_at != timedelta(minutes=version.consultation_minutes or 60):
+                        raise HTTPException(409, "Продолжительность интервала не соответствует услуге")
                     await session.execute(update(BookingReservation).where(
                         BookingReservation.specialist_id == slot.specialist_id,
                         BookingReservation.status == "reserved",

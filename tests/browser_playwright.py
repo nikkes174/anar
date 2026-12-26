@@ -29,7 +29,7 @@ DSN = os.environ.get("MINIAPP_DATABASE_URL", "").replace("postgresql+asyncpg://"
 OUTPUT = Path(os.environ.get("BROWSER_TEST_OUTPUT", "docs/qa/mobile-shell"))
 WIDTHS = (320, 360, 375, 390, 414, 430, 768, 1024, 1440, 1920)
 SECTIONS = ("overview", "schedule", "appointments", "clients", "orders", "consultations", "services",
-            "programs", "materials", "settings", "analytics", "audit")
+            "programs", "materials", "settings", "analytics")
 CLINIC = ZoneInfo("Europe/Moscow")
 
 
@@ -267,15 +267,15 @@ def schedule_flow(page: Page, directory: Path, engine: str) -> None:
         finally:
             route.continue_()
 
-    page.route("**/api/admin/appointments/*", appointment_response)
+    page.route("**/api/admin/consultations/*", appointment_response)
     booked.tap()
-    expect(page.locator("[data-detail-name]")).to_have_text("Тестовый клиент")
+    expect(page.locator("[data-patient-name]")).to_have_text("Тестовый клиент")
     assert observed_loader, "Appointment loading indicator was not shown in the dialog"
     expect(page.locator("[data-appointment-dialog] dna-loader[data-dialog-loader]")).to_have_count(0)
     geometry(page, mobile)
     screenshot(page, directory, "appointment")
     page.locator("[data-close-appointment]").first.tap()
-    page.unroute("**/api/admin/appointments/*", appointment_response)
+    page.unroute("**/api/admin/consultations/*", appointment_response)
     interact(page, "[data-open-add]", touch=mobile)
     expect(page.locator("[data-slot-dialog]")).to_be_visible()
     expect(page.locator("[data-save-slot]")).to_be_enabled()
@@ -361,10 +361,12 @@ def schedule_flow(page: Page, directory: Path, engine: str) -> None:
     expect(page.locator(".calendar-slot--free").filter(has_text="10:00")).to_be_visible()
 
 
-def console_forms(page: Page) -> None:
+def console_forms(page: Page, engine: str) -> None:
     navigate_section(page, "services", mobile=True)
-    consultation = page.locator('[data-service-list] form:has([name="consultation_minutes"])')
-    accompaniment = page.locator('[data-service-list] form:has([name="duration_days"])')
+    consultation = page.locator('[data-service-list] form:not([hidden]):has([name="consultation_minutes"])').filter(
+        has=page.get_by_role("heading", name="Разовая консультация", exact=True))
+    accompaniment = page.locator('[data-service-list] form:not([hidden]):has([name="duration_days"])').filter(
+        has=page.get_by_role("heading", name="Персональное сопровождение", exact=True))
     expect(consultation).to_have_count(1)
     expect(accompaniment).to_have_count(1)
     expect(consultation.locator('[name="duration_days"], [name="capacity"], [name="terms_version"]')).to_have_count(0)
@@ -386,31 +388,53 @@ def console_forms(page: Page) -> None:
     expect(price).to_have_value("1234,56")
     expect(title).to_have_value("Несохранённое название")
     title.fill(original_title)
+    page.get_by_role("button", name="Добавить услугу", exact=True).tap()
+    new_service = page.locator('[data-service-list] form').filter(has=page.get_by_role("heading", name="Новая услуга"))
+    expect(new_service.locator('[name="consultation_minutes"]')).to_have_value("60")
+    service_name = f"Тестовая консультация {engine}"
+    new_service.locator('[name="title"]').fill(service_name)
+    new_service.locator('[name="price_rubles"]').fill("1234,56")
+    new_service.locator('button[type="submit"]').tap()
+    saved_service = page.locator('[data-service-list] form').filter(
+        has=page.get_by_role("heading", name=service_name))
+    expect(saved_service).to_be_visible()
+    saved_service.get_by_role("button", name="Удалить услугу").tap()
+    page.locator('[data-confirm-dialog] [data-confirm-accept]').tap()
+    expect(page.locator('[data-console-notification]')).to_contain_text("Услуга удалена")
+    services = page.request.get(BASE + "/api/admin/services").json()["services"]
+    assert any(s["title"] == service_name and not s["published"] for s in services)
     navigate_section(page, "programs", mobile=True)
     create = page.locator("[data-template-create]")
-    create.locator('[name="title"]').fill("Тестовый шаблон")
+    template_name, edited_template = f"Тестовый шаблон {engine}", f"Изменённый шаблон {engine}"
+    create.locator('[name="title"]').fill(template_name)
     create.locator('button[type="submit"]').tap()
-    edit = page.locator("[data-template-list] form").filter(has=page.get_by_role("heading", name="Тестовый шаблон · v1"))
-    expect(edit.locator('[name="title"]')).to_have_value("Тестовый шаблон")
-    edit.locator('[name="title"]').fill("Изменённый шаблон")
+    edit = page.locator("[data-template-list] form").filter(has=page.get_by_role("heading", name=template_name + " · v1"))
+    expect(edit.locator('[name="title"]')).to_have_value(template_name)
+    edit.locator('[name="title"]').fill(edited_template)
     edit.locator('button[type="submit"]').tap()
-    expect(page.get_by_role("heading", name="Изменённый шаблон · v2")).to_be_visible()
+    expect(page.get_by_role("heading", name=edited_template + " · v2")).to_be_visible()
     navigate_section(page, "materials", mobile=True)
     create = page.locator("[data-material-create]")
-    create.locator('[name="title"]').fill("Тестовый материал")
-    create.locator('[name="content"]').fill("Тест")
+    material_name, edited_material = f"Тестовый материал {engine}", f"Изменённый материал {engine}"
+    create.locator('[name="title"]').fill(material_name)
+    material_text = "Стресс и режим дня:\n\n- Первый пункт.\n- Второй пункт."
+    create.locator('[name="content"]').fill(material_text)
+    create.get_by_text("Предварительный просмотр", exact=True).tap()
+    expect(create.locator(".admin-material-preview__text")).to_have_text(material_text)
     create.locator('button[type="submit"]').tap()
-    edit = page.locator("[data-material-list] form").filter(has=page.get_by_role("heading", name="Тестовый материал"))
-    expect(edit.locator('[name="title"]')).to_have_value("Тестовый материал")
-    edit.locator('[name="title"]').fill("Изменённый материал")
+    edit = page.locator("[data-material-list] form").filter(has=page.get_by_role("heading", name=material_name))
+    expect(edit.locator('[name="title"]')).to_have_value(material_name)
+    edit.locator('[name="title"]').fill(edited_material)
     edit.locator('button[type="submit"]').tap()
-    expect(page.locator("[data-material-list] form").filter(has=page.get_by_role("heading", name="Изменённый материал")).locator('[name="title"]')).to_have_value("Изменённый материал")
+    expect(page.locator("[data-material-list] form").filter(has=page.get_by_role("heading", name=edited_material)).locator('[name="title"]')).to_have_value(edited_material)
+    materials = page.request.get(BASE + "/api/admin/materials").json()["materials"]
+    assert any(m["title"] == edited_material and m["content"] == material_text for m in materials)
     navigate_section(page, "settings", mobile=True)
     zone = page.locator('[data-settings-form] [name="clinic_timezone"]')
-    expect(zone).to_be_visible()
-    zone.fill("Europe/Moscow")
+    expect(zone).to_have_count(0)
     page.locator('[data-settings-form] button[type="submit"]').tap()
     expect(page.locator('[data-console-notification]')).to_contain_text("Настройки сохранены")
+    assert page.request.get(BASE + "/api/admin/settings").json()["clinic_timezone"] == "Europe/Moscow"
 
 
 def browser_without_telegram(page: Page, directory: Path) -> None:
@@ -425,6 +449,9 @@ def browser_without_telegram(page: Page, directory: Path) -> None:
 
 
 def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
+    choose_service = page.get_by_role("button", name="Выбрать услугу", exact=True)
+    if choose_service.is_visible():
+        choose_service.tap() if mobile else choose_service.click()
     interact(page, '[aria-label="Выбрать услугу: Разовая консультация"]', touch=mobile)
     calendar = page.locator(".miniapp-calendar")
     expect(calendar).to_be_visible()
@@ -542,7 +569,7 @@ def admin_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
         strip.get_by_role("button", name=selected_label, exact=True).tap()
     else:
         expect(page.locator(".calendar-week .calendar-day")).to_have_count(7)
-        expect(page.locator(".calendar-slot--booked")).to_be_visible()
+        expect(page.locator(".calendar-slot--booked").filter(has_text="Тестовый клиент")).to_be_visible()
     geometry(page, mobile)
     calendar_screenshot(page, engine, f"admin-week-{width}")
     interact(page, '[data-mode="month"]', touch=mobile)
@@ -630,7 +657,7 @@ def run_engine(browser: Browser, engine: str) -> None:
                     geometry(page, True)
                     screenshot(page, directory, f"admin-{section}")
                 schedule_flow(page, directory, engine)
-                console_forms(page)
+                console_forms(page, engine)
                 browser_without_telegram(page, directory)
                 auth_failure(page)
         finally:

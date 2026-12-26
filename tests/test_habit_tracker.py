@@ -23,7 +23,7 @@ from tests.test_miniapp_core import signed_init_data
 def schedule(kind="daily", start=date(2026, 1, 5), **kwargs):
     return SimpleNamespace(frequency=kind, start_date=start, end_date=kwargs.get("end"),
                            weekdays=kwargs.get("weekdays", []), interval_days=kwargs.get("interval"),
-                           effective_on=kwargs.get("effective", start), revision=kwargs.get("revision", 1))
+                           effective_on=kwargs.get("effective", start), revision=kwargs.get("revision", 1), daily_goal=1)
 
 
 class HabitCalendarTestCase(unittest.TestCase):
@@ -49,7 +49,7 @@ class HabitCalendarTestCase(unittest.TestCase):
     def test_timezone_at_midnight_and_dst(self):
         instant = datetime(2026, 1, 15, 22, 30, tzinfo=timezone.utc)
         self.assertEqual(local_today("Europe/Moscow", instant), date(2026, 1, 16))
-        self.assertEqual(local_today("America/Los_Angeles", instant), date(2026, 1, 15))
+        self.assertEqual(local_today("America/Los_Angeles", instant), date(2026, 1, 16))
         before = datetime(2026, 3, 8, 9, 30, tzinfo=timezone.utc)
         after = datetime(2026, 3, 8, 10, 30, tzinfo=timezone.utc)
         self.assertEqual(local_today("America/Los_Angeles", before), date(2026, 3, 8))
@@ -60,7 +60,7 @@ class HabitCalendarTestCase(unittest.TestCase):
         marks = {self.habit.id: {date(2026, 1, 5): True, date(2026, 1, 7): True,
                                  date(2026, 1, 12): True}}
         result = statistics([self.habit], {self.habit.id: [rule]}, marks, self.today, "all")
-        self.assertEqual(result["summary"], {"scheduled": 6, "completed": 3, "missed": 2,
+        self.assertEqual(result["summary"], {"scheduled": 6, "completed": 3, "missed": 2, "performed": 3, "planned": 5,
                                            "percent": 60, "current_streak": 0, "best_streak": 2})
         self.assertEqual([r["date"] for r in result["habits"][0]["history"]],
                          ["2026-01-05", "2026-01-07", "2026-01-08", "2026-01-12", "2026-01-14", "2026-01-15"])
@@ -162,11 +162,12 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         try:
             admin_ids = await self.connection.fetch("SELECT id FROM admin_users WHERE telegram_user_id = ANY($1::bigint[])", self.tids)
             aids = [row["id"] for row in admin_ids]
-            await self.connection.execute("DELETE FROM audit_log WHERE admin_id = ANY($1::bigint[])", aids)
             await self.connection.execute("DELETE FROM habit_marks WHERE habit_id IN (SELECT id FROM habits WHERE user_id = ANY($1::bigint[]))", self.ids)
             await self.connection.execute("DELETE FROM habit_schedules WHERE habit_id IN (SELECT id FROM habits WHERE user_id = ANY($1::bigint[]))", self.ids)
             await self.connection.execute("DELETE FROM habits WHERE user_id = ANY($1::bigint[])", self.ids)
             await self.connection.execute("DELETE FROM program_periods WHERE program_id IN (SELECT id FROM programs WHERE order_id=ANY($1::uuid[]))", self.orders)
+            await self.connection.execute("DELETE FROM program_history WHERE program_id IN (SELECT id FROM programs WHERE order_id=ANY($1::uuid[]))", self.orders)
+            await self.connection.execute("DELETE FROM order_history WHERE order_id=ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM programs WHERE order_id=ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM access_grants WHERE order_id = ANY($1::uuid[])", self.orders)
             await self.connection.execute("DELETE FROM orders WHERE id = ANY($1::uuid[])", self.orders)
@@ -197,6 +198,26 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         result = (await self.client.get("/api/miniapp/habits")).json()
         self.assertEqual(len(result["habits"]), 4)
         self.assertEqual({h["frequency"]["type"] for h in result["habits"]}, {"daily", "weekdays", "interval", "once"})
+
+    async def test_daily_goal_concurrent_marks_and_history(self):
+        payload = {**self.payload(), "daily_goal": 3}
+        created = await self.client.post("/api/miniapp/habits", json=payload)
+        self.assertEqual(created.status_code, 201, created.text)
+        habit = created.json()["id"]
+        url = f"/api/miniapp/habits/{habit}/marks/2026-01-15"
+        results = await asyncio.gather(*(self.client.put(url, json={"delta": 1}) for _ in range(4)))
+        self.assertEqual(sorted(r.status_code for r in results), [200, 200, 200, 409])
+        self.assertEqual(await self.connection.fetchval("SELECT count FROM habit_marks WHERE habit_id=$1", uuid.UUID(habit)), 3)
+        reduced = await self.client.put(url, json={"delta": -1})
+        self.assertEqual(reduced.json()["count"], 2)
+        self.assertFalse(reduced.json()["completed"])
+        fields = {k: v for k, v in payload.items() if k != "request_id"}
+        fields["daily_goal"] = 5
+        changed = await self.client.patch(f"/api/miniapp/habits/{habit}", json=fields)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual((await self.client.put(url, json={"delta": 1})).json()["daily_goal"], 3)
+        stats = (await self.client.get("/api/miniapp/habits/stats?period=all")).json()
+        self.assertTrue(stats["habits"])
 
     async def test_reused_request_id_with_different_content_is_rejected(self):
         payload = self.payload()
@@ -240,7 +261,7 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post(f"/api/miniapp/habits/{habit}/archive")).status_code, 200)
         result = (await self.client.get("/api/miniapp/habits/stats?period=all")).json()
         histories = {h["id"]: h["history"] for h in result["habits"]}
-        self.assertIn({"date": "2026-01-15", "completed": True}, histories[completed])
+        self.assertTrue(any(r["date"] == "2026-01-15" and r["completed"] for r in histories[completed]))
         self.assertNotIn("2026-01-15", {row["date"] for row in histories[uncompleted]})
 
     async def test_doctor_assignment_marks_access_and_isolation(self):
@@ -288,7 +309,7 @@ class HabitPostgresTestCase(unittest.IsolatedAsyncioTestCase):
         try:
             async with AsyncClient(transport=ASGITransport(app=restarted), base_url="http://test", cookies=self.client.cookies) as client:
                 data = (await client.get("/api/miniapp/habits/stats?period=all")).json()
-                self.assertIn({"date": "2026-01-14", "completed": True}, data["habits"][0]["history"])
+                self.assertTrue(any(r["date"] == "2026-01-14" and r["completed"] for r in data["habits"][0]["history"]))
                 self.assertTrue((await client.get("/api/miniapp/habits")).json()["habits"][0]["archived"])
         finally:
             await restarted.state.engine.dispose()

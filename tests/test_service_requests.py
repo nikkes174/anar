@@ -99,6 +99,7 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 await conn.execute("DELETE FROM program_renewal_requests WHERE program_id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM program_periods WHERE program_id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM pause_intervals WHERE program_id=ANY($1::uuid[])", programs)
+                await conn.execute("DELETE FROM program_history WHERE program_id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM programs WHERE id=ANY($1::uuid[])", programs)
                 await conn.execute("DELETE FROM consultation_history WHERE consultation_id=ANY($1::uuid[])", consultations)
                 await conn.execute("DELETE FROM consultation_change_requests WHERE consultation_id=ANY($1::uuid[])", consultations)
@@ -112,8 +113,8 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 await conn.execute("DELETE FROM refunds WHERE order_id=ANY($1::uuid[])", ids)
                 await conn.execute("DELETE FROM payment_events WHERE payment_attempt_id IN (SELECT id FROM payment_attempts WHERE order_id=ANY($1::uuid[]))", ids)
                 await conn.execute("DELETE FROM payment_attempts WHERE order_id=ANY($1::uuid[])", ids)
+                await conn.execute("DELETE FROM order_history WHERE order_id=ANY($1::uuid[])", ids)
                 await conn.execute("DELETE FROM orders WHERE id=ANY($1::uuid[])", ids)
-                await conn.execute("DELETE FROM audit_log WHERE admin_id=$1", self.admin_id)
                 await conn.execute("DELETE FROM availability_slots WHERE id=ANY($1::bigint[])", self.slot_ids)
                 await conn.execute("DELETE FROM service_versions WHERE service_id=ANY($1::bigint[])", self.services)
                 await conn.execute("DELETE FROM services WHERE id=ANY($1::bigint[])", self.services)
@@ -485,7 +486,7 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Новая запись на консультацию", calls[1].args[1])
             self.assertIn("приватност", calls[1].args[1].lower())
             for call in calls:
-                self.assertIn("Europe/Moscow", call.args[1])
+                self.assertIn("Московское время", call.args[1])
                 self.assertIn(starts.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M"), call.args[1])
             await execute_job(self.factory, bot, self.settings, job)
             self.assertEqual(bot.send_message.await_count, 4)
@@ -500,8 +501,8 @@ class ServiceRequestIntegrationTest(unittest.IsolatedAsyncioTestCase):
             bot.send_message = AsyncMock(return_value=Mock(message_id=44))
             await execute_job(self.factory, bot, self.settings, job)
             for call in bot.send_message.await_args_list:
-                self.assertIn("Asia/Tokyo", call.args[1])
-                self.assertIn(starts.astimezone(ZoneInfo("Asia/Tokyo")).strftime("%H:%M"), call.args[1])
+                self.assertIn("Московское время", call.args[1])
+                self.assertIn(starts.astimezone(ZoneInfo("Europe/Moscow")).strftime("%H:%M"), call.args[1])
         finally:
             async with self.factory() as session:
                 setting = await session.get(AppSetting, "clinic.timezone")

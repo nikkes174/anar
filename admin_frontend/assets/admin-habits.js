@@ -44,7 +44,7 @@
       select.value = selected; select.addEventListener('change', () => { onChange(select.value); render(host, state); });
       wrapper.append(select); filters.append(wrapper);
     }
-    filter('Источник', [['all','Все'], ['self','Моя привычка'], ['doctor','Назначено врачом']], state.source, value => { state.source = value; });
+    filter('Источник', [['all','Все'], ['self','Моя привычка'], ['doctor','Назначено специалистом']], state.source, value => { state.source = value; });
     filter('Статус', [['active','Активные'], ['scheduled','Запланированные'], ['completed','Завершённые'],
       ['archived','Архив'], ['all','Все']], state.status, value => { state.status = value; });
     host.append(filters);
@@ -56,7 +56,8 @@
       const symbol = el('span', 'habit-card__icon'); symbol.append(icon(habit.icon));
       const info = el('div', 'habit-card__info');
       info.append(el('strong', '', habit.name), el('span', '', frequencyLabel(habit.frequency)),
-        el('span', '', habit.source === 'doctor' ? 'Назначено врачом' : 'Моя привычка'));
+        el('span', '', habit.source === 'doctor' ? 'Назначено специалистом' : 'Моя привычка'));
+      if ((habit.daily_goal || 1) > 1) info.append(el('span', '', 'Сегодня: ' + (habit.count || 0) + ' из ' + habit.daily_goal));
       if (habit.archived) info.append(el('span', '', 'В архиве'));
       else if (habit.status === 'scheduled') info.append(el('span', '', 'Запланирована'));
       else if (habit.status === 'completed') info.append(el('span', '', 'Завершена'));
@@ -129,7 +130,7 @@
   }
   function fillSummary(info, client) {
     info.replaceChildren(el('strong', '', client.name),
-      el('span', '', 'Активных: ' + client.active_count + ' · Назначено врачом: ' + client.doctor_count),
+      el('span', '', 'Активных: ' + client.active_count + ' · Назначено специалистом: ' + client.doctor_count),
       el('span', '', 'За 7 дней: ' + client.progress_7 + '% · За 30 дней: ' + client.progress_30 + '%'));
   }
   function summaryChanged(id) {

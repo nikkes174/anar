@@ -22,6 +22,12 @@
       times.set(root, window.AdminUI.bindTimePicker(root, time => {
         if (!value) return;
         value[key] = time;
+        if (!value.editing && key === "end") value.endTouched = true;
+        if (!value.editing && key === "start" && !value.endTouched && timeText(time)) {
+          const end = minutes(time) + Number(value.duration || 60);
+          value.end = parts(end < 1440 ? clock(end) : "");
+          renderTimes();
+        }
         changed();
       }));
     }
@@ -116,7 +122,7 @@
       if (state.slotFormSubmitting) return;
       value = state.slotForm = {
         editing: slot, dates: slot ? [slot.date] : initialDate ? [initialDate] : [], start: parts(slot?.start), end: parts(slot?.end),
-        mode: "single", duration: "60", available: slot ? slot.is_available : true
+        mode: slot ? "single" : "series", duration: "60", endTouched: Boolean(slot), available: slot ? slot.is_available : true
       };
       $("[data-slot-title]").textContent = slot ? `${slot.start}–${slot.end}` : "Добавить время";
       $("[data-slot-eyebrow]").textContent = slot ? "УПРАВЛЕНИЕ ИНТЕРВАЛОМ" : "НОВОЕ РАСПИСАНИЕ";

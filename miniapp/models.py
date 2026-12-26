@@ -44,6 +44,7 @@ class HabitSchedule(Base):
     frequency: Mapped[str] = mapped_column(Text, nullable=False)
     weekdays: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False, default=list)
     interval_days: Mapped[int | None] = mapped_column(Integer)
+    daily_goal: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -55,6 +56,7 @@ class HabitMark(Base):
     habit_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("habits.id", ondelete="RESTRICT"), primary_key=True)
     day: Mapped[date] = mapped_column(Date, primary_key=True)
     completed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -590,14 +592,23 @@ class AppSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
-class AuditLog(Base):
-    __tablename__ = "audit_log"
-    __table_args__ = (Index("idx_audit_log_created", "created_at"),)
+class ProgramHistory(Base):
+    __tablename__ = "program_history"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
-    admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"))
-    action: Mapped[str] = mapped_column(Text, nullable=False)
-    object_type: Mapped[str] = mapped_column(Text, nullable=False)
-    object_id: Mapped[str] = mapped_column(Text, nullable=False)
-    before_after: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    program_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("programs.id", ondelete="RESTRICT"), nullable=False)
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OrderHistory(Base):
+    __tablename__ = "order_history"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="RESTRICT"), nullable=False)
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    actor_admin_id: Mapped[int | None] = mapped_column(ForeignKey("admin_users.id", ondelete="SET NULL"))
+    detail: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

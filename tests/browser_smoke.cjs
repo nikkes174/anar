@@ -277,7 +277,7 @@ const initData = new URLSearchParams(fields).toString();
         await mobileNav('[data-view-link="appointments"]');
         await waitFor(`!document.querySelector('[data-view="appointments"]').hidden`);
         await screenshot('appointments-390');
-        for (const name of ['clients','orders','consultations','services','programs','materials','settings','analytics','audit']) {
+        for (const name of ['clients','orders','consultations','services','programs','materials','settings','analytics']) {
           await mobileNav(`[data-console-view="${name}"]`);
           await waitFor(`!document.querySelector('[data-view="${name}"]').hidden`);
           await check(name);
@@ -427,8 +427,9 @@ const initData = new URLSearchParams(fields).toString();
         const updatedMaterial = await evaluate(`fetch('/api/admin/materials').then(r=>r.json()).then(x=>(x.materials||[]).some(m=>m.title==='Изменённый материал'))`);
         if (!updatedMaterial) throw Error('Edited material was not visible after reloading materials API');
         await mobileNav('[data-console-view="settings"]');
-        await waitFor(`!!document.querySelector('[data-settings-form] [name="clinic_timezone"]')`);
-        await fill('[data-settings-form] [name="clinic_timezone"]', 'Europe/Moscow'); await submit('[data-settings-form]');
+        await waitFor(`!!document.querySelector('[data-settings-form] [name="contact_phone"]')`);
+        if (await evaluate(`!!document.querySelector('[data-settings-form] [name="clinic_timezone"]')`)) throw Error('Timezone must be fixed');
+        await submit('[data-settings-form]');
         await waitFor(`fetch('/api/admin/settings').then(r=>r.json()).then(x=>x.clinic_timezone === 'Europe/Moscow')`);
         await evaluate(`localStorage.setItem('qa-platform','android')`);
         await navigate('/miniapp/');

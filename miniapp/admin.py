@@ -3,10 +3,11 @@ from __future__ import annotations
 import uuid
 import hashlib
 import re
+from typing import Literal
 from pathlib import Path
 from datetime import date, datetime, time, timedelta, timezone
 from datetime import date as Date
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -19,11 +20,11 @@ from miniapp.auth import current_admin, require_admin_csrf
 from miniapp.accompaniment_access import paid_program_condition, paid_programs
 from miniapp.db import get_session
 from miniapp.config import CoreSettings
+from miniapp.clinic_time import CLINIC_TIMEZONE, clinic_tz
 from miniapp.models import (
     AccessGrant,
     AppSetting,
     AdminUser,
-    AuditLog,
     BackgroundJob,
     AvailabilitySlot,
     BookingReservation,
@@ -34,10 +35,12 @@ from miniapp.models import (
     ConsentVersion,
     NotificationDelivery,
     Order,
+    OrderHistory,
     PaymentAttempt,
     PaymentEvent,
     PauseInterval,
     Program,
+    ProgramHistory,
     ProgramPeriod,
     Refund,
     Resource,
@@ -69,19 +72,20 @@ def _owner(admin: AdminUser) -> AdminUser:
 
 
 def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as error:
-        raise HTTPException(status_code=400, detail="Некорректный часовой пояс") from error
+    return clinic_tz()
 
 
 async def _clinic_zone(session: AsyncSession, request: Request) -> ZoneInfo:
-    setting = await session.get(AppSetting, "clinic.timezone")
-    return _zone(str(setting.setting_value.get("name")) if setting else request.app.state.settings.clinic_timezone)
+    return clinic_tz()
 
 
-def _audit(session: AsyncSession, admin: AdminUser, action: str, object_type: str, object_id: str, detail: dict | None = None) -> None:
-    session.add(AuditLog(admin_id=admin.id, action=action, object_type=object_type, object_id=object_id, before_after=detail or {}))
+async def _check_consultation_duration(session: AsyncSession, order: Order, slot: AvailabilitySlot) -> None:
+    minutes = await session.scalar(select(ServiceVersion.consultation_minutes).where(
+        ServiceVersion.service_id == order.service_id, ServiceVersion.version == order.service_version))
+    if slot.ends_at - slot.starts_at != timedelta(minutes=minutes or 60):
+        raise HTTPException(409, "Продолжительность интервала не соответствует услуге")
+
+
 
 
 def _order_data(order: Order) -> dict[str, object]:
@@ -206,11 +210,15 @@ class ServicePayload(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(max_length=10000)
     price_cents: int = Field(ge=0, le=100_000_000)
-    terms_version: str = Field(min_length=1, max_length=100)
+    terms_version: str | None = Field(default=None, min_length=1, max_length=100)
     duration_days: int | None = Field(default=None, ge=1, le=365)
     consultation_minutes: int | None = Field(default=None, ge=15, le=240)
     capacity: int | None = Field(default=None, ge=1, le=5000)
     published: bool
+
+
+class ServiceCreatePayload(ServicePayload):
+    service_type: Literal["consultation", "accompaniment"]
 
 
 class ProgramReviewPayload(BaseModel):
@@ -282,8 +290,7 @@ class MoveConsultationPayload(BaseModel):
 async def dashboard(request: Request, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     now = _utcnow()
-    timezone_setting = await session.get(AppSetting, "clinic.timezone")
-    zone = _zone(str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone)
+    zone = clinic_tz()
     today = now.astimezone(zone).date()
     today_start = datetime.combine(today, time.min, tzinfo=zone).astimezone(timezone.utc)
     today_end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
@@ -323,7 +330,7 @@ async def clients(q: str = Query(default="", max_length=100), limit: int = Query
     query = select(User)
     if q.strip():
         term = f"%{q.strip()}%"
-        query = query.where(or_(User.first_name.ilike(term), User.last_name.ilike(term), User.username.ilike(term), User.telegram_user_id.cast(str).ilike(term)))
+        query = query.where(or_(func.concat_ws(" ", User.first_name, User.last_name).ilike(term), User.username.ilike(term)))
     rows = (await session.scalars(query.order_by(User.created_at.desc()).offset(offset).limit(limit))).all()
     return {"clients": [{"id": row.id, "telegram_user_id": row.telegram_user_id, "username": row.username,
                          "first_name": row.first_name, "last_name": row.last_name, "created_at": row.created_at.isoformat()} for row in rows]}
@@ -363,7 +370,7 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     program_ids = [program.id for program in programs]
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at))).all() if program_ids else []
     return {"client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
-                        "last_name": user.last_name, "timezone": user.timezone, "notifications_enabled": user.notifications_enabled},
+                        "last_name": user.last_name, "timezone": CLINIC_TIMEZONE, "notifications_enabled": user.notifications_enabled},
             "orders": [{**_order_data(order), "service_name": versions.get((order.service_id, order.service_version))} for order in orders],
             "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat() if reservation else None,
                                "ends_at": reservation.ends_at.isoformat() if reservation else None, "patient_name": _patient_name(item, user), "contact_phone": item.contact_phone}
@@ -376,16 +383,19 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
 @router.get("/orders")
 async def orders(status: str | None = Query(default=None, max_length=40), q: str = Query(default="", max_length=100), limit: int = Query(default=50, ge=1, le=100), offset: int = Query(default=0, ge=0), admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    query = select(Order)
+    query = (select(Order, User, ServiceVersion).outerjoin(User, User.id == Order.client_id)
+        .join(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version)))
     if status:
         query = query.where(or_(Order.request_status == status, Order.service_state == status))
     if q:
-        try:
-            query = query.where(Order.id == uuid.UUID(q))
-        except ValueError:
-            query = query.join(User, User.id == Order.client_id).where(or_(User.username.ilike(f"%{q}%"), User.first_name.ilike(f"%{q}%"), User.last_name.ilike(f"%{q}%")))
-    rows = (await session.scalars(query.order_by(Order.created_at.desc()).offset(offset).limit(limit))).all()
-    return {"orders": [_order_data(order) for order in rows]}
+        term = f"%{q.strip()}%"
+        query = query.where(or_(User.username.ilike(term), func.concat_ws(" ", User.first_name, User.last_name).ilike(term),
+            select(Consultation.id).where(Consultation.order_id == Order.id, Consultation.patient_name.ilike(term)).exists()))
+    rows = (await session.execute(query.order_by(Order.created_at.desc()).offset(offset).limit(limit))).all()
+    return {"orders": [{**_order_data(order), "client_name": " ".join(filter(None, (user.first_name, user.last_name))) if user else None,
+        "client_username": user.username if user else None, "service_name": version.title,
+        "consultation_minutes": version.consultation_minutes or 60,
+        "created_at": order.created_at.isoformat()} for order, user, version in rows]}
 
 
 @router.post("/orders", status_code=201)
@@ -425,7 +435,8 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
     await grant_order_access(session, order, "cabinet")
     if service.service_type == "accompaniment":
         await ensure_pending_program(session, order)
-    _audit(session, admin, "order.manual_create", "order", str(order.id), {"client_id": client.id, "service_id": service.id})
+    session.add(OrderHistory(order_id=order.id, event_type="order.manual_create", actor_admin_id=admin.id,
+                             detail={"client_id": client.id, "service_id": service.id}))
     await session.commit()
     return _order_data(order)
 
@@ -470,7 +481,8 @@ async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, 
     order.request_status = payload.status
     order.assigned_admin_id = admin.id
     order.updated_at = _utcnow()
-    _audit(session, admin, "order.status", "order", str(order.id), {"from": before, "to": payload.status})
+    session.add(OrderHistory(order_id=order.id, event_type="order.status", actor_admin_id=admin.id,
+                             detail={"from": before, "to": payload.status}))
     await session.commit()
     return _order_data(order)
 
@@ -480,8 +492,7 @@ async def schedule(request: Request, start: date = Query(alias="from"), end: dat
     _owner(admin)
     if end < start or (end - start).days > 62:
         raise HTTPException(status_code=400, detail="Диапазон должен быть не больше 63 дней")
-    timezone_setting = await session.get(AppSetting, "clinic.timezone")
-    zone = _zone(timezone_name or (str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone))
+    zone = clinic_tz()
     start_utc = datetime.combine(start, time.min, tzinfo=zone).astimezone(timezone.utc)
     end_utc = datetime.combine(end + timedelta(days=1), time.min, tzinfo=zone).astimezone(timezone.utc)
     rows = (await session.execute(select(AvailabilitySlot, BookingReservation, Consultation, User)
@@ -525,6 +536,7 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update())
     if slot is None or slot.status != "free" or slot.starts_at <= _utcnow():
         raise HTTPException(status_code=409, detail="Свободное время не найдено")
+    await _check_consultation_duration(session, order, slot)
     consultation = await session.scalar(select(Consultation).where(Consultation.order_id == order.id).with_for_update())
     old_reservation_id = consultation.reservation_id if consultation is not None else None
     await session.execute(update(BookingReservation).where(
@@ -588,7 +600,8 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
                 run_at=run_at,
                 idempotency_key=f"consultation-reminder:{consultation.id}:{reservation.id}:{hours_before}",
             )
-    _audit(session, admin, "consultation.schedule", "order", str(order.id), {"slot_id": slot.id})
+    session.add(OrderHistory(order_id=order.id, event_type="consultation.schedule", actor_admin_id=admin.id,
+                             detail={"slot_id": slot.id}))
     await session.commit()
     return {"order_id": str(order.id), "consultation_id": str(consultation.id), "reservation_id": str(reservation.id), "status": "scheduled"}
 
@@ -656,8 +669,7 @@ async def legacy_admin_appointments(request: Request, page: int = Query(default=
                                     end: date | None = Query(default=None, alias="to"), admin: AdminUser = Depends(current_admin),
                                     session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    timezone_setting = await session.get(AppSetting, "clinic.timezone")
-    zone = _zone(str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone)
+    zone = clinic_tz()
     query = select(Consultation, BookingReservation, User).outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id).outerjoin(User, User.id == Consultation.client_id)
     now = _utcnow()
     if period == "upcoming":
@@ -724,7 +736,6 @@ async def reject_consultation_change_request(change_request_id: uuid.UUID, paylo
     change.status = payload.status
     change.reviewed_by_admin_id = admin.id
     change.reviewed_at = _utcnow()
-    _audit(session, admin, "consultation.change_request.rejected", "consultation_change_request", str(change.id), {"request_type": change.request_type})
     await session.commit()
     return {"id": str(change.id), "status": change.status}
 
@@ -740,7 +751,6 @@ async def legacy_admin_cancel(consultation_id: uuid.UUID, payload: dict, admin: 
     if item is None or item.status not in {"scheduled", "moved"}:
         raise HTTPException(status_code=409, detail="Запись уже отменена или изменена")
     await _cancel_consultation(session, item, admin, reopen_slot=reopen)
-    _audit(session, admin, "consultation.cancel", "consultation", str(item.id), {"reopen_slot": reopen})
     await session.commit()
     return {"id": str(item.id), "status": item.status}
 
@@ -762,7 +772,6 @@ async def update_consultation_status(consultation_id: uuid.UUID, payload: Consul
             if order:
                 order.service_state, order.updated_at = payload.status, _utcnow()
         session.add(ConsultationHistory(consultation_id=item.id, actor_admin_id=admin.id, action=payload.status, old_reservation_id=old_reservation_id))
-    _audit(session, admin, "consultation.status", "consultation", str(item.id), {"status": payload.status})
     await session.commit()
     return {"id": str(item.id), "status": item.status}
 
@@ -777,6 +786,10 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
     slot = await session.scalar(select(AvailabilitySlot).where(AvailabilitySlot.id == payload.slot_id).with_for_update())
     if slot is None or slot.status != "free" or slot.starts_at <= _utcnow():
         raise HTTPException(status_code=409, detail="Новое время недоступно")
+    if item.order_id:
+        order = await session.get(Order, item.order_id)
+        if order:
+            await _check_consultation_duration(session, order, slot)
     await session.execute(update(BookingReservation).where(
         BookingReservation.specialist_id == slot.specialist_id,
         BookingReservation.status == "reserved",
@@ -823,7 +836,6 @@ async def move_consultation(consultation_id: uuid.UUID, payload: MoveConsultatio
         if order:
             order.service_state = "scheduled"
             order.updated_at = _utcnow()
-    _audit(session, admin, "consultation.move", "consultation", str(item.id), {"old_reservation_id": str(old_id) if old_id else None, "new_reservation_id": str(new_reservation.id)})
     await session.commit()
     return {"id": str(item.id), "reservation_id": str(new_reservation.id), "starts_at": new_reservation.starts_at.isoformat(), "status": item.status}
 
@@ -843,7 +855,6 @@ async def create_slot(payload: SlotPayload, admin: AdminUser = Depends(require_a
         raise HTTPException(status_code=409, detail="Время пересекается с существующим интервалом")
     slot = AvailabilitySlot(specialist_id=payload.specialist_id, starts_at=starts, ends_at=ends, status=payload.status, created_by_admin_id=admin.id)
     session.add(slot)
-    _audit(session, admin, "schedule.slot.create", "availability_slot", "new", {"starts_at": starts.isoformat(), "ends_at": ends.isoformat(), "status": payload.status})
     try:
         await session.commit()
     except IntegrityError as error:
@@ -877,9 +888,7 @@ async def create_slots_bulk(payload: dict, request: Request, admin: AdminUser = 
             slot = AvailabilitySlot(specialist_id=1, starts_at=starts, ends_at=ends, status="free", created_by_admin_id=admin.id)
             session.add(slot)
             created.append((slot, candidate))
-        for slot, candidate in created:
-            await session.flush()
-            _audit(session, admin, "schedule.slot.create", "availability_slot", str(slot.id), {"starts_at": slot.starts_at.isoformat(), "ends_at": slot.ends_at.isoformat()})
+        await session.flush()
         await session.commit()
     except IntegrityError as error:
         await session.rollback()
@@ -924,10 +933,8 @@ async def update_slot(slot_id: int, payload: SlotStatusPayload, request: Request
     status = payload.status if payload.status is not None else ("free" if payload.is_available is True else "closed" if payload.is_available is False else slot.status)
     if active and status == "closed":
         raise HTTPException(status_code=409, detail="Зарезервированный или занятый интервал нельзя закрыть")
-    before = slot.status
     slot.status = status
     slot.updated_at = _utcnow()
-    _audit(session, admin, "schedule.slot.update", "availability_slot", str(slot.id), {"from": before, "to": status})
     await session.commit()
     return {"id": slot.id, "status": slot.status, "is_available": slot.status == "free"}
 
@@ -942,7 +949,6 @@ async def delete_slot(slot_id: int, admin: AdminUser = Depends(require_admin_csr
     historic = await session.scalar(select(BookingReservation.id).where(BookingReservation.slot_id == slot.id).limit(1))
     if historic:
         raise HTTPException(status_code=409, detail="Интервал с историей записей нельзя удалить")
-    _audit(session, admin, "schedule.slot.delete", "availability_slot", str(slot.id), {"starts_at": slot.starts_at.isoformat(), "ends_at": slot.ends_at.isoformat()})
     await session.delete(slot)
     await session.commit()
 
@@ -956,12 +962,46 @@ async def admin_services(admin: AdminUser = Depends(current_admin), session: Asy
                           "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity, "published": service.published and version.published} for service, version in rows]}
 
 
+@router.post("/services", status_code=201)
+async def create_service(payload: ServiceCreatePayload, admin: AdminUser = Depends(require_admin_csrf),
+                         session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    if not payload.title.strip():
+        raise HTTPException(400, "Введите название услуги")
+    service = Service(slug=f"{payload.service_type}-{uuid.uuid4().hex}", service_type=payload.service_type,
+                      current_version=1, published=payload.published)
+    session.add(service)
+    await session.flush()
+    consultation = payload.service_type == "consultation"
+    version = ServiceVersion(service_id=service.id, version=1, title=payload.title.strip(),
+        description=payload.description.strip(), price_cents=payload.price_cents, currency="RUB",
+        terms_version=f"service-{uuid.uuid4().hex}",
+        consultation_minutes=(payload.consultation_minutes or 60) if consultation else None,
+        duration_days=None if consultation else (payload.duration_days or 30),
+        capacity=None if consultation else payload.capacity, published=payload.published)
+    session.add(version)
+    await session.commit()
+    return {"id": service.id, "version": 1, "title": version.title, "published": version.published}
+
+
+@router.delete("/services/{service_id}", status_code=204)
+async def archive_service(service_id: int, admin: AdminUser = Depends(require_admin_csrf),
+                          session: AsyncSession = Depends(get_session)) -> None:
+    _owner(admin)
+    service = await session.scalar(select(Service).where(Service.id == service_id).with_for_update())
+    if service is None:
+        raise HTTPException(404, "Услуга не найдена")
+    service.published = False
+    service.updated_at = _utcnow()
+    await session.commit()
+
+
 @router.get("/settings")
 async def admin_settings(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
     rows = (await session.scalars(select(AppSetting))).all()
     values = {item.setting_key: item.setting_value for item in rows}
-    return {"clinic_timezone": values.get("clinic.timezone", {}).get("name", "Europe/Moscow"),
+    return {"clinic_timezone": CLINIC_TIMEZONE,
             "clinic_contacts": values.get("clinic.contacts", {}),
             "notification_templates": values.get("notification.templates", {})}
 
@@ -969,8 +1009,8 @@ async def admin_settings(admin: AdminUser = Depends(current_admin), session: Asy
 @router.patch("/settings")
 async def update_settings(payload: SettingsPayload, admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    if payload.clinic_timezone:
-        _zone(payload.clinic_timezone)
+    if payload.clinic_timezone is not None and payload.clinic_timezone != CLINIC_TIMEZONE:
+        raise HTTPException(400, "Часовой пояс фиксирован")
     allowed_contacts = {"phone", "email", "website"}
     if payload.clinic_contacts is not None:
         if set(payload.clinic_contacts) - allowed_contacts or any(not isinstance(value, str) or len(value) > 500 for value in payload.clinic_contacts.values()):
@@ -983,8 +1023,6 @@ async def update_settings(payload: SettingsPayload, admin: AdminUser = Depends(r
         if set(payload.notification_templates) - allowed_templates or any(not isinstance(value, str) or len(value) > 500 for value in payload.notification_templates.values()):
             raise HTTPException(status_code=400, detail="Некорректные шаблоны уведомлений")
     updates: dict[str, dict[str, object]] = {}
-    if payload.clinic_timezone is not None:
-        updates["clinic.timezone"] = {"name": payload.clinic_timezone}
     if payload.clinic_contacts is not None:
         updates["clinic.contacts"] = {key: value.strip() for key, value in payload.clinic_contacts.items()}
     if payload.notification_templates is not None:
@@ -997,7 +1035,6 @@ async def update_settings(payload: SettingsPayload, admin: AdminUser = Depends(r
             item.setting_value = value
             item.updated_by_admin_id = admin.id
             item.updated_at = _utcnow()
-    _audit(session, admin, "settings.update", "app_settings", ",".join(updates))
     await session.commit()
     return {"updated": list(updates)}
 
@@ -1011,20 +1048,20 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     current = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == service.id, ServiceVersion.version == service.current_version))
     if current is None:
         raise HTTPException(status_code=409, detail="Текущая версия услуги отсутствует")
-    if payload.terms_version != current.terms_version:
+    if payload.terms_version is not None and payload.terms_version != current.terms_version:
         raise HTTPException(status_code=409, detail="Условия услуги изменились. Обновите карточку и повторите сохранение")
+    if not payload.title.strip():
+        raise HTTPException(400, "Введите название услуги")
     fields = payload.model_fields_set
     version = ServiceVersion(service_id=service.id, version=service.current_version + 1, title=payload.title.strip(), description=payload.description.strip(),
                              price_cents=payload.price_cents, currency="RUB", terms_version=current.terms_version,
                              duration_days=payload.duration_days if "duration_days" in fields else current.duration_days,
                              consultation_minutes=payload.consultation_minutes if "consultation_minutes" in fields else current.consultation_minutes,
                              capacity=payload.capacity if "capacity" in fields else current.capacity, published=payload.published)
-    before = {"version": current.version, "price_cents": current.price_cents, "published": current.published}
     service.current_version = version.version
     service.published = payload.published
     service.updated_at = _utcnow()
     session.add(version)
-    _audit(session, admin, "service.version.create", "service", str(service.id), {"before": before, "version": version.version, "price_cents": version.price_cents, "published": version.published})
     await session.commit()
     return {"id": service.id, "version": version.version, "title": version.title, "price_cents": version.price_cents, "published": version.published}
 
@@ -1042,10 +1079,8 @@ async def update_program_review(program_id: uuid.UUID, payload: ProgramReviewPay
     program.next_review_at = payload.next_review_at.astimezone(timezone.utc) if payload.next_review_at else None
     program.updated_at = _utcnow()
     reviewed_at = _utcnow()
-    _audit(session, admin, "program.review", "program", str(program.id), {
-        "reviewed_at": reviewed_at.isoformat(), "previous_next_review_at": previous,
-        "next_review_at": program.next_review_at.isoformat() if program.next_review_at else None,
-    })
+    session.add(ProgramHistory(program_id=program.id, event_type="program.review", actor_admin_id=admin.id,
+        detail={"before": previous, "after": program.next_review_at.isoformat() if program.next_review_at else None}))
     await session.commit()
     return {"id": str(program.id), "reviewed_at": reviewed_at.isoformat(),
             "next_review_at": program.next_review_at.isoformat() if program.next_review_at else None}
@@ -1063,7 +1098,6 @@ async def create_task_template(payload: TaskTemplatePayload, admin: AdminUser = 
     _owner(admin)
     item = TaskTemplate(title=payload.title.strip(), description=payload.description.strip(), due_offset_days=payload.due_offset_days, recurrence_days=payload.recurrence_days, active=payload.active)
     session.add(item)
-    _audit(session, admin, "task_template.create", "task_template", "new", {"title": item.title})
     await session.commit()
     return {"id": str(item.id), "version": item.version}
 
@@ -1081,7 +1115,6 @@ async def update_task_template(template_id: uuid.UUID, payload: TaskTemplatePayl
     item.active = payload.active
     item.version += 1
     item.updated_at = _utcnow()
-    _audit(session, admin, "task_template.version", "task_template", str(item.id), {"version": item.version})
     await session.commit()
     return {"id": str(item.id), "version": item.version}
 
@@ -1102,7 +1135,6 @@ async def create_program_task(program_id: uuid.UUID, payload: TaskPayload, reque
                         title=payload.title.strip(), description=payload.description.strip(), due_at=payload.due_at.astimezone(timezone.utc), status="pending")
     session.add(task)
     await _enqueue_task_reminder(session, task, suffix="24h")
-    _audit(session, admin, "task.create", "task", "new", {"program_id": str(program.id), "due_at": task.due_at.isoformat()})
     await session.commit()
     return {"id": str(task.id), "status": task.status}
 
@@ -1164,7 +1196,6 @@ async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayloa
     task.updated_at = _utcnow()
     if changed_status:
         session.add(TaskEvent(task_instance_id=task.id, actor_admin_id=admin.id, status=task.status))
-    _audit(session, admin, "task.update", "task", str(task.id), {"before": before, "after": {"title": task.title, "due_at": task.due_at.isoformat(), "status": task.status}})
     await session.commit()
     return {"id": str(task.id), "title": task.title, "description": task.description, "due_at": task.due_at.isoformat(), "status": task.status}
 
@@ -1189,9 +1220,10 @@ async def create_material(payload: ResourcePayload, admin: AdminUser = Depends(r
     _owner(admin)
     if payload.resource_type == "pdf" and payload.published and not payload.private_storage_key:
         raise HTTPException(status_code=400, detail="Сначала загрузите PDF, затем публикуйте материал")
-    item = Resource(title=payload.title.strip(), resource_type=payload.resource_type, content=payload.content.strip(), private_storage_key=payload.private_storage_key, published=payload.published)
+    item = Resource(title=payload.title.strip(), resource_type=payload.resource_type,
+        content=payload.content if payload.resource_type == "text" else payload.content.strip(),
+        private_storage_key=payload.private_storage_key, published=payload.published)
     session.add(item)
-    _audit(session, admin, "material.create", "resource", "new", {"type": item.resource_type, "published": item.published})
     await session.commit()
     return {"id": str(item.id), "version": item.version}
 
@@ -1223,13 +1255,11 @@ async def upload_material_file(resource_id: uuid.UUID, request: Request, admin: 
     temporary = root / f".{name}.tmp"
     temporary.write_bytes(data)
     temporary.replace(target)
-    previous = item.private_storage_key
     item.private_storage_key = name
     if publish is not None:
         item.published = publish
     item.version += 1
     item.updated_at = _utcnow()
-    _audit(session, admin, "material.file.upload", "resource", str(item.id), {"version": item.version, "replaced": bool(previous)})
     await session.commit()
     return {"id": str(item.id), "version": item.version, "uploaded": True}
 
@@ -1244,12 +1274,11 @@ async def update_material(resource_id: uuid.UUID, payload: ResourcePayload, admi
         raise HTTPException(status_code=400, detail="Сначала загрузите PDF, затем публикуйте материал")
     item.title = payload.title.strip()
     item.resource_type = payload.resource_type
-    item.content = payload.content.strip()
+    item.content = payload.content if payload.resource_type == "text" else payload.content.strip()
     item.private_storage_key = payload.private_storage_key
     item.published = payload.published
     item.version += 1
     item.updated_at = _utcnow()
-    _audit(session, admin, "material.version", "resource", str(item.id), {"version": item.version, "published": item.published})
     await session.commit()
     return {"id": str(item.id), "version": item.version, "published": item.published}
 
@@ -1274,7 +1303,6 @@ async def assign_material(resource_id: uuid.UUID, client_id: int, order_id: uuid
         return {"id": str(existing.id), "reused": True}
     assignment = ResourceAssignment(resource_id=resource_id, client_id=client_id, order_id=order_id)
     session.add(assignment)
-    _audit(session, admin, "material.assign", "resource_assignment", "new", {"resource_id": str(resource_id), "client_id": client_id, "order_id": str(order_id)})
     await session.commit()
     return {"id": str(assignment.id), "reused": False}
 
@@ -1295,7 +1323,6 @@ async def create_document(payload: DocumentPayload, admin: AdminUser = Depends(r
         await session.execute(ConsentVersion.__table__.update().where(ConsentVersion.document_key == payload.document_key).values(published=False))
     item = ConsentVersion(document_key=payload.document_key, version=payload.version, title=payload.title, url=payload.url, published=payload.published)
     session.add(item)
-    _audit(session, admin, "consent.version.create", "consent_version", "new", {"key": payload.document_key, "version": payload.version, "published": payload.published})
     try:
         await session.commit()
     except IntegrityError as error:
@@ -1304,12 +1331,6 @@ async def create_document(payload: DocumentPayload, admin: AdminUser = Depends(r
     return {"id": item.id, "key": item.document_key, "version": item.version}
 
 
-@router.get("/audit-log")
-async def audit_log(limit: int = Query(default=100, ge=1, le=500), admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
-    _owner(admin)
-    rows = (await session.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(limit))).all()
-    return {"events": [{"id": row.id, "admin_id": row.admin_id, "action": row.action, "object_type": row.object_type, "object_id": row.object_id,
-                        "detail": row.before_after, "created_at": row.created_at.isoformat()} for row in rows]}
 
 
 @router.get("/financials")
@@ -1388,7 +1409,6 @@ async def export_orders(start: date, end: date, admin: AdminUser = Depends(curre
     writer.writerow(["created_at", "order_id", "client_id", "service_id", "request_status", "service_status", "amount_cents", "currency", "source", "source_attribution"])
     for order in rows:
         writer.writerow([order.created_at.isoformat(), str(order.id), order.client_id, order.service_id, order.request_status, order.service_state, order.amount_cents, order.currency, order.source, order.source_attribution or ""])
-    _audit(session, admin, "orders.export", "orders", f"{start.isoformat()}:{end.isoformat()}")
     await session.commit()
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": "attachment; filename=orders.csv"})
 

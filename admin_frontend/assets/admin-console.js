@@ -9,8 +9,7 @@
     programs: "Сопровождение",
     materials: "Материалы",
     settings: "Настройки",
-    analytics: "Аналитика",
-    audit: "Журнал действий"
+    analytics: "Аналитика"
   };
   let csrf = "";
   let timezone = "Europe/Moscow";
@@ -70,6 +69,39 @@
     item.type = "button";
     item.addEventListener("click", callback);
     return item;
+  }
+
+  function clientPicker(parent, name = "client_id", required = true) {
+    const root = make("div", "admin-client-picker");
+    const search = formField(root, "Найти клиента", "client_search", "search", "", { maxlength: 100 });
+    search.placeholder = "Имя или username";
+    const select = formField(root, "Клиент", name, "select", "", { required, choices: [["", "Выберите клиента"]] });
+    const message = make("small", "admin-form-hint");
+    message.setAttribute("role", "status"); root.append(message); parent.append(root);
+    let sequence = 0, timer;
+    async function load() {
+      const current = ++sequence;
+      message.textContent = "Поиск…";
+      try {
+        const result = await api("/clients?" + new URLSearchParams({ q: search.value.trim(), limit: "30" }));
+        if (current !== sequence || !root.isConnected) return;
+        select.replaceChildren(new Option("Выберите клиента", ""));
+        for (const client of result.clients || []) {
+          const label = [client.first_name, client.last_name].filter(Boolean).join(" ") || "Без имени";
+          select.append(new Option(label + (client.username ? " · @" + client.username : ""), client.id));
+        }
+        message.textContent = select.options.length === 1 ? "Клиенты не найдены." : "";
+      } catch (error) { if (current === sequence) message.textContent = error.message; }
+    }
+    search.addEventListener("input", () => {
+      ++sequence; clearTimeout(timer);
+      select.replaceChildren(new Option("Выберите клиента", ""));
+      select.dispatchEvent(new Event("change"));
+      timer = setTimeout(() => void load(), 250);
+    });
+    search.addEventListener("focus", () => { if (select.options.length === 1) void load(); });
+    select.addEventListener("focus", () => { if (select.options.length === 1) void load(); });
+    return select;
   }
 
   function money(cents, currency = "RUB") {
@@ -394,7 +426,7 @@
       const serviceSelect = one("[data-order-services]");
       const selected = serviceSelect.value;
       serviceSelect.replaceChildren();
-      for (const service of services) {
+      for (const service of services.filter(item => item.published)) {
         const option = make("option", "", service.title);
         option.value = String(service.id);
         option.selected = String(service.id) === selected;
@@ -443,21 +475,28 @@
           }, false);
           details.append(schedule);
           actions.append(details);
-          void getAvailableSlots().then(slots => selectSlots(slotSelect, slots)).catch(error => {
+          void getAvailableSlots().then(slots => selectSlots(slotSelect,
+            slots.filter(slot => slot.duration_minutes === (order.consultation_minutes || 60)))).catch(error => {
             slotSelect.replaceChildren(make("option", "", error.message));
           });
         }
         rows.push([
-          order.id,
-          order.client_id || "—",
-          service ? service.title : "Услуга " + order.service_id,
+          (() => {
+            const name = make("button", "admin-patient-link", order.client_name || "Клиент");
+            name.type = "button";
+            name.addEventListener("click", () => void window.AdminConsole.openClient(order.client_id));
+            return name;
+          })(),
+          order.client_username ? "@" + order.client_username : "—",
+          service ? service.title : "Услуга недоступна",
+          displayDateTime(order.created_at),
           money(order.amount_cents, order.currency),
           statusLabel(order.request_status, "request"),
           statusLabel(order.service_status, "service"),
           actions
         ]);
       }
-      target.replaceChildren(table(["ID заявки", "Клиент ID", "Услуга", "Стоимость", "Заявка", "Оказание", "Действия"], rows));
+      target.replaceChildren(table(["Клиент", "Telegram", "Услуга", "Создана", "Стоимость", "Заявка", "Оказание", "Действия"], rows));
     } catch (error) { errorBox(target, error); }
   }
 
@@ -525,10 +564,10 @@
             await loadConsultationChangeRequests();
           } catch (error) { notify(error.message, true); }
         });
-        return [item.client_name || ("Клиент " + item.client_id), item.consultation_id,
+        return [item.client_name || "Клиент",
           item.request_type === "reschedule" ? "Перенос" : "Отмена", displayDateTime(item.created_at), reject];
       });
-      target.replaceChildren(rows.length ? table(["Клиент", "Запись", "Запрос", "Создан", "Действия"], rows) : make("p", "admin-form-hint", "Новых запросов нет."));
+      target.replaceChildren(rows.length ? table(["Клиент", "Запрос", "Создан", "Действия"], rows) : make("p", "admin-form-hint", "Новых запросов нет."));
     } catch (error) { errorBox(target, error); }
   }
 
@@ -550,6 +589,49 @@
     try {
       const services = await ensureServices();
       target.replaceChildren();
+      const create = make("form", "admin-console-card admin-console-form admin-service-card");
+      create.hidden = true;
+      create.append(make("h3", "", "Новая услуга"));
+      formField(create, "Название", "title", "text", "", { wide: true, required: true, maxlength: 160 });
+      formField(create, "Описание", "description", "textarea", "", { wide: true, maxlength: 10000, rows: 4 });
+      const newPrice = formField(create, "Стоимость, ₽", "price_rubles", "text", "", { required: true, maxlength: 12 });
+      newPrice.inputMode = "decimal";
+      newPrice.addEventListener("input", () => newPrice.setCustomValidity(""));
+      const type = formField(create, "Тип услуги", "service_type", "select", "consultation", {
+        choices: [["consultation", "Консультация"], ["accompaniment", "Персональное сопровождение"]]
+      });
+      const minutes = formField(create, "Продолжительность, минут", "consultation_minutes", "number", 60, { min: 15, max: 240, step: 1, required: true });
+      const days = formField(create, "Продолжительность, дней", "duration_days", "number", 30, { min: 1, max: 365, step: 1, required: true });
+      const capacity = formField(create, "Максимальное количество клиентов", "capacity", "number", "", { min: 1, max: 5000, step: 1 });
+      capacity.placeholder = "Без ограничений";
+      const published = checkField(create, "Услуга доступна для записи", "published", true);
+      function updateType() {
+        const consultation = type.value === "consultation";
+        minutes.parentElement.hidden = !consultation; minutes.disabled = !consultation;
+        days.parentElement.hidden = consultation; days.disabled = consultation;
+        capacity.parentElement.hidden = consultation; capacity.disabled = consultation;
+      }
+      type.addEventListener("change", updateType); updateType();
+      const saveNew = submitButton(create, "Сохранить");
+      create.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (saveNew.disabled) return;
+        const cents = rublesToCents(newPrice.value);
+        if (cents === null) { newPrice.setCustomValidity("Укажите стоимость с точностью до двух знаков."); newPrice.reportValidity(); return; }
+        const data = new FormData(create);
+        const payload = { title: data.get("title"), description: data.get("description"), price_cents: cents,
+          service_type: type.value, published: published.checked,
+          ...(type.value === "consultation" ? { consultation_minutes: Number(minutes.value) }
+            : { duration_days: Number(days.value), capacity: capacity.value ? Number(capacity.value) : null }) };
+        window.DNALoader?.setButton(saveNew, "Сохранить");
+        try {
+          await api("/services", { method: "POST", body: payload });
+          servicesCache = null; notify("Изменения сохранены"); await loadServices();
+        } catch (error) { notify(error.message, true); }
+        finally { window.DNALoader?.restoreButton(saveNew); }
+      });
+      const add = action("Добавить услугу", () => { create.hidden = !create.hidden; if (!create.hidden) create.querySelector("input").focus(); }, false);
+      target.append(add, create);
       for (const item of services) {
         const form = make("form", "admin-console-card admin-console-form admin-service-card");
         form.append(make("h3", "", item.title));
@@ -575,6 +657,14 @@
         reload.hidden = true;
         form.append(feedback, reload);
         const save = submitButton(form, "Сохранить");
+        form.append(action("Удалить услугу", async () => {
+          if (!await window.AdminUI.confirmAction("Услуга исчезнет из списка доступных. Существующие записи и история сохранятся.",
+            { title: "Удалить услугу?", accept: "Удалить", danger: true })) return;
+          try {
+            await api("/services/" + encodeURIComponent(item.id), { method: "DELETE" });
+            servicesCache = null; notify("Услуга удалена"); await loadServices();
+          } catch (error) { notify(error.message, true); }
+        }));
         let saving = false;
         let needsReload = false;
         reload.addEventListener("click", async () => {
@@ -1046,8 +1136,9 @@
     form.replaceChildren();
     form.append(make("h3", "", "Добавить материал"));
     formField(form, "Название", "title", "text", "", { required: true, maxlength: 200 });
-    formField(form, "Тип", "resource_type", "select", "text", { choices: [["text", "Текст"], ["link", "Ссылка"], ["pdf", "PDF"]] });
-    formField(form, "Текст или ссылка", "content", "textarea", "", { wide: true, maxlength: 30000 });
+    const createType = formField(form, "Тип", "resource_type", "select", "text", { choices: [["text", "Текст"], ["link", "Ссылка"], ["pdf", "PDF"]] });
+    const createContent = formField(form, "Текст или ссылка", "content", "textarea", "", { wide: true, maxlength: 30000 });
+    materialPreview(form, createType, createContent);
     const published = checkField(form, "Опубликовать материал", "published", false);
     formField(form, "PDF файл", "file", "file", "", { wide: true });
     submitButton(form, "Создать материал");
@@ -1083,21 +1174,22 @@
       target.replaceChildren();
       for (const item of result.materials || []) {
         const card = make("form", "admin-console-card admin-console-form");
-        card.append(make("h3", "", item.title + " · " + item.type + " · v" + item.version));
+        card.append(make("h3", "", item.title));
         formField(card, "Название", "title", "text", item.title, { required: true, maxlength: 200 });
-        formField(card, "Тип", "resource_type", "select", item.type, { choices: [["text", "Текст"], ["link", "Ссылка"], ["pdf", "PDF"]] });
-        formField(card, "Текст или ссылка", "content", "textarea", item.content, { wide: true, maxlength: 30000 });
+        const type = formField(card, "Тип", "resource_type", "select", item.type, { choices: [["text", "Текст"], ["link", "Ссылка"], ["pdf", "PDF"]] });
+        const content = formField(card, "Текст или ссылка", "content", "textarea", item.content, { wide: true, maxlength: 30000 });
+        materialPreview(card, type, content);
         const publishedField = checkField(card, "Опубликован", "published", item.published);
         formField(card, "Заменить PDF", "file", "file", "", { wide: true });
-        const clientId = formField(card, "Выдать клиенту ID", "client_id", "number", "", { min: 1 });
+        const clientId = clientPicker(card, "client_id", false);
         const order = formField(card, "Заявка клиента", "material_order", "select", "", { choices: [["", "Выберите заявку"]] });
         if (item.unscoped_client_ids?.length) {
-          card.append(make("p", "admin-form-hint", "Выдано без заявки. Для восстановления доступа выберите заявку клиента: " + item.unscoped_client_ids.join(", ")));
+          card.append(make("p", "admin-form-hint", "Есть выдачи без заявки. Для восстановления доступа выберите клиента и его заявку."));
         }
         let orderRequest = 0;
-        clientId.addEventListener("input", () => { ++orderRequest; order.replaceChildren(new Option("Выберите заявку", "")); });
         clientId.addEventListener("change", async () => {
           const sequence = ++orderRequest;
+          order.replaceChildren(new Option("Выберите заявку", ""));
           if (!clientId.value) return;
           try {
             const client = await api("/clients/" + encodeURIComponent(clientId.value));
@@ -1144,6 +1236,18 @@
     } catch (error) { errorBox(target, error); }
   }
 
+  function materialPreview(form, type, content) {
+    const details = make("details", "admin-material-preview admin-console-wide");
+    details.append(make("summary", "", "Предварительный просмотр"));
+    const preview = make("div", "admin-material-preview__text");
+    details.append(preview); form.append(details);
+    function update() {
+      details.hidden = type.value !== "text";
+      preview.textContent = content.value || "Текст пока не добавлен.";
+    }
+    type.addEventListener("change", update); content.addEventListener("input", update); update();
+  }
+
   async function loadSettings() {
     const form = one("[data-settings-form]");
     const documents = one("[data-document-list]");
@@ -1151,7 +1255,6 @@
     try {
       const result = await api("/settings");
       form.replaceChildren();
-      formField(form, "Часовой пояс клиники", "clinic_timezone", "text", timezoneLabel(result.clinic_timezone), { required: true, maxlength: 100 });
       formField(form, "Контактный телефон", "contact_phone", "tel", result.clinic_contacts?.phone || "", { maxlength: 100 });
       formField(form, "Контактная почта", "contact_email", "email", result.clinic_contacts?.email || "", { maxlength: 254 });
       formField(form, "Сайт", "contact_website", "url", result.clinic_contacts?.website || "", { maxlength: 500 });
@@ -1167,7 +1270,7 @@
           await api("/settings", {
             method: "PATCH",
             body: {
-              clinic_timezone: timezoneValue(String(data.get("clinic_timezone") || "").trim()),
+              clinic_timezone: "Europe/Moscow",
               clinic_contacts: { phone: data.get("contact_phone"), email: data.get("contact_email"), website: data.get("contact_website") },
               notification_templates: {
                 consultation_reminder: data.get("template_consultation_reminder"),
@@ -1231,16 +1334,6 @@
     } catch (error) { errorBox(target, error); }
   }
 
-  async function loadAudit() {
-    const target = one("[data-audit-list]");
-    try {
-      const result = await api("/audit-log?limit=200");
-      target.replaceChildren(table(["Дата", "Администратор", "Действие", "Объект", "Детали"], (result.events || []).map(item => [
-        displayDateTime(item.created_at), item.admin_id, item.action, item.object_type + " " + item.object_id, JSON.stringify(item.detail || {})
-      ])));
-    } catch (error) { errorBox(target, error); }
-  }
-
   async function loadView(view) {
     const loaders = {
       clients: loadClients,
@@ -1251,8 +1344,7 @@
       programs: async () => { await Promise.all([loadPrograms(), loadTemplates()]); },
       materials: loadMaterials,
       settings: loadSettings,
-      analytics: loadAnalytics,
-      audit: loadAudit
+      analytics: loadAnalytics
     };
     if (loaders[view]) await loaders[view]();
   }
@@ -1273,6 +1365,7 @@
   one("[data-order-search]").addEventListener("submit", event => { event.preventDefault(); void loadOrders(); });
   one("[data-consultation-search]").addEventListener("submit", event => { event.preventDefault(); void loadConsultations(); });
   one("[data-financials-form]").addEventListener("submit", event => { event.preventDefault(); void loadAnalytics(); });
+  clientPicker(one("[data-order-client-picker]"));
   one("[data-manual-order]").addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -1293,7 +1386,7 @@
       const me = await api("/auth/me");
       csrf = me.csrf_token || "";
       const settings = await api("/settings");
-      timezone = settings.clinic_timezone || me.timezone || timezone;
+      timezone = "Europe/Moscow";
       if (!csrf) {
         const token = await api("/auth/csrf");
         csrf = token.csrf_token || token.token || "";

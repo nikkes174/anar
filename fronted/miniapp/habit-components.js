@@ -132,6 +132,7 @@
     const name = field('Название', input('text', initial?.name, { required: '', maxlength: '100' }));
     const description = el('textarea', 'habit-input'); description.rows = 3; description.maxLength = 1000; description.value = initial?.description || '';
     field('Описание (необязательно)', description);
+    const goal = field('Количество выполнений в день', input('number', String(initial?.daily_goal || 1), { required: '', min: '1', max: '99', step: '1', inputmode: 'numeric' }));
     const icons = el('fieldset', 'habit-icon-picker'); icons.append(el('legend', '', 'Иконка'));
     const iconOptions = el('div', 'habit-icon-options'); let selectedIcon = initial?.icon || 'check';
     for (const [key, label] of Object.entries(iconNames)) {
@@ -182,7 +183,7 @@
       if (!start.value) { error.textContent = 'Выберите дату начала.'; return; }
       if (frequency.value === 'weekdays' && !selectedDays.size) { error.textContent = 'Выберите хотя бы один день недели.'; return; }
       if (end.value && end.value < start.value && frequency.value !== 'once') { error.textContent = 'Дата окончания должна быть не раньше даты начала.'; return; }
-      const payload = { name: name.value.trim(), description: description.value.trim(), icon: selectedIcon,
+      const payload = { name: name.value.trim(), description: description.value.trim(), icon: selectedIcon, daily_goal: Number(goal.value),
         frequency: { type: frequency.value, weekdays: frequency.value === 'weekdays' ? [...selectedDays].sort((a,b) => a-b) : [],
           interval_days: frequency.value === 'interval' ? Number(interval.value) : null,
           start_date: start.value, end_date: frequency.value === 'once' ? null : (end.value || null) } };
@@ -252,6 +253,10 @@
       ['Пропущено', summary.missed || 0], ['Текущая серия', summary.current_streak || 0], ['Лучшая серия', summary.best_streak || 0]]) {
       const item = el('div', 'habit-metric'); item.append(el('span', '', label), el('strong', '', value)); metrics.append(item);
     }
+    if (summary.performed != null && summary.planned != null) {
+      const item = el('div', 'habit-metric');
+      item.append(el('span', '', 'Отметки'), el('strong', '', summary.performed + ' из ' + summary.planned)); metrics.append(item);
+    }
     root.append(metrics, el('h3', '', 'Активность'));
     root.append(activityCalendar(data, period));
     root.append(el('h3', '', 'История привычек'));
@@ -262,7 +267,8 @@
       for (const mark of [...(habit.history || [])].reverse()) {
         const row = el('div', 'habit-history__row');
         row.append(el('span', '', dateLabel(mark.date, { day: 'numeric', month: 'short', year: 'numeric' })),
-          el('span', mark.completed ? 'habit-history__done' : '', mark.completed ? 'Выполнено' : 'Не выполнено'));
+          el('span', mark.completed ? 'habit-history__done' : '', (mark.daily_goal || 1) > 1
+            ? (mark.count || 0) + ' из ' + mark.daily_goal : mark.completed ? 'Выполнено' : 'Не выполнено'));
         list.append(row);
       }
       if (!list.children.length) list.append(el('p', 'habit-muted', 'Отметок пока нет.'));

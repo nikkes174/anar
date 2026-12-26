@@ -10,11 +10,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.auth import current_admin, current_client, require_admin_csrf, require_accompaniment
 from miniapp.db import get_session
+from miniapp.clinic_time import CLINIC_TIMEZONE
 from miniapp.habit_service import (
     ICONS, MAX_DATE, MIN_DATE, Frequency, archive_habit, create_habit, habit_view, load_data,
     is_active, local_today, locked_habit, set_mark, statistics, update_habit, week_view,
 )
-from miniapp.models import AdminUser, AuditLog, User
+from miniapp.models import AdminUser, User
 
 client_router = APIRouter(prefix="/api/miniapp/habits", tags=["client-habits"])
 admin_router = APIRouter(prefix="/api/admin", tags=["admin-habits"])
@@ -25,6 +26,7 @@ class HabitFields(BaseModel):
     description: str = Field(default="", max_length=1000)
     icon: str = "check"
     frequency: Frequency
+    daily_goal: int = Field(default=1, ge=1, le=99)
 
     @field_validator("name")
     @classmethod
@@ -46,7 +48,8 @@ class HabitCreate(HabitFields):
 
 
 class MarkPayload(BaseModel):
-    completed: bool
+    completed: bool | None = None
+    delta: int | None = Field(default=None, ge=-1, le=1)
 
 
 def checked_date(value: date | None, today: date) -> date:
@@ -61,9 +64,6 @@ def owner(admin: AdminUser) -> None:
         raise HTTPException(403, "Недостаточно прав")
 
 
-def audit(session: AsyncSession, admin: AdminUser, action: str, habit_id) -> None:
-    session.add(AuditLog(admin_id=admin.id, action="habit." + action, object_type="habit",
-                         object_id=str(habit_id), before_after={}))
 
 
 async def admin_client(session: AsyncSession, user_id: int) -> User:
@@ -78,7 +78,7 @@ async def tracker(session: AsyncSession, user: User, day: date | None, viewer: s
     selected = checked_date(day, today)
     first = selected - timedelta(days=selected.weekday())
     habits, rules, marks = await load_data(session, [user.id], first, first + timedelta(days=6))
-    return {"today": today.isoformat(), "timezone": user.timezone, "date": selected.isoformat(),
+    return {"today": today.isoformat(), "timezone": CLINIC_TIMEZONE, "date": selected.isoformat(),
             "habits": [habit_view(habit, rules[habit.id], marks[habit.id], selected, viewer, today) for habit in habits],
             "week": week_view(habits, rules, marks, selected)}
 
@@ -138,9 +138,10 @@ async def client_mark(habit_id: UUID, day: date, payload: MarkPayload, user: Use
                       session: AsyncSession = Depends(get_session)):
     await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id)
-    await set_mark(session, habit, checked_date(day, local_today(user.timezone)), payload.completed, local_today(user.timezone))
+    result = await set_mark(session, habit, checked_date(day, local_today(user.timezone)), payload.completed,
+                            local_today(user.timezone), delta=payload.delta)
     await session.commit()
-    return {"completed": payload.completed}
+    return result
 
 
 @admin_router.get("/habits/clients")
@@ -190,9 +191,7 @@ async def admin_create(client_id: int, payload: HabitCreate, admin: AdminUser = 
                        session: AsyncSession = Depends(get_session)):
     owner(admin)
     user = await admin_client(session, client_id)
-    habit, created = await create_habit(session, user, "doctor", admin.id, payload, local_today(user.timezone))
-    if created:
-        audit(session, admin, "assign", habit.id)
+    habit, _ = await create_habit(session, user, "doctor", admin.id, payload, local_today(user.timezone))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -204,7 +203,6 @@ async def admin_update(client_id: int, habit_id: UUID, payload: HabitFields,
     user = await admin_client(session, client_id)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
     await update_habit(session, habit, payload, local_today(user.timezone))
-    audit(session, admin, "update", habit.id)
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -216,6 +214,5 @@ async def admin_archive(client_id: int, habit_id: UUID, admin: AdminUser = Depen
     user = await admin_client(session, client_id)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
     await archive_habit(session, habit, local_today(user.timezone))
-    audit(session, admin, "archive", habit.id)
     await session.commit()
     return {"id": str(habit.id)}

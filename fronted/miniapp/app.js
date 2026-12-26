@@ -20,7 +20,7 @@
     services: [],
     serviceTypeFilter: null,
     service: null,
-    month: new Date().toISOString().slice(0, 7),
+    month: new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(new Date()).slice(0, 7),
     availableDays: new Map(),
     monthLoading: false,
     monthLoaded: false,
@@ -28,7 +28,7 @@
     slots: [],
     slotsLoading: false,
     selectedSlot: null,
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Moscow",
+    timezone: "Europe/Moscow",
     orderKey: "",
     orderFingerprint: "",
     orderId: "",
@@ -196,7 +196,6 @@
     state.isAdmin = data.is_admin === true;
     state.access = data.access || { cabinet: false, accompaniment: false };
     state.contacts = data.contacts || {};
-    state.timezone = data.client && data.client.timezone || state.timezone;
   }
 
   function accompanimentCard(program) {
@@ -305,8 +304,7 @@
   function header() {
     const brand = node("div", { className: "miniapp-brand" }, [
       node("span", { text: "Анар" }),
-      node("strong", { text: "Сулейманов" }),
-      node("small", { text: "уролог · андролог" })
+      node("strong", { text: "Сулейманов" })
     ]);
     const items = [brand];
     if (state.isAdmin) items.push(node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" }));
@@ -405,11 +403,10 @@
     state.availableDays = new Map();
     render();
     try {
-      const result = await request("/api/miniapp/availability?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to));
+      const result = await request("/api/miniapp/availability?from=" + encodeURIComponent(from) + "&to=" + encodeURIComponent(to) + "&service_id=" + encodeURIComponent(state.service.id));
       if (requestId !== monthRequest || state.page !== "booking") return;
       state.availableDays = new Map((result.dates || []).map(item => [item.date, item.available_count]));
       state.monthLoaded = true;
-      state.timezone = result.timezone || state.timezone;
       state.notice = null;
     } catch (error) {
       if (requestId !== monthRequest || state.page !== "booking") return;
@@ -450,10 +447,9 @@
     state.notice = null;
     render();
     try {
-      const result = await request("/api/miniapp/slots?date=" + encodeURIComponent(date));
+      const result = await request("/api/miniapp/slots?date=" + encodeURIComponent(date) + "&service_id=" + encodeURIComponent(state.service.id));
       if (requestId !== slotRequest || state.page !== "booking") return;
       state.slots = result.slots || [];
-      state.timezone = result.timezone || state.timezone;
     } catch (error) {
       if (requestId !== slotRequest || state.page !== "booking") return;
       state.notice = { message: error.message, kind: "error" };
@@ -601,14 +597,6 @@
 
   function createCheckoutForm() {
     const form = node("form", { className: "miniapp-form", attrs: { autocomplete: "off" } });
-    const timezoneField = node("label", { className: "miniapp-field" }, [
-      node("span", { text: "Часовой пояс" }),
-      node("input", {
-        className: "miniapp-input", name: "timezone", value: timezoneLabel(state.timezone), type: "text",
-        attrs: { autocomplete: "off", maxlength: "100", required: "required" }
-      })
-    ]);
-    if (state.service.type !== "consultation") form.append(timezoneField);
     form.append(node("label", { className: "miniapp-checkbox" }, [
       node("input", { type: "checkbox", name: "age_confirmed", className: "miniapp-check", attrs: { required: "required" } }),
       node("span", { text: "Подтверждаю, что мне исполнилось 18 лет." })
@@ -660,7 +648,7 @@
       const payload = {
         service_id: state.service.id,
         slot_id: state.selectedSlot ? state.selectedSlot.id : null,
-        timezone: timezoneValue(String(data.get("timezone") || state.timezone).trim()),
+        timezone: "Europe/Moscow",
         age_confirmed: data.get("age_confirmed") === "on"
       };
       if (state.service.type === "consultation") {
@@ -1021,7 +1009,7 @@
       for (const item of materials) {
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: item.title }));
-        if (item.type === "text") record.append(node("span", { text: item.content || "" }));
+        if (item.type === "text") record.append(node("span", { className: "miniapp-material-text", text: item.content || "" }));
         if (item.type === "link" && item.content) record.append(node("a", { className: "miniapp-link", href: item.content, text: "Открыть материал", target: "_blank", rel: "noopener noreferrer" }));
         if (item.type === "pdf" && item.download_url) record.append(node("a", { className: "miniapp-link", href: item.download_url, text: "Открыть PDF", target: "_blank", rel: "noopener noreferrer" }));
         card.append(record);
@@ -1041,14 +1029,10 @@
     if (contacts.phone) contactLinks.append(node("a", { className: "miniapp-button miniapp-button--quiet", href: "tel:" + contacts.phone, text: "Позвонить" }));
     if (contacts.email) contactLinks.append(node("a", { className: "miniapp-button miniapp-button--quiet", href: "mailto:" + contacts.email, text: "Написать на почту" }));
     if (contacts.website && /^https?:\/\//i.test(contacts.website)) contactLinks.append(node("a", {
-      className: "miniapp-button miniapp-button--quiet", href: contacts.website, target: "_blank", rel: "noopener noreferrer", text: "Сайт врача"
+      className: "miniapp-button miniapp-button--quiet", href: contacts.website, target: "_blank", rel: "noopener noreferrer", text: "Сайт"
     }));
     if (contactLinks.childNodes.length) card.append(contactLinks);
     const form = node("form", { className: "miniapp-form" });
-    form.append(node("label", { className: "miniapp-field" }, [
-      node("span", { text: "Часовой пояс" }),
-      node("input", { className: "miniapp-input", type: "text", name: "timezone", value: timezoneLabel(profile.timezone || state.timezone), attrs: { maxlength: "100", required: "required" } })
-    ]));
     form.append(node("label", { className: "miniapp-checkbox" }, [
       node("input", { className: "miniapp-check", type: "checkbox", name: "notifications_enabled", checked: profile.notifications_enabled !== false }),
       node("span", { text: "Получать уведомления в Telegram" })
@@ -1062,9 +1046,8 @@
       try {
         await request("/api/miniapp/cabinet/profile", {
           method: "PATCH",
-          body: { timezone: timezoneValue(String(data.get("timezone") || "").trim()), notifications_enabled: data.has("notifications_enabled") }
+          body: { timezone: "Europe/Moscow", notifications_enabled: data.has("notifications_enabled") }
         });
-        state.timezone = timezoneValue(String(data.get("timezone") || state.timezone).trim());
         state.cabinetData = Object.create(null);
         showNotice("Профиль обновлён.", "success");
         await loadCabinetTab("profile");

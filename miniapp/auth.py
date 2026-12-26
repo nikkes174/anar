@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.accompaniment_access import paid_programs
 from miniapp.config import CoreSettings
+from miniapp.clinic_time import CLINIC_TIMEZONE
 from miniapp.db import get_session
 from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
@@ -39,7 +40,7 @@ def _profile(user: User) -> dict[str, object]:
         "username": user.username,
         "first_name": user.first_name,
         "last_name": user.last_name,
-        "timezone": user.timezone,
+        "timezone": CLINIC_TIMEZONE,
     }
 
 
@@ -290,10 +291,8 @@ async def admin_csrf(response: Response, request: Request) -> dict[str, str]:
 async def admin_me(request: Request, admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     token = request.cookies.get("anar_core_admin_session", "")
     csrf = hmac.new(request.app.state.settings.secret_key.encode("utf-8"), f"admin-session:{token}".encode("utf-8"), hashlib.sha256).hexdigest()
-    timezone_setting = await session.get(AppSetting, "clinic.timezone")
-    clinic_timezone = str(timezone_setting.setting_value.get("name")) if timezone_setting else request.app.state.settings.clinic_timezone
     return {"admin": {"id": admin.id, "username": admin.username, "role": admin.role}, "username": admin.username,
-            "csrf_token": csrf, "timezone": clinic_timezone}
+            "csrf_token": csrf, "timezone": CLINIC_TIMEZONE}
 
 
 async def require_admin_csrf(

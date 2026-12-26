@@ -1,7 +1,7 @@
 const API = "/api/admin";
 const state = {
   csrf: "",
-  timezone: "",
+  timezone: "Europe/Moscow",
   view: "overview",
   mode: window.matchMedia("(max-width: 600px)").matches ? "day" : "week",
   selectedDate: "",
@@ -713,7 +713,7 @@ async function initialize() {
       me = await api("/auth/me", { noRedirect: true });
     }
     state.csrf = me.csrf_token;
-    state.timezone = me.timezone;
+    state.timezone = "Europe/Moscow";
     state.selectedDate = localToday();
     $("[data-admin-timezone]").textContent = state.timezone === "Europe/Moscow" ? "Московское время" : state.timezone;
     setView("overview");

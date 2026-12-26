@@ -16,7 +16,7 @@ from sqlalchemy.orm import aliased
 from miniapp.accompaniment_access import paid_program_condition
 from miniapp.auth import current_admin, require_admin_csrf
 from miniapp.db import get_session
-from miniapp.models import (AdminUser, AuditLog, Order, PauseInterval, Program, ProgramPeriod,
+from miniapp.models import (AdminUser, Order, PauseInterval, Program, ProgramHistory, ProgramPeriod,
                             Service, ServiceVersion, User, TaskInstance)
 from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, current_period,
                              cycle_period, latest_period, now_utc, paid_coverage, queue_confirmed_extension,
@@ -51,8 +51,6 @@ def owner(admin: AdminUser) -> None:
         raise HTTPException(403, "Недостаточно прав")
 
 
-def audit(session: AsyncSession, admin: AdminUser, action: str, program: Program, detail: dict) -> None:
-    session.add(AuditLog(admin_id=admin.id, action=action, object_type="program", object_id=str(program.id), before_after=detail))
 
 
 async def zone_for(session: AsyncSession, request: Request | None):
@@ -262,7 +260,8 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload,
             raise HTTPException(409, str(error)) from error
     else:
         order.service_state, order.updated_at = "awaiting_start", now_utc()
-    audit(session, admin, "program.start", program, period_data(period))
+    session.add(ProgramHistory(program_id=program.id, event_type="program.start",
+                               actor_admin_id=admin.id, detail=period_data(period)))
     await session.commit()
     return {"id": str(program.id), "status": program.status, "starts_on": program.starts_on.isoformat(), "ends_on": program.ends_on.isoformat()}
 
@@ -316,7 +315,8 @@ async def extend_program(program_id: uuid.UUID, payload: ExtendProgramPayload,
             await reschedule(session, program, zone)
     program.updated_at = now_utc()
     await queue_confirmed_extension(session, program, period)
-    audit(session, admin, "program.extend", program, period_data(period))
+    session.add(ProgramHistory(program_id=program.id, event_type="program.extend",
+                               actor_admin_id=admin.id, detail=period_data(period)))
     await session.commit()
     return {"id": str(program.id), "status": program.status, "period": period_data(period), "reused": False}
 
@@ -338,9 +338,10 @@ async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, pay
         period.payment_status, period.payment_source = payload.payment_status, "manual"
         period.payment_marked_at, period.payment_marked_by = now_utc(), admin.id
         period.payment_paid_at = period.payment_marked_at if payload.payment_status == "paid" else None
-        audit(session, admin, "program.period.payment", program, {"period_id": str(period.id), "before": before,
-            "after": period.payment_status, "previous_paid_at": prior_paid_at.isoformat() if prior_paid_at else None,
-            "paid_at": period.payment_paid_at.isoformat() if period.payment_paid_at else None})
+        session.add(ProgramHistory(program_id=program.id, event_type="program.period.payment", actor_admin_id=admin.id,
+            detail={"period_id": str(period.id), "before": before, "after": period.payment_status,
+                    "previous_paid_at": prior_paid_at.isoformat() if prior_paid_at else None,
+                    "paid_at": period.payment_paid_at.isoformat() if period.payment_paid_at else None}))
         first = await cycle_period(session, program)
         if (payload.payment_status == "paid" and program.status in {"active", "paused"}
                 and (period.request_key is not None or first and period.id != first.id)):
@@ -367,7 +368,8 @@ async def pause_program(program_id: uuid.UUID, admin: AdminUser = Depends(requir
     order = await session.get(Order, program.order_id)
     if order:
         order.service_state, order.updated_at = "paused", now_utc()
-    audit(session, admin, "program.pause", program, {"starts_on": today.isoformat()})
+    session.add(ProgramHistory(program_id=program.id, event_type="program.pause", actor_admin_id=admin.id,
+                               detail={"starts_on": today.isoformat()}))
     await session.commit()
     return {"id": str(program.id), "status": program.status}
 
@@ -417,7 +419,8 @@ async def resume_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
     if program.starts_on and program.ends_on:
         await schedule_tasks(session, program, program.starts_on, program.ends_on, zone)
     await reschedule(session, program, zone)
-    audit(session, admin, "program.resume", program, {"paused_days": days})
+    session.add(ProgramHistory(program_id=program.id, event_type="program.resume", actor_admin_id=admin.id,
+                               detail={"paused_days": days}))
     await session.commit()
     return {"id": str(program.id), "status": program.status, "ends_on": program.ends_on.isoformat() if program.ends_on else None}
 
@@ -439,6 +442,7 @@ async def finish_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
             pause.counts_as_pause = today > pause.starts_on
             pause.ends_on = today - timedelta(days=1) if pause.counts_as_pause else pause.starts_on
     await complete(session, program, automatic=False, actual_ends_on=today)
-    audit(session, admin, "program.finish", program, {})
+    session.add(ProgramHistory(program_id=program.id, event_type="program.finish", actor_admin_id=admin.id,
+                               detail={"ends_on": today.isoformat()}))
     await session.commit()
     return {"id": str(program.id), "status": program.status}

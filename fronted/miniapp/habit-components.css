@@ -58,6 +58,9 @@
 .habit-card__actions { display: flex; flex-wrap: wrap; width: 100%; gap: 6px; }
 .habit-card__description { flex: 1 0 100%; min-width: 0; color: var(--habit-muted); overflow-wrap: anywhere; }
 .habit-card__description p { margin: 0; white-space: pre-wrap; }
+.habit-count-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; flex: 1 0 100%; }
+.habit-count { display: flex; align-items: center; justify-content: space-between; gap: 12px; grid-column: 1 / -1; }
+.habit-count .habit-button { min-width: 44px; min-height: 44px; }
 .habit-description-details summary { display: list-item; min-height: 44px; padding-block: 12px; cursor: pointer; }
 .habit-description-details p { margin-bottom: 4px; }
 .habit-week .habit-week__nav { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; }

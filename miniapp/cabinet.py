@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from miniapp.accompaniment_access import paid_programs
 from miniapp.auth import current_client, require_accompaniment, require_cabinet
+from miniapp.clinic_time import CLINIC_TIMEZONE, clinic_tz
 from miniapp.config import CoreSettings
 from miniapp.db import get_session
 from miniapp.jobs import enqueue_job
@@ -48,10 +49,7 @@ def _utcnow() -> datetime:
 
 
 def _zone(name: str) -> ZoneInfo:
-    try:
-        return ZoneInfo(name)
-    except (ZoneInfoNotFoundError, ValueError) as error:
-        raise HTTPException(status_code=400, detail="В профиле указан некорректный часовой пояс") from error
+    return clinic_tz()
 
 
 def _local_time(value: datetime | None, zone: ZoneInfo) -> dict[str, str] | None:
@@ -460,17 +458,18 @@ class ProfileUpdatePayload(BaseModel):
 async def get_profile(user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     await require_cabinet(user, session)
     return {"id": user.id, "first_name": user.first_name, "last_name": user.last_name, "username": user.username,
-            "timezone": user.timezone, "notifications_enabled": user.notifications_enabled}
+            "timezone": CLINIC_TIMEZONE, "notifications_enabled": user.notifications_enabled}
 
 
 @router.patch("/profile")
 async def update_profile(payload: ProfileUpdatePayload, user: User = Depends(current_client), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     await require_cabinet(user, session)
     if payload.timezone is not None:
-        _zone(payload.timezone)
-        user.timezone = payload.timezone
+        if payload.timezone != CLINIC_TIMEZONE:
+            raise HTTPException(400, "Часовой пояс фиксирован")
+        user.timezone = CLINIC_TIMEZONE
     if payload.notifications_enabled is not None:
         user.notifications_enabled = payload.notifications_enabled
     user.updated_at = _utcnow()
     await session.commit()
-    return {"id": user.id, "timezone": user.timezone, "notifications_enabled": user.notifications_enabled}
+    return {"id": user.id, "timezone": CLINIC_TIMEZONE, "notifications_enabled": user.notifications_enabled}

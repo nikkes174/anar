@@ -103,6 +103,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 await conn.execute("DELETE FROM task_instances WHERE program_id=$1", pid)
                 await conn.execute("DELETE FROM pause_intervals WHERE program_id=$1", pid)
                 await conn.execute("DELETE FROM program_periods WHERE program_id=$1", pid)
+                await conn.execute("DELETE FROM program_history WHERE program_id=$1", pid)
                 await conn.execute("DELETE FROM programs WHERE id=$1", pid)
             jobs = [row["id"] for row in await conn.fetch(
                 "SELECT id FROM background_jobs WHERE payload->>'user_id'=ANY($1::text[])",
@@ -112,8 +113,8 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DELETE FROM consultation_history WHERE consultation_id IN (SELECT id FROM consultations WHERE order_id=ANY($1::uuid[]))", self.order_ids)
             await conn.execute("DELETE FROM consultations WHERE order_id=ANY($1::uuid[])", self.order_ids)
             await conn.execute("DELETE FROM access_grants WHERE order_id=ANY($1::uuid[])", self.order_ids)
+            await conn.execute("DELETE FROM order_history WHERE order_id=ANY($1::uuid[])", self.order_ids)
             await conn.execute("DELETE FROM orders WHERE id=ANY($1::uuid[])", self.order_ids)
-            await conn.execute("DELETE FROM audit_log WHERE admin_id=$1", self.admin_id)
             await conn.execute("DELETE FROM users WHERE id=ANY($1::bigint[])", self.user_ids)
             await conn.execute("DELETE FROM admin_users WHERE id=$1", self.admin_id)
             await conn.execute("DELETE FROM task_templates WHERE id=ANY($1::uuid[])", self.template_ids)
@@ -399,7 +400,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unpaid["programs"], [])
         self.assertEqual(archived["counts"]["unpaid"], result["counts"]["unpaid"] - 1)
 
-    async def test_payment_mark_timestamps_and_audit(self):
+    async def test_payment_mark_timestamps_and_history(self):
         await self.start(paid="unpaid")
         period = (await self.rows("SELECT id FROM program_periods WHERE program_id=$1", self.program_id))[0]["id"]
         async with self.factory() as session:
@@ -409,8 +410,8 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
             unpaid = await update_period_payment(self.program_id, period, PeriodPaymentPayload(payment_status="unpaid"), admin, session)
             self.assertIsNone(unpaid["paid_at"])
             self.assertIsNotNone(unpaid["status_changed_at"])
-        audit = await self.rows("SELECT before_after FROM audit_log WHERE admin_id=$1 AND action='program.period.payment'", self.admin_id)
-        self.assertEqual(len(audit), 2)
+        self.assertIsNotNone(paid["paid_at"])
+        self.assertGreaterEqual(unpaid["status_changed_at"], paid["paid_at"])
         self.assertEqual((await self.rows("SELECT payment_marked_by FROM program_periods WHERE id=$1", period))[0]["payment_marked_by"], self.admin_id)
 
     async def test_paid_access_tracks_current_period_and_admin_mark(self):
@@ -733,7 +734,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_completion_is_sent_only_after_last_clinic_day(self):
         result = await self.start(days=14, paid="paid")
         end = datetime.fromisoformat(result["ends_on"]).date()
-        last_day = datetime.combine(end, time(23, 59), timezone.utc)
+        last_day = datetime.combine(end, time(23, 59), ZoneInfo("Europe/Moscow")).astimezone(timezone.utc)
         with patch("miniapp.worker._utcnow", return_value=last_day):
             await expire_due_programs(self.factory, "UTC")
         self.assertEqual((await self.rows("SELECT status FROM programs WHERE id=$1", self.program_id))[0]["status"], "active")

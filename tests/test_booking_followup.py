@@ -54,6 +54,7 @@ class BookingFollowupTests(unittest.IsolatedAsyncioTestCase):
                 await conn.execute("DELETE FROM background_jobs WHERE id=ANY($1::uuid[])", ids)
                 await conn.execute("DELETE FROM booking_followups WHERE user_id=$1", self.user_id)
                 await conn.execute("DELETE FROM consultations WHERE order_id=ANY($1::uuid[])", self.order_ids)
+                await conn.execute("DELETE FROM order_history WHERE order_id=ANY($1::uuid[])", self.order_ids)
                 await conn.execute("DELETE FROM orders WHERE id=ANY($1::uuid[])", self.order_ids)
                 await conn.execute("DELETE FROM users WHERE id=$1", self.user_id)
         finally:

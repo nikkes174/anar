@@ -9,7 +9,7 @@ import asyncpg
 from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from miniapp.accompaniment_access import paid_programs
 from miniapp.booking_followup import prepare_booking_followup
 from miniapp.config import CoreSettings
+from miniapp.clinic_time import CLINIC_TIMEZONE, clinic_tz
 from miniapp.db import create_engine, create_session_factory
 from miniapp.models import (
     AppSetting,
@@ -588,15 +589,10 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
             if service.service_type == "consultation":
                 if not consultation or consultation.status != "scheduled" or not reservation or reservation.status != "booked":
                     return
-                timezone_setting = await session.get(AppSetting, "clinic.timezone")
-                name = timezone_setting.setting_value.get("name") if timezone_setting and isinstance(timezone_setting.setting_value, dict) else None
-                try:
-                    zone = ZoneInfo(name) if isinstance(name, str) and name else ZoneInfo(settings.clinic_timezone)
-                except (ZoneInfoNotFoundError, ValueError):
-                    zone = ZoneInfo(settings.clinic_timezone)
+                zone = clinic_tz()
                 start, end = reservation.starts_at.astimezone(zone), reservation.ends_at.astimezone(zone)
                 text = (f"📅 Новая запись на консультацию\n\n{details}Дата: {start:%d.%m.%Y}\n"
-                        f"Время: {start:%H:%M}–{end:%H:%M}\nЧасовой пояс: {zone.key}\nСтоимость: {formatted_amount} ₽")
+                        f"Время: {start:%H:%M}–{end:%H:%M}\nМосковское время\nСтоимость: {formatted_amount} ₽")
             else:
                 text = f"📋 Новая заявка на персональное сопровождение\n\n{details}Стоимость: {formatted_amount} ₽"
             if not handle:
@@ -633,10 +629,10 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 user = await session.scalar(select(User).where(User.id == order.client_id))
                 if not user or not user.notifications_enabled or not user.telegram_user_id:
                     return
-                local_start = reservation.starts_at.astimezone(ZoneInfo(user.timezone))
+                local_start = reservation.starts_at.astimezone(clinic_tz())
                 text = await _notification_text(session, "consultation_reminder",
                     "Напоминание: консультация состоится {date} в {time} ({timezone}). Это сообщение не является каналом экстренной медицинской помощи.",
-                    {"date": local_start.strftime("%d.%m.%Y"), "time": local_start.strftime("%H:%M"), "timezone": user.timezone})
+                    {"date": local_start.strftime("%d.%m.%Y"), "time": local_start.strftime("%H:%M"), "timezone": "Московское время"})
                 job["payload"] = {"user_id": user.id, "text": text}
         elif job_type == "task_reminder":
             async with factory() as session:

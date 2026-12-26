@@ -230,7 +230,7 @@ def run_flow(browser, engine, width):
         capture(admin, engine, width, "admin-assign")
         dialog.get_by_role("button", name="Сохранить", exact=True).click()
         expect(tracker.get_by_text(doctor_name, exact=True)).to_be_visible()
-        expect(card).to_contain_text("Активных: 2 · Назначено врачом: 1")
+        expect(card).to_contain_text("Активных: 2 · Назначено специалистом: 1")
         if width == 390:
             expect(card).to_contain_text("За 7 дней: 50% · За 30 дней: 50%")
             tracker.get_by_label("Источник").select_option("doctor")
@@ -244,7 +244,7 @@ def run_flow(browser, engine, width):
             expect(tracker.get_by_label("Источник")).to_have_value("doctor")
             expect(tracker.get_by_label("Статус")).to_have_value("active")
             expect(doctor_card).to_contain_text("Уточнение.")
-            expect(card).to_contain_text("Активных: 2 · Назначено врачом: 1")
+            expect(card).to_contain_text("Активных: 2 · Назначено специалистом: 1")
         tracker.get_by_role("button", name="Статистика", exact=True).click()
         expect(tracker.get_by_text("Активность", exact=True)).to_be_visible()
         geometry(admin)
@@ -253,7 +253,7 @@ def run_flow(browser, engine, width):
         client.get_by_role("button", name="Привычки", exact=True).click()
         expect(client.get_by_text(doctor_name, exact=True)).to_be_visible()
         doctor_card = client.locator(".habit-card").filter(has_text=doctor_name)
-        expect(doctor_card).to_contain_text("Назначено врачом")
+        expect(doctor_card).to_contain_text("Назначено специалистом")
         if width == 390:
             doctor_card.get_by_text("Читать полностью", exact=True).click()
             expect(doctor_card.get_by_text("Свернуть", exact=True)).to_be_visible()
@@ -286,7 +286,7 @@ def run_flow(browser, engine, width):
             admin.get_by_role("dialog").get_by_role("button", name="Архивировать").click()
             expect(tracker.get_by_label("Источник")).to_have_value("doctor")
             expect(tracker.get_by_label("Статус")).to_have_value("active")
-            expect(card).to_contain_text("Активных: 0 · Назначено врачом: 0")
+            expect(card).to_contain_text("Активных: 0 · Назначено специалистом: 0")
             expect(tracker.get_by_text(doctor_name, exact=True)).to_have_count(0)
     finally:
         context.close()
