@@ -767,24 +767,7 @@
         if (purchase.created_at) record.append(node("span", { text: "Заявка: " + formatDateTime(purchase.created_at) }));
         const service = state.services.find(item => item.id === purchase.service_id);
         if (service) {
-          record.append(button("Оформить снова", () => {
-            state.serviceTypeFilter = null;
-            state.service = service;
-            state.selectedSlot = null;
-            state.selectedDate = "";
-            state.orderKey = "";
-            state.orderFingerprint = "";
-            state.intakeDraft = null;
-            state.order = null;
-            state.notice = null;
-            if (service.type === "consultation") {
-              state.page = "booking";
-              void loadMonth();
-            } else {
-              state.page = "checkout";
-            }
-            render();
-          }, true));
+          record.append(button("Оформить снова", () => selectService(service), true));
         }
         purchasesCard.append(record);
       }
