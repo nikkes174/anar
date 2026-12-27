@@ -52,8 +52,7 @@ class PaidAccessBrowserTests(unittest.TestCase):
                         expect(page.get_by_role("button", name="Привычки", exact=True)).to_have_count(0)
                         page.get_by_role("button", name="Продлить сопровождение").click()
                         expect(page.get_by_text("Заявка на продление отправлена специалисту.")).to_be_visible()
-                        page.get_by_role("button", name="Ещё", exact=True).click()
-                        page.locator("#cabinet-more-menu").get_by_role("button", name="Материалы", exact=True).click()
+                        page.get_by_role("button", name="Материалы", exact=True).click()
                         expect(page.get_by_text("Материал консультации", exact=True)).to_be_visible()
                         access["paid"] = True
                         page.evaluate("window.dispatchEvent(new Event('focus'))")

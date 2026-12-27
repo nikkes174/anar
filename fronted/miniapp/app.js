@@ -1,3 +1,5 @@
+import { createLiquidNav } from "./nav-glass.js";
+
 (() => {
   const root = document.getElementById("miniapp-root");
   const telegram = window.Telegram && window.Telegram.WebApp;
@@ -10,6 +12,9 @@
   let activityStarted = false;
   let activityGeneration = 0;
   let lastActivityPing = 0;
+  let cabinetNav = null;
+  let cabinetNavController = null;
+  let cabinetNavPaid = null;
   const state = {
     page: "services",
     tab: "home",
@@ -1146,14 +1151,24 @@
     const menu = root?.querySelector("#cabinet-more-menu");
     if (trigger) trigger.setAttribute("aria-expanded", "false");
     if (menu) menu.hidden = true;
+    cabinetNavController?.refresh();
   }
 
   function renderCabinetNav() {
+    const paid = state.access.accompaniment;
+    if (cabinetNav && cabinetNavPaid === paid) {
+      updateCabinetNav(cabinetNav);
+      return cabinetNav;
+    }
+    cabinetNavController?.destroy();
+    cabinetNavController = null;
     const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета" } });
+    nav.append(node("canvas", { className: "liquid-nav__canvas", attrs: { "aria-hidden": "true" } }),
+      node("span", { className: "liquid-nav__lens", attrs: { "aria-hidden": "true" } }));
     const active = state.page === "services" ? "services" : state.tab;
     const tabs = [["home", "Главная"], ["appointments", "Записи"], ["services", "Услуги"],
       state.access.accompaniment ? ["habits", "Привычки"] : ["materials", "Материалы"]];
-    const moreTabs = [ ...(state.access.accompaniment ? [["program", "Задачи"]] : []), ["materials", "Материалы"],
+    const moreTabs = [ ...(state.access.accompaniment ? [["program", "Задачи"], ["materials", "Материалы"]] : []),
       ...(state.access.accompaniment ? [["progress", "Прогресс"]] : []), ["profile", "Профиль"] ];
     function go(key) {
       state.cabinetMore = false;
@@ -1169,7 +1184,7 @@
     }
     function tabButton(key, label, onClick, extra = {}) {
       return node("button", { type: "button", className: "miniapp-nav-item" + (key === "services" ? " miniapp-nav-item--central" : ""),
-        attrs: { "aria-current": active === key ? "page" : null, ...extra }, onClick },
+        attrs: { "data-nav-key": key, "aria-current": active === key ? "page" : null, ...extra }, onClick },
         [node("span", { className: "miniapp-nav-icon" }, [navigationIcon(key)]), node("span", { className: "miniapp-nav-label", text: label })]);
     }
     for (const [key, label] of tabs) nav.append(tabButton(key, label, () => go(key)));
@@ -1180,15 +1195,36 @@
       state.cabinetMore = !state.cabinetMore;
       more.setAttribute("aria-expanded", String(state.cabinetMore));
       menu.hidden = !state.cabinetMore;
-    }, { "data-cabinet-more": "", "aria-expanded": String(state.cabinetMore), "aria-controls": "cabinet-more-menu",
+      cabinetNavController?.refresh();
+    }, { "data-cabinet-more": "", "data-nav-key": "more", "aria-expanded": String(state.cabinetMore), "aria-controls": "cabinet-more-menu",
       "aria-current": !tabs.some(([key]) => key === active) && moreTabs.some(([key]) => key === active) ? "page" : null });
     for (const [key, label] of moreTabs) {
-      menu.append(node("button", { type: "button", className: "miniapp-more-item", attrs: { "aria-current": active === key ? "page" : null },
+      menu.append(node("button", { type: "button", className: "miniapp-more-item", attrs: { "data-nav-key": key, "aria-current": active === key ? "page" : null },
         onClick: () => go(key) }, [navigationIcon(key), node("span", { text: label })]));
     }
     group.append(more, menu);
     nav.append(group);
+    cabinetNav = nav;
+    cabinetNavPaid = paid;
     return nav;
+  }
+  function updateCabinetNav(nav) {
+    const active = state.page === "services" ? "services" : state.tab;
+    const buttons = [...nav.querySelectorAll(".miniapp-nav-item")];
+    for (const item of buttons) {
+      const selected = item.dataset.navKey === active ||
+        (item.hasAttribute("data-cabinet-more") && !buttons.some(button => button.dataset.navKey === active));
+      if (selected) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
+    const more = nav.querySelector("[data-cabinet-more]");
+    const menu = nav.querySelector("#cabinet-more-menu");
+    more.setAttribute("aria-expanded", String(state.cabinetMore));
+    menu.hidden = !state.cabinetMore;
+    for (const item of menu.querySelectorAll("[data-nav-key]")) {
+      if (item.dataset.navKey === active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
   }
   function renderSignIn(main) {
     main.append(...title("Личный кабинет", "Откройте приложение через Telegram-бота."));
@@ -1204,6 +1240,7 @@
     const previousMain = state.page === "booking" ? root.querySelector(".miniapp-booking-main") : null;
     const previousScroll = previousMain?.scrollTop || 0;
     const focusKey = previousMain?.contains(document.activeElement) ? document.activeElement.dataset.bookingFocus : null;
+    const navFocusKey = cabinetNav?.contains(document.activeElement) ? document.activeElement.dataset.navKey : null;
     root.replaceChildren();
     root.append(header());
     const status = statusRegion();
@@ -1219,7 +1256,18 @@
       main.append(node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
     }
     root.append(main);
-    if (state.access.cabinet && ["cabinet", "services"].includes(state.page)) root.append(renderCabinetNav());
+    if (state.access.cabinet && ["cabinet", "services"].includes(state.page)) {
+      const nav = renderCabinetNav();
+      root.append(nav);
+      updateCabinetNav(nav);
+      if (!cabinetNavController) cabinetNavController = createLiquidNav(nav);
+      const activeNav = nav.querySelector(".miniapp-nav-item[aria-current='page']");
+      cabinetNavController.update(activeNav);
+      if (navFocusKey) [...nav.querySelectorAll("[data-nav-key]")].find(item => item.dataset.navKey === navFocusKey)?.focus({ preventScroll: true });
+    } else if (cabinetNav) {
+      cabinetNavController?.destroy();
+      cabinetNavController = cabinetNav = cabinetNavPaid = null;
+    }
     if (state.page === "booking") {
       const confirmation = bookingConfirmation();
       if (confirmation) root.append(confirmation);

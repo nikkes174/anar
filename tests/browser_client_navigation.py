@@ -1,6 +1,7 @@
 """Client navigation browser regression. Run with uv run python -m unittest tests.browser_client_navigation.
 
-Set ANAR_NAV_SCREENSHOT_DIR to save viewport screenshots. All API responses are synthetic.
+Set ANAR_NAV_SCREENSHOT_DIR to save viewport screenshots and ANAR_NAV_VIDEO_DIR
+to record the 390px paid transition. All API responses are synthetic.
 """
 import mimetypes
 import os
@@ -61,8 +62,16 @@ class ClientNavigationBrowserTests(unittest.TestCase):
 
     def exercise(self, browser, engine, width, paid):
         height = 844 if width < 768 else 1024
-        context = browser.new_context(viewport={"width": width, "height": height})
+        options = {"viewport": {"width": width, "height": height}}
+        video_dir = os.environ.get("ANAR_NAV_VIDEO_DIR") if width == 390 and paid else None
+        if video_dir:
+            video_directory = Path(video_dir) / engine
+            video_directory.mkdir(parents=True, exist_ok=True)
+            options["record_video_dir"] = str(video_directory)
+            options["record_video_size"] = {"width": width, "height": height}
+        context = browser.new_context(**options)
         errors, forbidden_requests = [], []
+        page = None
         try:
             context.add_init_script("""window.Telegram = { WebApp: {
               platform: 'ios', initData: 'synthetic', isFullscreen: true,
@@ -100,6 +109,11 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
             nav = page.get_by_role("navigation", name="Разделы кабинета")
             expect(nav).to_be_visible()
+            expect(nav).to_have_attribute("data-glass-mode", "webgl")
+            expect(nav).to_have_attribute("data-glass-ready", "")
+            original_nav = nav.element_handle()
+            self.assertIsNotNone(original_nav)
+            self.assertEqual(nav.locator("canvas.liquid-nav__canvas").count(), 1)
             expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
             buttons = nav.locator(".miniapp-nav-item")
             expect(buttons).to_have_count(5)
@@ -141,15 +155,26 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             nav.get_by_role("button", name="Записи", exact=True).click()
             expect(page.get_by_role("heading", name="Мои записи и услуги")).to_be_visible()
             expect(nav.get_by_role("button", name="Записи")).to_have_attribute("aria-current", "page")
+            self.assertTrue(nav.evaluate("(el, original) => el === original", original_nav))
+            self.assert_lens_settled(page)
             nav.get_by_role("button", name="Услуги", exact=True).click()
             expect(nav.get_by_role("button", name="Услуги")).to_have_attribute("aria-current", "page")
             expect(page.get_by_text("Консультация", exact=True)).to_be_visible()
+            self.assertTrue(nav.evaluate("(el, original) => el === original", original_nav))
+            self.assert_lens_settled(page)
             nav.get_by_role("button", name="Главная", exact=True).click()
+            self.assert_lens_settled(page)
             more = nav.get_by_role("button", name="Ещё", exact=True)
             more.click()
             expect(more).to_have_attribute("aria-expanded", "true")
             menu = page.locator("#cabinet-more-menu")
             expect(menu).to_be_visible()
+            expect(menu.get_by_role("button", name="Материалы", exact=True)).to_have_count(1 if paid else 0)
+            page.wait_for_function("""() => {
+              const canvas = document.querySelector('.liquid-nav__canvas').getBoundingClientRect();
+              const menu = document.querySelector('#cabinet-more-menu').getBoundingClientRect();
+              return canvas.top <= menu.top && canvas.bottom >= menu.bottom;
+            }""")
             menu.evaluate("el => Promise.all(el.getAnimations().map(animation => animation.finished))")
             menu_box, nav_box = menu.bounding_box(), nav.bounding_box()
             self.assertIsNotNone(menu_box)
@@ -158,7 +183,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             self.assertGreaterEqual(menu_box["y"], 95)
             self.assertLessEqual(menu_box["x"] + menu_box["width"], width)
             self.assertLessEqual(menu_box["y"] + menu_box["height"], nav_box["y"])
-            if output and width == 390:
+            if output:
                 page.screenshot(path=str(directory / f"{width}-{'paid' if paid else 'unpaid'}-more.png"))
             for label in ("Задачи", "Прогресс"):
                 expect(menu.get_by_role("button", name=label, exact=True)).to_have_count(1 if paid else 0)
@@ -175,6 +200,10 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             expect(more).to_have_attribute("aria-current", "page")
             nav.get_by_role("button", name="Привычки" if paid else "Материалы", exact=True).click()
             expect(page.get_by_role("heading", name="Мои привычки" if paid else "Материалы", exact=True)).to_be_visible()
+            if width == 390 and paid:
+                self.assert_spring_motion(page, nav)
+                self.assert_context_recovery(page, nav)
+            original_nav.dispose()
             page.emulate_media(reduced_motion="reduce")
             page.wait_for_function("""() => {
               const button = document.querySelector('.miniapp-nav-item');
@@ -195,6 +224,92 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             self.assertEqual(forbidden_requests, [])
         finally:
             context.close()
+            if video_dir and page and page.video:
+                Path(page.video.path()).replace(video_directory / "navigation.webm")
+
+    def assert_lens_settled(self, page):
+        page.wait_for_function("""() => {
+          const active = document.querySelector('.miniapp-nav-item[aria-current="page"]');
+          const lens = document.querySelector('.liquid-nav__lens');
+          if (!active || !lens) return false;
+          const a = active.getBoundingClientRect(), l = lens.getBoundingClientRect();
+          return Math.abs(a.left - l.left) < 1 && Math.abs(a.width - l.width) < 1;
+        }""")
+
+    def assert_context_recovery(self, page, nav):
+        supported = page.evaluate("""() => {
+          const gl = document.querySelector('.liquid-nav__canvas').getContext('webgl2');
+          window.testGlassLoss = gl?.getExtension('WEBGL_lose_context');
+          return Boolean(window.testGlassLoss);
+        }""")
+        self.assertTrue(supported, "WebGL loss extension is required for this regression")
+        page.evaluate("window.testGlassLoss.loseContext()")
+        expect(nav).to_have_attribute("data-glass-mode", "fallback")
+        nav.get_by_role("button", name="Ещё", exact=True).click()
+        expect(page.locator("#cabinet-more-menu")).to_be_visible()
+        page.keyboard.press("Escape")
+        page.evaluate("window.testGlassLoss.restoreContext()")
+        expect(nav).to_have_attribute("data-glass-mode", "webgl", timeout=15000)
+        expect(nav).to_have_attribute("data-glass-ready", "")
+        self.assertEqual(nav.locator("canvas.liquid-nav__canvas").count(), 1)
+
+    def assert_spring_motion(self, page, nav):
+        # Observe the real lens while a user changes tabs, without changing the DOM.
+        page.evaluate("""() => {
+          const lens = document.querySelector('.liquid-nav__lens');
+          window.testLensPositions = [lens.getBoundingClientRect().left];
+          window.testLensObserver = new MutationObserver(() => {
+            window.testLensPositions.push(lens.getBoundingClientRect().left);
+          });
+          window.testLensObserver.observe(lens, {attributes: true, attributeFilter: ['style']});
+        }""")
+        nav.get_by_role("button", name="Главная", exact=True).click()
+        self.assert_lens_settled(page)
+        positions = page.evaluate("""() => {
+          window.testLensObserver.disconnect();
+          return window.testLensPositions;
+        }""")
+        self.assertGreater(len(set(round(x) for x in positions)), 2, "Lens should move between tabs")
+
+    def test_webgl_unavailable_uses_working_fallback(self):
+        with sync_playwright() as playwright:
+            for engine in ("chromium", "webkit"):
+                with self.subTest(engine=engine):
+                    browser = getattr(playwright, engine).launch()
+                    try:
+                        context = browser.new_context(viewport={"width": 390, "height": 844})
+                        context.add_init_script("""window.Telegram = {WebApp: {
+                          initData: 'synthetic', onEvent() {}, ready() {}, isVersionAtLeast() {return false;}
+                        }};
+                        const originalGetContext = HTMLCanvasElement.prototype.getContext;
+                        HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                          return type === 'webgl2' ? null : originalGetContext.call(this, type, ...args);
+                        };""")
+                        context.route("https://**/*", lambda route: route.abort())
+
+                        def respond(route):
+                            path = urlsplit(route.request.url).path
+                            if path.endswith("/bootstrap"):
+                                route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
+                                                    "access": {"cabinet": True, "accompaniment": False}, "contacts": {}})
+                            elif path.endswith("/services"):
+                                route.fulfill(json={"services": []})
+                            else:
+                                route.fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
+
+                        context.route("**/api/**", respond)
+                        page = context.new_page()
+                        page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
+                        nav = page.get_by_role("navigation", name="Разделы кабинета")
+                        expect(nav).to_have_attribute("data-glass-mode", "fallback")
+                        expect(nav.locator(".liquid-nav__canvas")).to_be_hidden()
+                        nav.get_by_role("button", name="Ещё", exact=True).click()
+                        expect(page.locator("#cabinet-more-menu")).to_be_visible()
+                        nav.get_by_role("button", name="Главная", exact=True).click()
+                        expect(nav.get_by_role("button", name="Главная")).to_have_attribute("aria-current", "page")
+                        context.close()
+                    finally:
+                        browser.close()
 
     def test_navigation_at_mobile_and_tablet_widths(self):
         with sync_playwright() as playwright:
