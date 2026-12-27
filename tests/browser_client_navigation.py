@@ -377,12 +377,19 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                                 page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
                                 if slow:
                                     expect(page.locator('dna-loader[aria-label="Загрузка раздела"]')).to_be_visible()
+                                    nav = page.get_by_role("navigation", name="Разделы кабинета")
+                                    expect(nav).to_be_visible()
                                     page.wait_for_timeout(1100)  # Simulate a slow API response.
                                     self.assertTrue(held)
                                     self.assertEqual(page.evaluate("window.reveals"), 0)
                                     expect(page.get_by_role("heading", name="Главная", exact=True)).to_have_count(0)
                                     held[0].fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
                                 expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
+                                if slow:
+                                    self.assertEqual(nav.evaluate("el => getComputedStyle(el).opacity"), "1")
+                                    self.assertFalse(nav.evaluate("""el => el.getAnimations().some(animation =>
+                                      animation.effect?.getKeyframes().some(frame => 'opacity' in frame))"""),
+                                      "Already visible navigation must not fade out when content arrives")
                                 page.wait_for_function("window.reveals > 0")
                                 page.wait_for_function("!document.querySelector('.screen-reveal-item, .screen-reveal-particles')")
                                 before = page.evaluate("window.reveals")

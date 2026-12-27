@@ -127,6 +127,9 @@ export function revealScreen(main, nav, key, ready = true) {
     clearParticles();
     navAnimation?.cancel(); navAnimation = null;
   }
+  // The navigation is already visible while the screen waits for data.
+  // Do not fade it out when the content becomes ready.
+  if (nav && !ready) seenNav.add(nav);
   // Start the timeline only once the destination's actual content exists.
   // Subsequent renders (form edits, marks and refreshes) do not replay it.
   if (ready && !loaded) revealContent(main, nav);

@@ -1,7 +1,7 @@
 # Graph Report - anar  (2026-12-27)
 
 ## Corpus Check
-- 99 files · ~104,699 words
+- 99 files · ~104,758 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 5 file(s) not represented in the graph (top: (none) 3, .LICENSE 1, .lock 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `23351a7e`
+- Built from commit: `ddcecbfb`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -80,16 +80,16 @@
 10. `Service` - 39 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `ServiceRequestIntegrationTest` --uses--> `PeriodPaymentPayload`  [INFERRED]
-  tests/test_service_requests.py → miniapp/program_admin.py
-- `ProgramLifecycleIntegrationTests` --uses--> `ConsultationStatusPayload`  [INFERRED]
-  tests/test_program_lifecycle.py → miniapp/admin.py
-- `ProgramLifecycleIntegrationTests` --uses--> `OrderStatusPayload`  [INFERRED]
-  tests/test_program_lifecycle.py → miniapp/admin.py
-- `ProgramLifecycleIntegrationTests` --uses--> `AccessGrant`  [INFERRED]
-  tests/test_program_lifecycle.py → miniapp/models.py
-- `ProgramLifecycleIntegrationTests` --uses--> `AdminUser`  [INFERRED]
-  tests/test_program_lifecycle.py → miniapp/models.py
+- `AdminServiceEditorIntegrationTest` --uses--> `BackgroundJob`  [INFERRED]
+  tests/test_admin_service_editor.py → miniapp/models.py
+- `BookingFollowupTests` --uses--> `BackgroundJob`  [INFERRED]
+  tests/test_booking_followup.py → miniapp/models.py
+- `ServiceRequestIntegrationTest` --uses--> `NotificationDelivery`  [INFERRED]
+  tests/test_service_requests.py → miniapp/models.py
+- `AdminServiceEditorIntegrationTest` --uses--> `Program`  [INFERRED]
+  tests/test_admin_service_editor.py → miniapp/models.py
+- `ServiceRequestIntegrationTest` --uses--> `ProgramPeriod`  [INFERRED]
+  tests/test_service_requests.py → miniapp/models.py
 
 ## Import Cycles
 - None detected.
@@ -256,16 +256,16 @@ Nodes (18): compileShader(), createGlassRenderer(), drawBackground(), render(), 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `create_app()` connect `.load` to `test_program_lifecycle.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `browser_intake.py`, `_dsn`, `HabitPostgresTestCase`, `test_miniapp_core.py`?**
-  _High betweenness centrality (0.041) - this node is a cross-community bridge._
+- **Why does `User` connect `User` to `habits_api.py`, `admin.py`, `test_program_lifecycle.py`, `worker.py`, `api.py`, `ServiceRequestIntegrationTest`, `_dsn`, `booking_followup.py`, `auth.py`?**
+  _High betweenness centrality (0.045) - this node is a cross-community bridge._
 - **Are the 72 inferred relationships involving `AdminUser` (e.g. with `admin_documents()` and `admin_materials()`) actually correct?**
   _`AdminUser` has 72 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `anar` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `habits_api.py` be split into smaller, more focused modules?**
   _Cohesion score 0.09702660406885759 - nodes in this community are weakly interconnected._
-- **Why does `CoreSettings` connect `api.py` to `admin.py`, `User`, `hashlib`, `test_program_lifecycle.py`, `worker.py`, `main.py`, `_dsn`, `.load`, `test_miniapp_core.py`, `auth.py`?**
-  _High betweenness centrality (0.036) - this node is a cross-community bridge._
+- **Why does `_dsn()` connect `_dsn` to `admin.py`, `hashlib`, `test_program_lifecycle.py`, `worker.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `browser_intake.py`, `test_miniapp_core.py`, `booking_followup.py`?**
+  _High betweenness centrality (0.028) - this node is a cross-community bridge._
 - **Are the 64 inferred relationships involving `User` (e.g. with `assign_material()` and `client_detail()`) actually correct?**
   _`User` has 64 INFERRED edges - model-reasoned connections that need verification._
 - **Should `app.js` be split into smaller, more focused modules?**
