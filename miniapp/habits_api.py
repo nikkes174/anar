@@ -75,7 +75,7 @@ async def admin_client(session: AsyncSession, user_id: int) -> User:
 
 
 async def tracker(session: AsyncSession, user: User, day: date | None, viewer: str) -> dict:
-    today = local_today(user.timezone)
+    today = local_today(CLINIC_TIMEZONE)
     selected = checked_date(day, today)
     first = selected - timedelta(days=selected.weekday())
     habits, rules, marks = await load_data(session, [user.id], first, first + timedelta(days=6))
@@ -85,7 +85,7 @@ async def tracker(session: AsyncSession, user: User, day: date | None, viewer: s
 
 
 async def stats(session: AsyncSession, user: User, period: str, habit_id: UUID | None) -> dict:
-    today = local_today(user.timezone)
+    today = local_today(CLINIC_TIMEZONE)
     mark_from = today - timedelta(days=int(period) - 1) if period in {"7", "30"} else None
     habits, rules, marks = await load_data(session, [user.id], mark_from, today)
     return statistics(habits, rules, marks, today, period, habit_id)
@@ -109,7 +109,7 @@ async def client_stats(period: str = "7", habit_id: UUID | None = None,
 async def client_create(payload: HabitCreate, user: User = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
     await require_accompaniment(user, session, lock=True)
-    habit, _ = await create_habit(session, user, "self", user.id, payload, local_today(user.timezone))
+    habit, _ = await create_habit(session, user, "self", user.id, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -119,7 +119,7 @@ async def client_update(habit_id: UUID, payload: HabitFields, user: User = Depen
                         session: AsyncSession = Depends(get_session)):
     await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
-    await update_habit(session, habit, payload, local_today(user.timezone))
+    await update_habit(session, habit, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -129,7 +129,7 @@ async def client_archive(habit_id: UUID, user: User = Depends(current_client),
                          session: AsyncSession = Depends(get_session)):
     await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
-    await archive_habit(session, habit, local_today(user.timezone))
+    await archive_habit(session, habit, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -139,8 +139,8 @@ async def client_mark(habit_id: UUID, day: date, payload: MarkPayload, user: Use
                       session: AsyncSession = Depends(get_session)):
     await require_accompaniment(user, session, lock=True)
     habit = await locked_habit(session, user.id, habit_id)
-    result = await set_mark(session, habit, checked_date(day, local_today(user.timezone)), payload.completed,
-                            local_today(user.timezone), delta=payload.delta)
+    result = await set_mark(session, habit, checked_date(day, local_today(CLINIC_TIMEZONE)), payload.completed,
+                            local_today(CLINIC_TIMEZONE), delta=payload.delta)
     await session.commit()
     return result
 
@@ -155,7 +155,7 @@ async def admin_habit_clients(q: str = Query(default="", max_length=100), limit:
         term = f"%{q.strip()}%"
         query = query.where(or_(User.first_name.ilike(term), User.last_name.ilike(term), User.username.ilike(term)))
     users = list((await session.scalars(query.order_by(User.last_name, User.first_name, User.id).offset(offset).limit(limit))).all())
-    clinic_day = local_today()
+    clinic_day = local_today(CLINIC_TIMEZONE)
     habits, rules, marks = await load_data(session, [user.id for user in users],
                                            clinic_day - timedelta(days=31), clinic_day + timedelta(days=1))
     by_user = {user.id: [] for user in users}
@@ -163,7 +163,7 @@ async def admin_habit_clients(q: str = Query(default="", max_length=100), limit:
         by_user[habit.user_id].append(habit)
     result = []
     for user in users:
-        today = local_today(user.timezone)
+        today = local_today(CLINIC_TIMEZONE)
         owned = by_user[user.id]
         active = [habit for habit in owned if is_active(habit, rules[habit.id], today)]
         result.append({"id": user.id, "name": " ".join(filter(None, [user.first_name, user.last_name])) or "Без имени",
@@ -192,7 +192,7 @@ async def admin_create(client_id: int, payload: HabitCreate, admin: AdminUser = 
                        session: AsyncSession = Depends(get_session)):
     owner(admin)
     user = await admin_client(session, client_id)
-    habit, _ = await create_habit(session, user, "doctor", admin.id, payload, local_today(user.timezone))
+    habit, _ = await create_habit(session, user, "doctor", admin.id, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -203,7 +203,7 @@ async def admin_update(client_id: int, habit_id: UUID, payload: HabitFields,
     owner(admin)
     user = await admin_client(session, client_id)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
-    await update_habit(session, habit, payload, local_today(user.timezone))
+    await update_habit(session, habit, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
 
@@ -214,6 +214,6 @@ async def admin_archive(client_id: int, habit_id: UUID, admin: AdminUser = Depen
     owner(admin)
     user = await admin_client(session, client_id)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
-    await archive_habit(session, habit, local_today(user.timezone))
+    await archive_habit(session, habit, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}

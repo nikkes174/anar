@@ -26,7 +26,7 @@ from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
 from miniapp.jobs import enqueue_job
 from miniapp.migrate import _dsn, apply_migrations
-from miniapp.models import (AccessGrant, AdminUser, BackgroundJob, CheckIn, Consultation, NotificationDelivery, Order,
+from miniapp.models import (AccessGrant, AdminUser, BackgroundJob, BookingReservation, CheckIn, Consultation, NotificationDelivery, Order,
                             PauseInterval, Program, ProgramPeriod, Resource, Service, TaskInstance, TaskTemplate, User)
 from miniapp.program_admin import (ExtendProgramPayload, PeriodPaymentPayload, StartProgramPayload,
                                   admin_programs, extend_program, finish_program, pause_program, resume_program,
@@ -112,6 +112,7 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await conn.execute("DELETE FROM background_jobs WHERE id=ANY($1::uuid[])", jobs)
             await conn.execute("DELETE FROM consultation_history WHERE consultation_id IN (SELECT id FROM consultations WHERE order_id=ANY($1::uuid[]))", self.order_ids)
             await conn.execute("DELETE FROM consultations WHERE order_id=ANY($1::uuid[])", self.order_ids)
+            await conn.execute("DELETE FROM booking_reservations WHERE order_id=ANY($1::uuid[])", self.order_ids)
             await conn.execute("DELETE FROM access_grants WHERE order_id=ANY($1::uuid[])", self.order_ids)
             await conn.execute("DELETE FROM order_history WHERE order_id=ANY($1::uuid[])", self.order_ids)
             await conn.execute("DELETE FROM orders WHERE id=ANY($1::uuid[])", self.order_ids)
@@ -477,6 +478,13 @@ class ProgramLifecycleIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 session.add(consultation_order)
                 await session.flush()
                 self.order_ids.append(consultation_order.id)
+                starts = datetime.now(timezone.utc) + timedelta(days=1)
+                reservation = BookingReservation(id=uuid.uuid4(), order_id=consultation_order.id,
+                    client_id=self.user_ids[0], starts_at=starts, ends_at=starts + timedelta(hours=1), status="booked")
+                session.add(reservation)
+                await session.flush()
+                session.add(Consultation(order_id=consultation_order.id, client_id=self.user_ids[0],
+                                         reservation_id=reservation.id, status="scheduled"))
                 session.add(AccessGrant(id=uuid.uuid4(), order_id=consultation_order.id, client_id=self.user_ids[0],
                                         grant_type="consultation", status="active"))
                 for order_id in (self.order_ids[0], consultation_order.id):

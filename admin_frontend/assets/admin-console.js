@@ -104,6 +104,77 @@
     return select;
   }
 
+  function materialRecipientPicker(parent) {
+    const root = make("div", "admin-client-picker");
+    const search = formField(root, "Найти клиента", "material_client_search", "search", "", { maxlength: 100 });
+    search.placeholder = "Имя или имя пользователя";
+    const client = formField(root, "Клиент", "client_id", "select", "", { choices: [["", "Выберите клиента"]] });
+    const order = formField(root, "Заявка клиента", "material_order", "select", "", { choices: [["", "Выберите заявку"]] });
+    const message = make("small", "admin-form-hint");
+    message.setAttribute("role", "status");
+    const retry = action("Повторить", () => void load());
+    retry.hidden = true;
+    root.append(message, retry);
+    parent.append(root);
+    let sequence = 0, timer, loadedQuery = null, pendingQuery = null;
+    let clients = new Map();
+
+    function resetOrders() {
+      order.replaceChildren(new Option("Выберите заявку", ""));
+    }
+    function resetClients() {
+      clients = new Map();
+      client.replaceChildren(new Option("Выберите клиента", ""));
+      resetOrders();
+    }
+    async function load() {
+      const query = search.value.trim();
+      if (pendingQuery === query || loadedQuery === query) return;
+      const current = ++sequence;
+      pendingQuery = query;
+      retry.hidden = true;
+      message.textContent = "Поиск…";
+      try {
+        const result = await api("/material-recipients?" + new URLSearchParams({ q: query, limit: "30" }));
+        if (current !== sequence || !root.isConnected) return;
+        resetClients();
+        for (const entry of result.clients || []) {
+          clients.set(String(entry.id), entry);
+          const label = [entry.first_name, entry.last_name].filter(Boolean).join(" ") || "Без имени";
+          client.append(new Option(label + (entry.username ? " · @" + entry.username : ""), entry.id));
+        }
+        loadedQuery = query;
+        message.textContent = clients.size ? "" : "Подходящие клиенты не найдены.";
+      } catch (error) {
+        if (current !== sequence || !root.isConnected) return;
+        message.textContent = error.message;
+        retry.hidden = false;
+      } finally {
+        if (current === sequence) pendingQuery = null;
+      }
+    }
+    search.addEventListener("input", () => {
+      ++sequence;
+      clearTimeout(timer);
+      loadedQuery = pendingQuery = null;
+      retry.hidden = true;
+      message.textContent = "";
+      resetClients();
+      timer = setTimeout(() => void load(), 250);
+    });
+    search.addEventListener("focus", () => void load());
+    client.addEventListener("focus", () => void load());
+    client.addEventListener("change", () => {
+      resetOrders();
+      for (const entry of clients.get(client.value)?.orders || []) {
+        const date = entry.starts_at ? displayDateTime(entry.starts_at) : displayDate(entry.created_at);
+        const status = statusLabels.consultation[entry.status] || statusLabels.request[entry.status] || "Неизвестный статус";
+        order.append(new Option((entry.service_name || "Услуга") + " · " + date + " · " + status, entry.id));
+      }
+    });
+    return { client, order };
+  }
+
   function money(cents, currency = "RUB") {
     return new Intl.NumberFormat("ru-RU", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format((cents || 0) / 100);
   }
@@ -1184,25 +1255,10 @@
         materialPreview(card, type, content);
         const publishedField = checkField(card, "Опубликован", "published", item.published);
         formField(card, "Заменить PDF", "file", "file", "", { wide: true });
-        const clientId = clientPicker(card, "client_id", false);
-        const order = formField(card, "Заявка клиента", "material_order", "select", "", { choices: [["", "Выберите заявку"]] });
+        const { client: clientId, order } = materialRecipientPicker(card);
         if (item.unscoped_client_ids?.length) {
           card.append(make("p", "admin-form-hint", "Есть выдачи без заявки. Для восстановления доступа выберите клиента и его заявку."));
         }
-        let orderRequest = 0;
-        clientId.addEventListener("change", async () => {
-          const sequence = ++orderRequest;
-          order.replaceChildren(new Option("Выберите заявку", ""));
-          if (!clientId.value) return;
-          try {
-            const client = await api("/clients/" + encodeURIComponent(clientId.value));
-            if (sequence !== orderRequest) return;
-            order.replaceChildren(new Option("Выберите заявку", ""));
-            for (const entry of client.orders || []) {
-              order.append(new Option((entry.service_name || "Услуга") + " · " + displayDate(entry.created_at), entry.id));
-            }
-          } catch (error) { if (sequence === orderRequest) notify(error.message, true); }
-        });
         const controls = make("div", "admin-console-row-actions");
         submitButton(card, "Сохранить материал");
         controls.append(action("Выдать клиенту", async () => {

@@ -1218,6 +1218,56 @@ async def update_program_task(task_id: uuid.UUID, payload: TaskAdminUpdatePayloa
     return {"id": str(task.id), "title": task.title, "description": task.description, "due_at": task.due_at.isoformat(), "status": task.status}
 
 
+def _material_recipient_orders():
+    """One eligibility rule for the picker and assignment, including historical titles."""
+    return (select(Order.id.label("order_id"), Order.client_id, Order.request_status, Order.created_at,
+                   Service.service_type, ServiceVersion.title.label("service_name"),
+                   Consultation.status.label("consultation_status"), BookingReservation.starts_at)
+        .select_from(Order)
+        .join(Service, Service.id == Order.service_id)
+        .join(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id,
+                                  ServiceVersion.version == Order.service_version))
+        .outerjoin(Consultation, and_(Consultation.order_id == Order.id,
+                                      Consultation.client_id == Order.client_id))
+        .outerjoin(BookingReservation, and_(BookingReservation.id == Consultation.reservation_id,
+                                           BookingReservation.order_id == Order.id,
+                                           BookingReservation.client_id == Order.client_id))
+        .where(Order.request_status.in_(("new", "review", "accepted")),
+               or_(Service.service_type == "accompaniment",
+                   and_(Service.service_type == "consultation",
+                        Consultation.status.in_(("scheduled", "moved", "done", "no_show")),
+                        BookingReservation.status == "booked"))))
+
+
+@router.get("/material-recipients")
+async def material_recipients(q: str = Query(default="", max_length=100), limit: int = Query(default=30, ge=1, le=100),
+                              offset: int = Query(default=0, ge=0), admin: AdminUser = Depends(current_admin),
+                              session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    eligible = _material_recipient_orders()
+    eligible_clients = eligible.with_only_columns(Order.client_id, maintain_column_froms=True)
+    users = select(User).where(User.id.in_(eligible_clients))
+    if q.strip():
+        term = f"%{q.strip()}%"
+        users = users.where(or_(func.concat_ws(" ", User.first_name, User.last_name).ilike(term), User.username.ilike(term)))
+    clients = (await session.scalars(users.order_by(User.last_name.asc().nulls_last(), User.first_name, User.id)
+                                     .offset(offset).limit(limit))).all()
+    if not clients:
+        return {"clients": []}
+    rows = (await session.execute(eligible.where(Order.client_id.in_([client.id for client in clients]))
+                                  .order_by(Order.created_at.desc(), Order.id))).all()
+    orders_by_client: dict[int, list[dict[str, object]]] = {client.id: [] for client in clients}
+    for row in rows:
+        orders_by_client[row.client_id].append({
+            "id": str(row.order_id), "service_name": row.service_name, "created_at": row.created_at.isoformat(),
+            "starts_at": row.starts_at.isoformat() if row.starts_at else None,
+            "status": row.consultation_status if row.service_type == "consultation" else row.request_status,
+        })
+    return {"clients": [{"id": client.id, "first_name": client.first_name, "last_name": client.last_name,
+                         "username": client.username, "orders": orders_by_client[client.id]}
+                        for client in clients if orders_by_client[client.id]]}
+
+
 @router.get("/materials")
 async def admin_materials(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
@@ -1311,10 +1361,11 @@ async def assign_material(resource_id: uuid.UUID, client_id: int, order_id: uuid
         raise HTTPException(status_code=404, detail="Материал или клиент не найден")
     if order_id is None:
         raise HTTPException(400, "Выберите заявку клиента")
-    order = await session.scalar(select(Order).where(Order.id == order_id, Order.client_id == client_id))
-    service = await session.get(Service, order.service_id) if order else None
-    if not service or service.service_type not in {"consultation", "accompaniment"}:
-        raise HTTPException(404, "Заявка клиента не найдена")
+    # Lock the order before validating so cancellation and assignment cannot race.
+    eligible = (await session.execute(_material_recipient_orders().where(
+        Order.id == order_id, Order.client_id == client_id).with_for_update(of=Order))).first()
+    if eligible is None:
+        raise HTTPException(404, "Заявка клиента недоступна для выдачи материала")
     existing = await session.scalar(select(ResourceAssignment).where(ResourceAssignment.resource_id == resource_id,
         ResourceAssignment.client_id == client_id, ResourceAssignment.order_id == order_id))
     if existing:
