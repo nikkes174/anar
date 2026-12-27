@@ -33,6 +33,13 @@ const initData = new URLSearchParams(fields).toString();
     const eventWaiters = [];
     ws.onmessage = event => {
       const message = JSON.parse(event.data);
+      if (message.method === 'Fetch.requestPaused') {
+        const sdk = fs.readFileSync(path.join(__dirname, '../fronted/miniapp/telegram-web-app.js'), 'utf8');
+        const body = Buffer.from('if (!window.Telegram?.WebApp) {\n' + sdk + '\n}').toString('base64');
+        void send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200,
+          responseHeaders: [{ name: 'Content-Type', value: 'text/javascript' }], body });
+        return;
+      }
       if (message.id !== undefined) {
         if (!pending.has(message.id)) return;
         const [resolve, reject] = pending.get(message.id);
@@ -238,6 +245,8 @@ const initData = new URLSearchParams(fields).toString();
       if (actual !== expected) throw Error('CDP select did not set ' + selector + ': expected ' + expected + ', got ' + actual);
     };
     await send('Page.enable');
+    // Preserve the synthetic WebApp injected below while allowing normal browser mode.
+    await send('Fetch.enable', { patterns: [{ urlPattern: '*telegram-web-app.js', requestStage: 'Request' }] });
     await send('Network.enable');
     await send('Network.setBlockedURLs', { urls: ['https://telegram.org/*', 'https://fonts.googleapis.com/*', 'https://fonts.gstatic.com/*'] });
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `if(localStorage.getItem('qa-no-telegram')!=='1'){window.__tgEvents={};window.__tgColors={};window.__tgSafe={top:20,right:0,bottom:16,left:0};window.__tgContentSafe={top:48,right:0,bottom:0,left:0};window.Telegram={WebApp:{get platform(){return localStorage.getItem('qa-platform') || (innerWidth<600?'ios':'tdesktop')},initData:${JSON.stringify(initData)},get safeAreaInset(){return innerWidth<600?window.__tgSafe:{top:0,right:0,bottom:0,left:0}},get contentSafeAreaInset(){return innerWidth<600?window.__tgContentSafe:{top:0,right:0,bottom:0,left:0}},ready(){},onEvent(n,f){window.__tgEvents[n]=f},requestFullscreen(){this.isFullscreen=true},setHeaderColor(c){window.__tgColors.header=c},setBackgroundColor(c){window.__tgColors.background=c},setBottomBarColor(c){window.__tgColors.bottom=c}}};}` });

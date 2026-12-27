@@ -13,7 +13,7 @@ class AssetBundle:
     def __init__(self, directory: Path, asset_directory: Path, prefix: str, extra: dict[str, bytes] | None = None):
         self.prefix = prefix
         self.assets = {path.name: path.read_bytes() for path in sorted(asset_directory.iterdir())
-                       if path.is_file() and path.suffix in {".css", ".js"}}
+                       if path.is_file() and path.suffix in {".css", ".js", ".woff2"}}
         self.assets.update(extra or {})
         html = (directory / "index.html").read_bytes()
         digest = hashlib.sha256(html)
@@ -29,6 +29,6 @@ class AssetBundle:
     def asset(self, version: str, filename: str) -> Response:
         if version != self.version or filename not in self.assets:
             raise HTTPException(status_code=404, detail="Версия ресурса устарела")
-        media = "text/css" if filename.endswith(".css") else "text/javascript"
+        media = {".css": "text/css", ".js": "text/javascript", ".woff2": "font/woff2"}[Path(filename).suffix]
         return Response(self.assets[filename], media_type=media,
                         headers={"Cache-Control": "public, max-age=31536000, immutable"})

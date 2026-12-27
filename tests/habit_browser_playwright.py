@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from playwright.sync_api import expect, sync_playwright
 
 from tests.habit_browser_seed import client_name, client_tid, database_url
+from tests.browser_telegram_mock import use_mock_telegram_sdk
 
 WIDTHS = (320, 360, 375, 390, 414, 430, 1440)
 TOKEN = "123456:synthetic-habit-browser"
@@ -54,6 +55,7 @@ def make_context(browser, width, tid, name, address_tag=1):
                                   is_mobile=mobile, has_touch=mobile, device_scale_factor=1,
                                   extra_http_headers={"X-Forwarded-For": f"198.18.0.{address_tag}"})
     context.add_init_script(telegram_script(tid, name))
+    use_mock_telegram_sdk(context)
     context.route("https://**/*", lambda route: route.abort())
     page = context.new_page()
     page.set_default_timeout(25000)

@@ -20,6 +20,9 @@ graphify-out
 openspec
 docs/qa/telegram-admin
 
+# Vendored Telegram SDK; local integration is in telegram-compat.js.
+fronted/miniapp/telegram-web-app.js
+
 # Secrets and local configuration
 .env
 .env.*

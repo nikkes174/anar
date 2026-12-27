@@ -12,13 +12,16 @@
   <link rel="stylesheet" href="/miniapp/assets/app.css">
   <link rel="stylesheet" href="/miniapp/assets/dna-loader.css">
   <link rel="stylesheet" href="/miniapp/assets/habit-components.css">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/miniapp/assets/telegram-shell.js" defer></script>
-  <script src="/miniapp/assets/dna-loader.js" defer></script>
+  <link rel="stylesheet" href="/miniapp/assets/startup-guard.css">
+  <script src="/miniapp/assets/startup-guard.js"></script>
+  <script src="/miniapp/assets/telegram-web-app.js" data-startup-critical></script>
+  <script src="/miniapp/assets/telegram-compat.js" defer data-startup-critical></script>
+  <script src="/miniapp/assets/telegram-shell.js" defer data-startup-critical></script>
+  <script src="/miniapp/assets/dna-loader.js" defer data-startup-critical></script>
   <script src="/miniapp/assets/dna-background.js" defer></script>
   <script src="/miniapp/assets/habit-components.js" defer></script>
   <script src="/miniapp/assets/habits.js" defer></script>
-  <script type="module" src="/miniapp/assets/app.js"></script>
+  <script type="module" src="/miniapp/assets/app.js" data-startup-critical></script>
 </head>
 <body class="miniapp-page">
   <div id="site-root">

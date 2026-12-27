@@ -5,6 +5,7 @@ import tempfile
 import hashlib
 import hmac
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -126,7 +127,20 @@ class MiniAppHealthTestCase(unittest.TestCase):
         self.assertEqual(admin_script.status_code, 200)
         self.assertEqual(console_script.status_code, 200)
         self.assertEqual(login_script.status_code, 200)
-        self.assertIn("https://telegram.org", miniapp.headers["content-security-policy"])
+        for page, prefix in ((miniapp, "/miniapp/assets"), (admin, "/admin/assets")):
+            csp = page.headers["content-security-policy"]
+            self.assertIn("script-src 'self'", csp)
+            self.assertIn("font-src 'self'", csp)
+            self.assertNotIn("fonts.googleapis.com", csp)
+            self.assertNotIn("fonts.gstatic.com", csp)
+            self.assertNotIn("https://telegram.org/js/", page.text)
+            self.assertRegex(page.text, rf"{prefix}/[a-f0-9]{{64}}/telegram-web-app\.js")
+            self.assertEqual(page.headers["cache-control"], "no-store")
+            version = re.search(rf"{prefix}/([a-f0-9]{{64}})/telegram-web-app\.js", page.text).group(1)
+            font = self.client.get(f"{prefix}/{version}/manrope-cyrillic.woff2")
+            self.assertEqual(font.status_code, 200)
+            self.assertEqual(font.headers["content-type"], "font/woff2")
+            self.assertIn("immutable", font.headers["cache-control"])
         self.assertRegex(miniapp.text, r"/miniapp/assets/[a-f0-9]{64}/dna-background\.js")
         self.assertIn('window.location.assign("/miniapp/")', admin_script.text)
         self.assertIn('window.location.assign("/miniapp/")', console_script.text)

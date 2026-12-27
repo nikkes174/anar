@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 import asyncpg
 from playwright.sync_api import Browser, Page, expect, sync_playwright
+from tests.browser_telegram_mock import use_mock_telegram_sdk
 
 
 BASE = os.environ.get("BROWSER_TEST_URL", "")
@@ -622,6 +623,7 @@ def run_engine(browser: Browser, engine: str) -> None:
                                       is_mobile=mobile, has_touch=mobile, device_scale_factor=1)
         try:
             context.add_init_script(telegram_script())
+            use_mock_telegram_sdk(context)
             context.route("https://**/*", lambda route: route.abort())
             page = context.new_page()
             page.set_default_timeout(12000)

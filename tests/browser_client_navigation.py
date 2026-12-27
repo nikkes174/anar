@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
+from tests.browser_telegram_mock import use_mock_telegram_sdk
 
 ASSETS = Path(__file__).resolve().parents[1] / "fronted" / "miniapp"
 WIDTHS = (320, 360, 390, 430, 768)
@@ -85,6 +86,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             video_directory = Path(video_dir) / engine
             video_directory.mkdir(parents=True, exist_ok=True)
         context = browser.new_context(**options)
+        use_mock_telegram_sdk(context)
         errors, forbidden_requests = [], []
         page = None
         try:
@@ -130,6 +132,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             if video_dir:
                 video_context = browser.new_context(**options, record_video_dir=str(video_directory),
                     record_video_size={"width": width, "height": height})
+                use_mock_telegram_sdk(video_context)
                 video_page = None
                 try:
                     video_context.add_init_script("""window.Telegram = { WebApp: {
@@ -364,6 +367,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                     for slow in (False, True):
                         with self.subTest(engine=engine, slow=slow):
                             context = browser.new_context(viewport={"width": 390, "height": 844})
+                            use_mock_telegram_sdk(context)
                             try:
                                 context.add_init_script("""window.Telegram = {WebApp: {
                                   platform: 'ios', initData: 'synthetic', onEvent() {}, ready() {},
@@ -431,6 +435,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                                     viewport={"width": width, "height": 844},
                                     is_mobile=True, has_touch=True, device_scale_factor=3,
                                 )
+                                use_mock_telegram_sdk(context)
                                 try:
                                     platform = "ios" if engine == "webkit" else "android"
                                     context.add_init_script("""window.Telegram = {WebApp: {
@@ -520,6 +525,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                     browser = getattr(playwright, engine).launch()
                     try:
                         context = browser.new_context(viewport={"width": 390, "height": 844})
+                        use_mock_telegram_sdk(context)
                         context.add_init_script("""window.Telegram = {WebApp: {
                           initData: 'synthetic', onEvent() {}, ready() {}, isVersionAtLeast() {return false;}
                         }};

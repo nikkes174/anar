@@ -9,12 +9,15 @@
   <link rel="stylesheet" href="/admin/assets/telegram-shell.css">
   <link rel="stylesheet" href="/admin/assets/dna-loader.css">
   <link rel="stylesheet" href="/admin/assets/habit-components.css">
-  <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <script src="/admin/assets/telegram-shell.js" defer></script>
-  <script src="/admin/assets/dna-loader.js" defer></script>
+  <link rel="stylesheet" href="/admin/assets/startup-guard.css">
+  <script src="/admin/assets/startup-guard.js"></script>
+  <script src="/admin/assets/telegram-web-app.js" data-startup-critical></script>
+  <script src="/admin/assets/telegram-compat.js" defer data-startup-critical></script>
+  <script src="/admin/assets/telegram-shell.js" defer data-startup-critical></script>
+  <script src="/admin/assets/dna-loader.js" defer data-startup-critical></script>
   <script src="/admin/assets/admin-controls.js" defer></script>
   <script src="/admin/assets/admin-schedule.js" defer></script>
-  <script src="/admin/assets/admin.js" defer></script>
+  <script src="/admin/assets/admin.js" defer data-startup-critical></script>
   <script src="/admin/assets/habit-components.js" defer></script>
   <script src="/admin/assets/admin-habits.js" defer></script>
   <script src="/admin/assets/admin-console.js" defer></script>

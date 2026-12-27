@@ -17,6 +17,7 @@ import asyncpg
 from playwright.sync_api import expect, sync_playwright
 
 from tests.browser_playwright import telegram_script
+from tests.browser_telegram_mock import use_mock_telegram_sdk
 
 
 def database_url() -> str:
@@ -85,6 +86,7 @@ def run() -> None:
                     context = browser.new_context(viewport={"width": width, "height": 844 if mobile else 900},
                                                   is_mobile=mobile, has_touch=mobile)
                     context.add_init_script(telegram_script())
+                    use_mock_telegram_sdk(context)
                     context.route("https://**/*", lambda route: route.abort())
                     page = context.new_page()
                     page.set_default_timeout(15000)

@@ -23,6 +23,7 @@ import asyncpg
 from playwright.sync_api import expect, sync_playwright
 
 from miniapp.migrate import _dsn, apply_migrations
+from tests.browser_telegram_mock import use_mock_telegram_sdk
 
 WIDTHS = (320, 375, 390, 430, 1440)
 TOKEN = "123456:synthetic-browser-token"
@@ -90,6 +91,7 @@ def exercise(browser, url: str, engine: str, width: int, telegram_id: int) -> No
                                   is_mobile=mobile, has_touch=mobile)
     try:
         context.add_init_script(telegram_script(telegram_id, ("ios" if engine == "webkit" else "android") if mobile else "tdesktop"))
+        use_mock_telegram_sdk(context)
         context.route("https://telegram.org/**", lambda route: route.abort())
         page = context.new_page()
         page.set_default_timeout(15000)

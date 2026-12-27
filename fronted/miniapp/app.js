@@ -1336,6 +1336,7 @@ import { revealScreen } from "./screen-reveal.js";
     try {
       await refreshBootstrap();
     } catch (error) {
+      if (!error.status || error.status >= 500) throw error;
       if (!initData && [401, 404].includes(error.status)) {
         state.page = "signin";
         state.notice = null;
@@ -1352,6 +1353,7 @@ import { revealScreen } from "./screen-reveal.js";
         await request("/api/miniapp/auth/telegram", { method: "POST", body: { init_data: initData } });
         await refreshBootstrap();
       } catch (authError) {
+        if (!authError.status || authError.status >= 500) throw authError;
         state.page = "signin";
         state.notice = { message: authError.message, kind: "error" };
         render();
@@ -1363,6 +1365,7 @@ import { revealScreen } from "./screen-reveal.js";
       const result = await request("/api/miniapp/services");
       state.services = result.services || [];
     } catch (error) {
+      if (!error.status || error.status >= 500) throw error;
       state.notice = { message: error.message, kind: "error" };
     }
     const launch = new URLSearchParams(window.location.search);
@@ -1391,7 +1394,15 @@ import { revealScreen } from "./screen-reveal.js";
   }
 
   if (root) {
-    void initialize();
+    window.StartupGuard?.started();
+    void initialize().then(() => window.StartupGuard?.ready()).catch(error => {
+      if (window.StartupGuard) window.StartupGuard.fail();
+      else {
+        state.page = "signin";
+        state.notice = { message: error.message, kind: "error" };
+        render();
+      }
+    });
     document.addEventListener("pointerdown", event => {
       if (state.cabinetMore && !event.target.closest(".miniapp-nav-more")) closeCabinetMore();
     });

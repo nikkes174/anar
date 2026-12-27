@@ -1,3 +1,5 @@
+@import url("./local-fonts.css");
+
 :root {
   color-scheme: light;
   --admin-ink: #281535;

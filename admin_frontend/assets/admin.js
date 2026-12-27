@@ -720,10 +720,15 @@ async function initialize() {
     return true;
   } catch (error) {
     if (error.status === 401 || error.status === 403) window.location.assign("/miniapp/");
+    else if (window.StartupGuard) window.StartupGuard.fail();
     else window.DNALoader?.announce(error.message, { error: true });
     document.querySelector("dna-loader[data-initial-loader]")?.remove();
     return false;
   }
 }
 
-window.AdminReady = initialize();
+window.StartupGuard?.started();
+window.AdminReady = initialize().then(ready => {
+  if (ready) window.StartupGuard?.ready();
+  return ready;
+});

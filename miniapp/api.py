@@ -38,6 +38,10 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
         "telegram-shell.js": shell, "telegram-shell.css": shell_style, "dna-loader.js": loader_script, "dna-loader.css": loader_style,
         "habit-components.js": (MINIAPP_FRONTEND / "habit-components.js").read_bytes(),
         "habit-components.css": (MINIAPP_FRONTEND / "habit-components.css").read_bytes(),
+        **{name: (MINIAPP_FRONTEND / name).read_bytes() for name in (
+            "telegram-web-app.js", "telegram-compat.js", "startup-guard.js", "startup-guard.css", "local-fonts.css"
+        )},
+        **{path.name: path.read_bytes() for path in MINIAPP_FRONTEND.glob("*.woff2")},
     })
 
     @asynccontextmanager
@@ -72,10 +76,10 @@ def create_app(settings: CoreSettings | None = None) -> FastAPI:
     async def security_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self' https://telegram.org; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; "
-            "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+            "default-src 'self'; script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; "
+            "connect-src 'self'; object-src 'none'; base-uri 'self'; "
+            "frame-ancestors 'self' https://web.telegram.org"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
