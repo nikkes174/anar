@@ -434,7 +434,6 @@ import { revealScreen } from "./screen-reveal.js";
       card.addEventListener("pointercancel", () => { moved = true; touchStart = null; });
       card.addEventListener("click", event => {
         if (event.detail !== 0 && moved) return;
-        try { window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("soft"); } catch (_) { /* Optional Telegram API. */ }
         selectService(service);
       });
       list.append(card);

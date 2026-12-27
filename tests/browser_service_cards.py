@@ -129,9 +129,10 @@ class ServiceCardsBrowserTest(unittest.TestCase):
                                 expected = [] if mode == "missing" else ["soft"]
                                 self.assertEqual(page.evaluate("window.hapticEvents"), expected)
                                 page.get_by_role("button", name="Назад").click()
+                                self.assertEqual(page.evaluate("window.hapticEvents"), expected * 2)
                                 accompaniment.press("Enter")
                                 expect(page.get_by_role("button", name="Оставить заявку")).to_be_visible()
-                                self.assertEqual(page.evaluate("window.hapticEvents"), expected * 2)
+                                self.assertEqual(page.evaluate("window.hapticEvents"), expected * 3)
                                 self.assertEqual(errors, [])
                             finally:
                                 context.close()
