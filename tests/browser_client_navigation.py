@@ -1,10 +1,11 @@
 """Client navigation browser regression. Run with uv run python -m unittest tests.browser_client_navigation.
 
 Set ANAR_NAV_SCREENSHOT_DIR to save viewport screenshots and ANAR_NAV_VIDEO_DIR
-to record the 390px paid transition. All API responses are synthetic.
+to record the 390px paid startup. All API responses are synthetic.
 """
 import mimetypes
 import os
+import re
 import threading
 import unittest
 from datetime import date
@@ -67,8 +68,6 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         if video_dir:
             video_directory = Path(video_dir) / engine
             video_directory.mkdir(parents=True, exist_ok=True)
-            options["record_video_dir"] = str(video_directory)
-            options["record_video_size"] = {"width": width, "height": height}
         context = browser.new_context(**options)
         errors, forbidden_requests = [], []
         page = None
@@ -79,6 +78,14 @@ class ClientNavigationBrowserTests(unittest.TestCase):
               contentSafeAreaInset: {top: 48, bottom: 0, left: 0, right: 0},
               onEvent() {}, ready() {}, requestFullscreen() {}, isVersionAtLeast() {return true;}
             }};""")
+            if width == 390 and paid:
+                context.add_init_script("""window.revealEvents = 0;
+                  new MutationObserver(records => {
+                    for (const record of records) {
+                      if (record.type === 'attributes' && record.target.classList.contains('screen-reveal-item')) window.revealEvents++;
+                    }
+                  }).observe(document, {subtree: true, attributes: true, attributeFilter: ['class']});
+                """)
             context.route("https://**/*", lambda route: route.abort())
 
             def respond(route):
@@ -104,6 +111,29 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                     route.fulfill(json=responses[path])
 
             context.route("**/api/**", respond)
+            if video_dir:
+                video_context = browser.new_context(**options, record_video_dir=str(video_directory),
+                    record_video_size={"width": width, "height": height})
+                video_page = None
+                try:
+                    video_context.add_init_script("""window.Telegram = { WebApp: {
+                      platform: 'ios', initData: 'synthetic', isFullscreen: true,
+                      safeAreaInset: {top: 47, bottom: 34, left: 0, right: 0},
+                      contentSafeAreaInset: {top: 48, bottom: 0, left: 0, right: 0},
+                      onEvent() {}, ready() {}, requestFullscreen() {}, isVersionAtLeast() {return true;}
+                    }};""")
+                    video_context.route("https://**/*", lambda route: route.abort())
+                    video_context.route("**/api/**", respond)
+                    video_page = video_context.new_page()
+                    video_page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
+                    expect(video_page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
+                    video_page.wait_for_function("""() => !document.querySelector('.screen-reveal-item, .screen-reveal-particles')
+                      && !document.querySelector('.miniapp-bottom-nav').getAnimations().length""")
+                    video_page.wait_for_timeout(200)  # Hold the completed frame for the recording.
+                finally:
+                    video_context.close()
+                if video_page and video_page.video:
+                    Path(video_page.video.path()).replace(video_directory / "startup.webm")
             page = context.new_page()
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
@@ -116,11 +146,32 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             self.assertEqual(nav.locator("canvas.liquid-nav__canvas").count(), 1)
             expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
             buttons = nav.locator(".miniapp-nav-item")
-            expect(buttons).to_have_count(5)
-            expected = ["Главная", "Записи", "Услуги", "Привычки" if paid else "Материалы", "Ещё"]
+            expected = ["Главная", "Материалы", *(["Привычки"] if paid else []), "Профиль", "Ещё"]
+            expect(buttons).to_have_count(len(expected))
+            expect(nav).to_have_attribute("data-tab-count", str(len(expected)))
             for i, label in enumerate(expected):
                 expect(buttons.nth(i)).to_have_accessible_name(label)
-            expect(nav.get_by_role("button", name="Главная")).to_have_attribute("aria-current", "page")
+            home = nav.get_by_role("button", name="Главная")
+            expect(home).to_have_attribute("aria-current", "page")
+            self.assertNotEqual(home.evaluate("el => getComputedStyle(el).color"),
+                                nav.get_by_role("button", name="Материалы").evaluate("el => getComputedStyle(el).color"))
+            self.assertEqual(nav.locator(".miniapp-nav-item--central").count(), int(paid))
+            if paid:
+                expect(nav.locator(".miniapp-nav-item--central")).to_have_accessible_name("Привычки")
+            self.assertNotRegex(page.title(), re.compile("Анар|Сулейманов", re.I))
+            self.assertNotRegex(page.locator('meta[name="description"]').get_attribute("content") or "",
+                                re.compile("Анар|Сулейманов", re.I))
+            self.assertNotRegex(page.locator("body").inner_text(), re.compile("Анар|Сулейманов", re.I))
+            page.wait_for_function("""() => !document.querySelector('.screen-reveal-item, .screen-reveal-particles')
+              && !document.querySelector('.miniapp-bottom-nav').getAnimations().length""")
+            if width == 390 and paid:
+                self.assertGreater(page.evaluate("window.revealEvents"), 0, "Initial content should reveal")
+                before = page.evaluate("window.revealEvents")
+                with page.expect_response(lambda response: response.url.endswith("/api/miniapp/cabinet/summary")) as refresh:
+                    home.click()
+                self.assertTrue(refresh.value.ok)
+                page.wait_for_function("!document.querySelector('.screen-reveal-item, .screen-reveal-particles')")
+                self.assertEqual(page.evaluate("window.revealEvents"), before, "Same screen must not replay its entrance")
             # Each control and label must fit its own cell and the visible viewport.
             geometry = nav.evaluate("""nav => {
               const n = nav.getBoundingClientRect();
@@ -152,24 +203,33 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                 directory.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(directory / f"{width}-{'paid' if paid else 'unpaid'}-home.png"))
 
-            nav.get_by_role("button", name="Записи", exact=True).click()
+            more = nav.get_by_role("button", name="Ещё", exact=True)
+            more.click()
+            menu = page.locator("#cabinet-more-menu")
+            expect(menu).to_be_visible()
+            for label in ("Услуги", "Записи", "Задачи", "Прогресс"):
+                expect(menu.get_by_role("button", name=label, exact=True)).to_have_count(
+                    1 if paid or label in ("Услуги", "Записи") else 0)
+            expect(menu.get_by_role("button", name="Материалы", exact=True)).to_have_count(0)
+            menu.get_by_role("button", name="Записи", exact=True).click()
             expect(page.get_by_role("heading", name="Мои записи и услуги")).to_be_visible()
-            expect(nav.get_by_role("button", name="Записи")).to_have_attribute("aria-current", "page")
+            expect(more).to_have_attribute("aria-current", "page")
             self.assertTrue(nav.evaluate("(el, original) => el === original", original_nav))
             self.assert_lens_settled(page)
-            nav.get_by_role("button", name="Услуги", exact=True).click()
-            expect(nav.get_by_role("button", name="Услуги")).to_have_attribute("aria-current", "page")
+            more.click()
+            expect(menu.get_by_role("button", name="Записи", exact=True)).to_have_attribute("aria-current", "page")
+            menu.get_by_role("button", name="Услуги", exact=True).click()
+            expect(more).to_have_attribute("aria-current", "page")
             expect(page.get_by_text("Консультация", exact=True)).to_be_visible()
             self.assertTrue(nav.evaluate("(el, original) => el === original", original_nav))
             self.assert_lens_settled(page)
             nav.get_by_role("button", name="Главная", exact=True).click()
             self.assert_lens_settled(page)
-            more = nav.get_by_role("button", name="Ещё", exact=True)
             more.click()
             expect(more).to_have_attribute("aria-expanded", "true")
             menu = page.locator("#cabinet-more-menu")
             expect(menu).to_be_visible()
-            expect(menu.get_by_role("button", name="Материалы", exact=True)).to_have_count(1 if paid else 0)
+            expect(menu.get_by_role("button", name="Материалы", exact=True)).to_have_count(0)
             page.wait_for_function("""() => {
               const canvas = document.querySelector('.liquid-nav__canvas').getBoundingClientRect();
               const menu = document.querySelector('#cabinet-more-menu').getBoundingClientRect();
@@ -184,6 +244,8 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             self.assertLessEqual(menu_box["x"] + menu_box["width"], width)
             self.assertLessEqual(menu_box["y"] + menu_box["height"], nav_box["y"])
             if output:
+                page.wait_for_function("""() => !document.querySelector('.screen-reveal-item, .screen-reveal-particles')
+                  && !document.querySelector('.miniapp-bottom-nav').getAnimations().length""")
                 page.screenshot(path=str(directory / f"{width}-{'paid' if paid else 'unpaid'}-more.png"))
             for label in ("Задачи", "Прогресс"):
                 expect(menu.get_by_role("button", name=label, exact=True)).to_have_count(1 if paid else 0)
@@ -194,22 +256,30 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             page.get_by_role("heading", name="Главная", exact=True).click()
             expect(menu).to_be_hidden()
             more.click()
-            menu.get_by_role("button", name="Профиль", exact=True).click()
+            nav.get_by_role("button", name="Профиль", exact=True).click()
             expect(page.get_by_role("heading", name="Профиль", exact=True)).to_be_visible()
             expect(menu).to_be_hidden()
-            expect(more).to_have_attribute("aria-current", "page")
+            expect(nav.get_by_role("button", name="Профиль", exact=True)).to_have_attribute("aria-current", "page")
             nav.get_by_role("button", name="Привычки" if paid else "Материалы", exact=True).click()
             expect(page.get_by_role("heading", name="Мои привычки" if paid else "Материалы", exact=True)).to_be_visible()
             if width == 390 and paid:
                 self.assert_spring_motion(page, nav)
                 self.assert_context_recovery(page, nav)
+                nav.get_by_role("button", name="Профиль", exact=True).click()
+                expect(page.locator(".screen-reveal-item").first).to_be_attached()
             original_nav.dispose()
             page.emulate_media(reduced_motion="reduce")
+            if width == 390 and paid:
+                expect(page.locator(".screen-reveal-item, .screen-reveal-particles")).to_have_count(0)
             page.wait_for_function("""() => {
               const button = document.querySelector('.miniapp-nav-item');
               return matchMedia('(prefers-reduced-motion: reduce)').matches && button
                 && parseFloat(getComputedStyle(button).transitionDuration) < 0.01;
             }""")
+            if width == 390 and paid:
+                nav.get_by_role("button", name="Главная", exact=True).click()
+                expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
+                expect(page.locator(".screen-reveal-item, .screen-reveal-particles")).to_have_count(0)
             # Simulate a smaller visual viewport, as when a keyboard opens.
             page.set_viewport_size({"width": width, "height": 480})
             geometry = page.wait_for_function("""() => {
@@ -224,8 +294,6 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             self.assertEqual(forbidden_requests, [])
         finally:
             context.close()
-            if video_dir and page and page.video:
-                Path(page.video.path()).replace(video_directory / "navigation.webm")
 
     def assert_lens_settled(self, page):
         page.wait_for_function("""() => {
@@ -303,6 +371,17 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                         nav = page.get_by_role("navigation", name="Разделы кабинета")
                         expect(nav).to_have_attribute("data-glass-mode", "fallback")
                         expect(nav.locator(".liquid-nav__canvas")).to_be_hidden()
+                        contrast = nav.evaluate("""nav => {
+                          const active = getComputedStyle(nav.querySelector('[aria-current=page]')).color;
+                          const surface = getComputedStyle(nav.querySelector('.liquid-nav__lens')).backgroundImage;
+                          const colors = [...surface.matchAll(/rgba?\\(([^)]+)\\)/g)].map(match => match[1]);
+                          const luminance = color => color.match(/[\\d.]+/g).slice(0, 3).map(Number)
+                            .map(n => n / 255).map(n => n <= .04045 ? n / 12.92 : ((n + .055) / 1.055) ** 2.4)
+                            .reduce((sum, n, i) => sum + n * [.2126, .7152, .0722][i], 0);
+                          return colors.map(color => (luminance(color) + .05) / (luminance(active) + .05));
+                        }""")
+                        self.assertGreaterEqual(len(contrast), 2)
+                        self.assertGreaterEqual(min(contrast), 4.5)
                         nav.get_by_role("button", name="Ещё", exact=True).click()
                         expect(page.locator("#cabinet-more-menu")).to_be_visible()
                         nav.get_by_role("button", name="Главная", exact=True).click()

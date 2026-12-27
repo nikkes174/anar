@@ -1,4 +1,5 @@
 import { createLiquidNav } from "./nav-glass.js";
+import { revealScreen } from "./screen-reveal.js";
 
 (() => {
   const root = document.getElementById("miniapp-root");
@@ -312,13 +313,10 @@ import { createLiquidNav } from "./nav-glass.js";
   }
 
   function header() {
-    const brand = node("div", { className: "miniapp-brand" }, [
-      node("span", { text: "Анар" }),
-      node("strong", { text: "Сулейманов" })
+    if (!state.isAdmin) return null;
+    return node("header", { className: "miniapp-header" }, [
+      node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" })
     ]);
-    const items = [brand];
-    if (state.isAdmin) items.push(node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" }));
-    return node("header", { className: "miniapp-header" }, items);
   }
 
   function statusRegion() {
@@ -1103,7 +1101,7 @@ import { createLiquidNav } from "./nav-glass.js";
       state.notice = { message: error.message, kind: "error" };
       loaded = false;
     }
-    render();
+    render(true);
     return loaded;
   }
 
@@ -1162,14 +1160,14 @@ import { createLiquidNav } from "./nav-glass.js";
     }
     cabinetNavController?.destroy();
     cabinetNavController = null;
-    const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета" } });
+    const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета", "data-tab-count": paid ? "5" : "4" } });
     nav.append(node("canvas", { className: "liquid-nav__canvas", attrs: { "aria-hidden": "true" } }),
       node("span", { className: "liquid-nav__lens", attrs: { "aria-hidden": "true" } }));
     const active = state.page === "services" ? "services" : state.tab;
-    const tabs = [["home", "Главная"], ["appointments", "Записи"], ["services", "Услуги"],
-      state.access.accompaniment ? ["habits", "Привычки"] : ["materials", "Материалы"]];
-    const moreTabs = [ ...(state.access.accompaniment ? [["program", "Задачи"], ["materials", "Материалы"]] : []),
-      ...(state.access.accompaniment ? [["progress", "Прогресс"]] : []), ["profile", "Профиль"] ];
+    const tabs = [["home", "Главная"], ["materials", "Материалы"],
+      ...(paid ? [["habits", "Привычки"]] : []), ["profile", "Профиль"]];
+    const moreTabs = [["services", "Услуги"], ["appointments", "Записи"],
+      ...(paid ? [["program", "Задачи"], ["progress", "Прогресс"]] : [])];
     function go(key) {
       state.cabinetMore = false;
       if (key === "services") {
@@ -1183,7 +1181,7 @@ import { createLiquidNav } from "./nav-glass.js";
       }
     }
     function tabButton(key, label, onClick, extra = {}) {
-      return node("button", { type: "button", className: "miniapp-nav-item" + (key === "services" ? " miniapp-nav-item--central" : ""),
+      return node("button", { type: "button", className: "miniapp-nav-item" + (key === "habits" ? " miniapp-nav-item--central" : ""),
         attrs: { "data-nav-key": key, "aria-current": active === key ? "page" : null, ...extra }, onClick },
         [node("span", { className: "miniapp-nav-icon" }, [navigationIcon(key)]), node("span", { className: "miniapp-nav-label", text: label })]);
     }
@@ -1235,14 +1233,15 @@ import { createLiquidNav } from "./nav-glass.js";
     }
   }
 
-  function render() {
+  function render(contentLoaded = false) {
     document.querySelector("dna-loader[data-initial-loader]")?.remove();
     const previousMain = state.page === "booking" ? root.querySelector(".miniapp-booking-main") : null;
     const previousScroll = previousMain?.scrollTop || 0;
     const focusKey = previousMain?.contains(document.activeElement) ? document.activeElement.dataset.bookingFocus : null;
     const navFocusKey = cabinetNav?.contains(document.activeElement) ? document.activeElement.dataset.navKey : null;
     root.replaceChildren();
-    root.append(header());
+    const appHeader = header();
+    if (appHeader) root.append(appHeader);
     const status = statusRegion();
     if (status) root.append(status);
     const main = node("section", { className: "miniapp-main" + (state.page === "booking" ? " miniapp-booking-main" : "") });
@@ -1268,6 +1267,7 @@ import { createLiquidNav } from "./nav-glass.js";
       cabinetNavController?.destroy();
       cabinetNavController = cabinetNav = cabinetNavPaid = null;
     }
+    revealScreen(main, root.querySelector(".miniapp-bottom-nav"), state.page + ":" + (state.page === "cabinet" ? state.tab : state.page === "services" ? state.serviceTypeFilter || "all" : ""), contentLoaded);
     if (state.page === "booking") {
       const confirmation = bookingConfirmation();
       if (confirmation) root.append(confirmation);

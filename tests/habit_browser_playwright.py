@@ -103,18 +103,17 @@ def check_date_recovery(client, own_name, engine, width):
     expect(client.get_by_text(own_name, exact=True)).to_be_visible()
 
 
-def check_history_loader(page, history_button, pattern, label):
-    # Hold the real request until the inline loader is observable, then release it.
+def check_stats_loader(page):
+    # Hold the real request until the statistics loader is observable.
     held = []
+    pattern = "**/api/miniapp/habits/stats?period=7"
     page.route(pattern, lambda route: held.append(route))
-    history_button.click()
-    dialog = page.get_by_role("dialog")
-    expect(dialog.locator(f'dna-loader[aria-label="{label}"]')).to_be_visible()
-    assert held, "History request was not intercepted"
+    page.get_by_role("button", name="Статистика", exact=True).click()
+    expect(page.locator('dna-loader[aria-label="Загрузка привычек"]')).to_be_visible()
+    assert held, "Statistics request was not intercepted"
     held.pop().continue_()
-    expect(dialog.get_by_text("Активность", exact=True)).to_be_visible()
+    expect(page.get_by_text("Активность", exact=True)).to_be_visible()
     page.unroute(pattern)
-    page.get_by_role("button", name="Закрыть", exact=True).click()
 
 
 def run_flow(browser, engine, width):
@@ -163,27 +162,24 @@ def run_flow(browser, engine, width):
         expect(client.get_by_role("alert")).to_contain_text("Тестовая ошибка")
         expect(client.get_by_role("button", name="Выполнить: " + own_name)).to_be_visible()
         client.unroute("**/api/miniapp/habits/*/marks/*")
-        client.get_by_role("button", name="Статистика", exact=True).click()
+        if width == 390:
+            check_stats_loader(client)
+        else:
+            client.get_by_role("button", name="Статистика", exact=True).click()
         client.get_by_role("button", name="30 дней", exact=True).click()
         client.get_by_role("button", name="Весь период", exact=True).click()
         expect(client.get_by_text("Активность", exact=True)).to_be_visible()
         geometry(client)
         capture(client, engine, width, "client-stats")
         client.get_by_role("button", name="Все привычки", exact=True).click()
-        if width == 390:
-            check_history_loader(client, client.get_by_role("button", name="История", exact=True),
-                                 "**/api/miniapp/habits/stats?period=all&habit_id=*", "Загрузка истории")
-        else:
-            client.get_by_role("button", name="История", exact=True).click()
-            expect(client.get_by_role("dialog")).to_be_visible()
-            client.get_by_role("button", name="Закрыть", exact=True).click()
-
-        if width == 390:
-            # A completed occurrence and a newly assigned missed day change both percentages.
-            client.get_by_role("button", name="По дням", exact=True).click()
-            with client.expect_response(lambda response: "/marks/" in response.url and response.request.method == "PUT") as mark:
-                client.get_by_role("button", name="Выполнить: " + own_name).click()
-            assert mark.value.ok
+        # The card has no history button; history remains available in statistics.
+        expect(client.get_by_role("button", name="История", exact=True)).to_have_count(0)
+        client.get_by_role("button", name="По дням", exact=True).click()
+        with client.expect_response(lambda response: "/marks/" in response.url and response.request.method == "PUT") as mark:
+            client.get_by_role("button", name="Выполнить: " + own_name).click()
+        assert mark.value.ok
+        expect(client.locator(".screen-reveal-item, .screen-reveal-particles")).to_have_count(0)
+        client.get_by_role("button", name="Все привычки", exact=True).click()
 
         admin.goto(BASE + "/miniapp/", wait_until="domcontentloaded")
         admin.get_by_role("link", name="Админка").click()
@@ -202,7 +198,11 @@ def run_flow(browser, engine, width):
             held.pop().continue_()
             admin.unroute("**/api/admin/habits/clients?*")
         else:
-            search.get_by_role("button", name="Найти").click()
+            with admin.expect_response(lambda response: "/api/admin/habits/clients?" in response.url) as search_response:
+                search.get_by_role("button", name="Найти").click()
+            assert search_response.value.ok, search_response.value.status
+            assert any(item["name"] == name for item in search_response.value.json()["clients"]), (
+                search_response.value.url, search_response.value.json())
         card = admin.locator("[data-habit-client-list] .habit-card").filter(has_text=name)
         expect(card).to_be_visible()
         if width == 390:
@@ -267,18 +267,33 @@ def run_flow(browser, engine, width):
         expect(client.get_by_role("button", name="Отменить отметку: " + doctor_name)).to_be_visible()
         client.get_by_role("button", name="Все привычки", exact=True).click()
         doctor_card = client.locator(".habit-card").filter(has_text=doctor_name)
-        expect(doctor_card.get_by_role("button", name="Изменить")).to_have_count(0)
-        expect(doctor_card.get_by_role("button", name="Архивировать")).to_have_count(0)
+        expect(doctor_card.get_by_role("button", name="Изменить привычку", exact=False)).to_have_count(0)
+        expect(doctor_card.get_by_role("button", name="Удалить привычку", exact=False)).to_have_count(0)
         own_card = client.locator(".habit-card").filter(has_text=own_name)
-        own_card.get_by_role("button", name="Изменить").click()
+        own_card.get_by_role("button", name="Изменить привычку", exact=False).click()
         dialog = client.get_by_role("dialog")
         dialog.get_by_label("Название", exact=True).fill(own_name + " edited")
         dialog.get_by_role("button", name="Сохранить", exact=True).click()
         edited = client.locator(".habit-card").filter(has_text=own_name + " edited")
         expect(edited).to_be_visible()
-        edited.get_by_role("button", name="Архивировать").click()
-        client.get_by_role("dialog").get_by_role("button", name="Архивировать").click()
-        expect(edited).to_contain_text("В архиве")
+        edited.get_by_role("button", name="Удалить привычку", exact=False).click()
+        confirmation = client.get_by_role("dialog", name="Удалить привычку?")
+        expect(confirmation).to_be_visible()
+        confirmation.get_by_role("button", name="Отмена").click()
+        expect(edited).to_be_visible()
+        edited.get_by_role("button", name="Удалить привычку", exact=False).click()
+        with client.expect_response(lambda response: response.url.endswith("/archive") and response.request.method == "POST") as archive:
+            client.get_by_role("dialog", name="Удалить привычку?").get_by_role("button", name="Удалить", exact=True).click()
+        assert archive.value.ok
+        expect(edited).to_have_count(0)
+        client.get_by_role("button", name="Статистика", exact=True).click()
+        client.get_by_role("button", name="Весь период", exact=True).click()
+        history = client.locator("details.habit-history").filter(has_text=own_name + " edited")
+        expect(history).to_be_visible()
+        history.locator("summary").click()
+        expect(history.get_by_text("Выполнено", exact=True).first).to_be_visible()
+        client.get_by_role("button", name="Все привычки", exact=True).click()
+        expect(client.locator(".habit-card").filter(has_text=own_name + " edited")).to_have_count(0)
         if width == 390:
             tracker.get_by_role("button", name="Привычки", exact=True).click()
             doctor_card = tracker.locator(".habit-card").filter(has_text=doctor_name)

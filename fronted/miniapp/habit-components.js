@@ -7,7 +7,9 @@
     meal: '<path d="M4 3v6a3 3 0 0 0 6 0V3M7 3v18m12 0V3c-4 3-5 7-5 11h5"/>',
     breath: '<path d="M3 8h12a3 3 0 1 0-3-3M3 12h16a3 3 0 1 1-3 3M3 16h7a3 3 0 1 1-3 3"/>',
     book: '<path d="M12 6c-3-2-6-3-10-2v14c4-1 7 0 10 2 3-2 6-3 10-2V4c-4-1-7 0-10 2Zm0 0v14"/>',
-    check: '<path d="m4 12 5 5L20 6"/>'
+    check: '<path d="m4 12 5 5L20 6"/>',
+    edit: '<path d="m14 5 5 5M4 20l4.5-1 12-12a2.1 2.1 0 0 0-3-3l-12 12L4 20Z"/>',
+    trash: '<path d="M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7"/>'
   };
   const iconNames = { water: 'Вода', walk: 'Прогулка', sleep: 'Сон', activity: 'Активность', meal: 'Питание', breath: 'Дыхание', book: 'Чтение', check: 'Другое' };
   const frequencyNames = { daily: 'Каждый день', weekdays: 'По дням недели', interval: 'Каждые N дней', once: 'Однократно' };

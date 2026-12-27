@@ -56,6 +56,16 @@
 .habit-card__info { display: grid; flex: 1 1 100px; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
 .habit-card__info span { color: var(--habit-muted); font-size: 12px; }
 .habit-card__actions { display: flex; flex-wrap: wrap; width: 100%; gap: 6px; }
+.habit-card--manage { display: grid; grid-template-columns: 42px minmax(0, 1fr) auto; }
+.habit-card--manage .habit-card__description { grid-column: 2 / -1; }
+.habit-card--manage .habit-card__actions { grid-column: 3; grid-row: 1; width: auto; flex-wrap: nowrap; }
+.habit-card__action {
+  display: grid; width: 44px; height: 44px; place-items: center; padding: 0;
+  border: 1px solid var(--habit-line); border-radius: 50%; background: var(--habit-control);
+  color: var(--habit-ink); cursor: pointer;
+}
+.habit-card__action:hover { border-color: var(--habit-accent); }
+.habit-card__action:active { transform: scale(.95); }
 .habit-card__description { flex: 1 0 100%; min-width: 0; color: var(--habit-muted); overflow-wrap: anywhere; }
 .habit-card__description p { margin: 0; white-space: pre-wrap; }
 .habit-count-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; flex: 1 0 100%; }

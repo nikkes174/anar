@@ -39,8 +39,9 @@
       host.append(button('Повторить', () => void load(), 'habit-button habit-button--quiet')); return;
     }
     if (state.view === 'manage') {
-      if (!data.habits.length) host.append(empty('Привычек пока нет.', true));
-      for (const habit of data.habits) host.append(card(habit, true));
+      const activeHabits = data.habits.filter(habit => !habit.archived);
+      if (!activeHabits.length) host.append(empty('Привычек пока нет.', true));
+      for (const habit of activeHabits) host.append(card(habit, true));
       return;
     }
     const week = el('section', 'habit-week');
@@ -61,7 +62,7 @@
       item.append(dot); strip.append(item);
     }
     week.append(nav, strip); host.append(week);
-    const scheduled = data.habits.filter(habit => habit.scheduled);
+    const scheduled = data.habits.filter(habit => habit.scheduled && (!habit.archived || state.date < data.today));
     const done = scheduled.filter(habit => habit.completed).length;
     const progress = el('section', 'habit-progress');
     progress.append(el('h2', '', dateLabel(state.date, { weekday: 'long', day: 'numeric', month: 'long' })),
@@ -90,7 +91,7 @@
     return block;
   }
   function card(habit, manage) {
-    const item = el('article', 'habit-card' + (habit.completed ? ' is-complete' : ''));
+    const item = el('article', 'habit-card' + (manage ? ' habit-card--manage' : '') + (habit.completed ? ' is-complete' : ''));
     const symbol = el('span', 'habit-card__icon'); symbol.append(icon(habit.icon));
     const info = el('div', 'habit-card__info');
     info.append(el('strong', '', habit.name), el('span', '', frequencyLabel(manage ? habit.frequency : (habit.display_frequency || habit.frequency))),
@@ -148,11 +149,17 @@
     if (manage) {
       const actions = el('div', 'habit-card__actions');
       if (habit.can_edit && !habit.archived) {
-        actions.append(button('Изменить', () => edit(habit), 'habit-button habit-button--quiet'),
-          button('Архивировать', () => archive(habit), 'habit-button habit-button--quiet'));
+        const action = (name, label, callback) => {
+          const control = button('', callback, 'habit-card__action');
+          control.setAttribute('aria-label', label + ': ' + habit.name);
+          control.title = label;
+          control.append(icon(name, 20));
+          return control;
+        };
+        actions.append(action('edit', 'Изменить привычку', () => edit(habit)),
+          action('trash', 'Удалить привычку', () => archive(habit)));
+        item.append(actions);
       }
-      actions.append(button('История', () => void habitHistory(habit), 'habit-button habit-button--quiet'));
-      item.append(actions);
     }
     return item;
   }
@@ -217,7 +224,7 @@
     ui.editDialog(habit, state.data?.today || state.date, async payload => {
       await api('/api/miniapp/habits' + (habit ? '/' + encodeURIComponent(habit.id) : ''),
         { method: habit ? 'PATCH' : 'POST', body: payload });
-      state.stats = null; await load();
+      state.data = null; state.stats = null; await load();
     });
   }
   function archive(habit) {
@@ -227,30 +234,15 @@
     const error = el('p', 'habit-error'); error.setAttribute('role', 'alert');
     const actions = el('div', 'habit-form__actions');
     const cancel = button('Отмена', () => modal.close(), 'habit-button habit-button--quiet');
-    const confirm = button('Архивировать', async () => {
+    const confirm = button('Удалить', async () => {
       confirm.disabled = true; cancel.disabled = true; error.textContent = '';
       try {
         await api('/api/miniapp/habits/' + encodeURIComponent(habit.id) + '/archive', { method: 'POST' });
-        modal.close(); state.stats = null; await load();
+        state.data = null; state.stats = null; modal.close(); await load();
       } catch (failure) { error.textContent = failure.message; }
       finally { confirm.disabled = false; cancel.disabled = false; }
     }, 'habit-button habit-button--primary');
-    actions.append(cancel, confirm); content.append(error, actions); modal = ui.dialog('Архивировать привычку?', content);
-  }
-  async function habitHistory(habit) {
-    const content = el('div', 'habit-history-dialog');
-    content.append(loader('miniapp', 'Загрузка истории'));
-    const modal = ui.dialog(habit.name, content);
-    try {
-      const data = await api('/api/miniapp/habits/stats?period=all&habit_id=' + encodeURIComponent(habit.id));
-      content.replaceChildren(ui.statsView(data, () => {}, 'all'));
-      content.querySelector('.habit-period')?.remove();
-    } catch (error) { content.replaceChildren(el('p', 'habit-error', error.message)); }
-    return modal;
-  }
-  function loader(surface, label) {
-    const item = el('dna-loader'); item.setAttribute('data-surface', surface);
-    item.setAttribute('size', 'medium'); item.setAttribute('aria-label', label); return item;
+    actions.append(cancel, confirm); content.append(error, actions); modal = ui.dialog('Удалить привычку?', content);
   }
   function mount(target, request) {
     host = target; api = request;
