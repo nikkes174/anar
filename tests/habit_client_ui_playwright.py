@@ -7,6 +7,7 @@ import asyncio
 import os
 import unittest
 import uuid
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -63,6 +64,59 @@ async def check_archive(user, name):
 
 
 class HabitClientUiBrowserTests(unittest.TestCase):
+    def exercise_archived_progress(self, page, user):
+        page.get_by_role("button", name="По дням", exact=True).click()
+        for count in (1, 3):
+            progress = page.get_by_role("progressbar", name="Выполнение за день")
+            expect(progress).to_be_visible()
+            baseline = (int(progress.get_attribute("aria-valuenow")), int(progress.get_attribute("aria-valuemax")))
+            name = "Прогресс " + uuid.uuid4().hex[:10]
+            page.get_by_role("button", name="Все привычки", exact=True).click()
+            page.get_by_role("button", name="Добавить", exact=True).click()
+            form = page.get_by_role("dialog")
+            form.get_by_label("Название", exact=True).fill(name)
+            form.get_by_label("Количество выполнений в день", exact=True).fill("3")
+            form.get_by_role("button", name="Сохранить", exact=True).click()
+            expect(form).not_to_be_visible()
+            page.get_by_role("button", name="По дням", exact=True).click()
+            for _ in range(count):
+                with page.expect_response(lambda r: "/habits?date=" in r.url):
+                    page.get_by_role("button", name="Увеличить число выполнений: " + name).click()
+            expect(progress).to_be_visible()
+            before = (progress.get_attribute("aria-valuenow"), progress.get_attribute("aria-valuemax"))
+            self.assertEqual(tuple(map(int, before)), (baseline[0] + count, baseline[1] + 3))
+            page.get_by_role("button", name="Все привычки", exact=True).click()
+            card = page.locator(".habit-card").filter(has_text=name)
+            card.get_by_role("button", name="Удалить привычку", exact=False).click()
+            page.get_by_role("dialog").get_by_role("button", name="Удалить", exact=True).click()
+            expect(card).to_have_count(0)
+            page.get_by_role("button", name="По дням", exact=True).click()
+            expect(progress).to_be_visible()
+            self.assertEqual(before, (progress.get_attribute("aria-valuenow"), progress.get_attribute("aria-valuemax")))
+            expect(page.locator(".habit-card").filter(has_text=name)).to_have_count(0)
+            base = page.url.split("/miniapp/")[0]
+            today = page.request.get(base + "/api/miniapp/habits").json()["today"]
+            tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+            future = page.request.get(base + "/api/miniapp/habits?date=" + tomorrow).json()["habits"]
+            self.assertFalse(any(h["scheduled"] for h in future if h["name"] == name))
+            stats = page.request.get(base + "/api/miniapp/habits/stats?period=7").json()["habits"]
+            history = next(h["history"] for h in stats if h["name"] == name)
+            self.assertTrue(any(row["date"] == today and row["count"] == count for row in history))
+            self.progress_marks.append((user, name, count, date.fromisoformat(today)))
+
+    async def check_archived_progress(self, user, name, count, today):
+        connection = await asyncpg.connect(database_url())
+        try:
+            row = await connection.fetchrow("""SELECT m.count, m.completed, h.archived_on
+                FROM habits h JOIN habit_marks m ON m.habit_id=h.id
+                WHERE h.user_id=$1 AND h.name=$2 AND m.day=$3::date""", user, name, today)
+            self.assertIsNotNone(row)
+            self.assertEqual(row["count"], count)
+            self.assertEqual(row["completed"], count == 3)
+            self.assertIsNotNone(row["archived_on"])
+        finally:
+            await connection.close()
+
     def capture(self, page, engine, width, label):
         if width not in (390, 768):
             return
@@ -79,6 +133,7 @@ class HabitClientUiBrowserTests(unittest.TestCase):
             self.fail("Use the disposable local API at http://127.0.0.1:18489")
         fixtures = asyncio.run(seed_assigned())
         archived = []
+        self.progress_marks = []
         with sync_playwright() as playwright:
             for engine in ("chromium", "webkit"):
                 browser = getattr(playwright, engine).launch()
@@ -91,6 +146,8 @@ class HabitClientUiBrowserTests(unittest.TestCase):
                     browser.close()
         for user, own in archived:
             asyncio.run(check_archive(user, own))
+        for mark in self.progress_marks:
+            asyncio.run(self.check_archived_progress(*mark))
 
     def exercise(self, browser, base, engine, width, tid, user, assigned):
         name = client_name(engine, fixture_width(width))
@@ -154,6 +211,8 @@ class HabitClientUiBrowserTests(unittest.TestCase):
             self.capture(page, engine, width, "history")
             page.get_by_role("button", name="Все привычки", exact=True).click()
             expect(page.locator(".habit-card").filter(has_text=own)).to_have_count(0)
+            if width == 390:
+                self.exercise_archived_progress(page, user)
         finally:
             context.close()
         return user, own

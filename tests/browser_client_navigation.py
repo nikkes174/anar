@@ -339,6 +339,62 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         }""")
         self.assertGreater(len(set(round(x) for x in positions)), 2, "Lens should move between tabs")
 
+    def test_reveal_waits_for_cabinet_data(self):
+        with sync_playwright() as playwright:
+            for engine in ("chromium", "webkit"):
+                browser = getattr(playwright, engine).launch()
+                try:
+                    for slow in (False, True):
+                        with self.subTest(engine=engine, slow=slow):
+                            context = browser.new_context(viewport={"width": 390, "height": 844})
+                            try:
+                                context.add_init_script("""window.Telegram = {WebApp: {
+                                  platform: 'ios', initData: 'synthetic', onEvent() {}, ready() {},
+                                  requestFullscreen() {}, isVersionAtLeast() {return true;}
+                                }};
+                                window.reveals = 0;
+                                document.addEventListener('animationstart', event => {
+                                  if (event.animationName.startsWith('screen-')) window.reveals++;
+                                });""")
+                                context.route("https://**/*", lambda route: route.abort())
+                                held = []
+                                def respond(route):
+                                    path = urlsplit(route.request.url).path
+                                    if path.endswith("/bootstrap"):
+                                        route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
+                                            "access": {"cabinet": True, "accompaniment": False}, "contacts": {}})
+                                    elif path.endswith("/services"):
+                                        route.fulfill(json={"services": []})
+                                    elif path.endswith("/cabinet/summary"):
+                                        if slow and not held:
+                                            held.append(route)
+                                        else:
+                                            route.fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
+                                    else:
+                                        route.fulfill(status=404, json={"detail": "Not found"})
+                                context.route("**/api/**", respond)
+                                page = context.new_page()
+                                page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
+                                if slow:
+                                    expect(page.locator('dna-loader[aria-label="Загрузка раздела"]')).to_be_visible()
+                                    page.wait_for_timeout(1100)  # Simulate a slow API response.
+                                    self.assertTrue(held)
+                                    self.assertEqual(page.evaluate("window.reveals"), 0)
+                                    expect(page.get_by_role("heading", name="Главная", exact=True)).to_have_count(0)
+                                    held[0].fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
+                                expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
+                                page.wait_for_function("window.reveals > 0")
+                                page.wait_for_function("!document.querySelector('.screen-reveal-item, .screen-reveal-particles')")
+                                before = page.evaluate("window.reveals")
+                                with page.expect_response(lambda r: r.url.endswith("/cabinet/summary")):
+                                    page.get_by_role("button", name="Главная", exact=True).click()
+                                expect(page.get_by_role("heading", name="Главная", exact=True)).to_be_visible()
+                                self.assertEqual(page.evaluate("window.reveals"), before)
+                            finally:
+                                context.close()
+                finally:
+                    browser.close()
+
     def test_webgl_unavailable_uses_working_fallback(self):
         with sync_playwright() as playwright:
             for engine in ("chromium", "webkit"):

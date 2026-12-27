@@ -62,18 +62,24 @@
       item.append(dot); strip.append(item);
     }
     week.append(nav, strip); host.append(week);
-    const scheduled = data.habits.filter(habit => habit.scheduled && (!habit.archived || state.date < data.today));
-    const done = scheduled.filter(habit => habit.completed).length;
+    // The API keeps an archived habit scheduled on its last day when it has
+    // marks. Keep those marks in progress even when its card is hidden today.
+    const planned = data.habits.filter(habit => habit.scheduled);
+    const scheduled = planned.filter(habit => !habit.archived || state.date < data.today);
+    const done = planned.filter(habit => habit.completed).length;
+    const goal = planned.reduce((total, habit) => total + (habit.daily_goal || 1), 0);
+    const count = planned.reduce((total, habit) => total + Math.min(habit.daily_goal || 1, Math.max(0, habit.count || 0)), 0);
     const progress = el('section', 'habit-progress');
     progress.append(el('h2', '', dateLabel(state.date, { weekday: 'long', day: 'numeric', month: 'long' })),
-      el('p', '', 'Выполнено ' + done + ' из ' + scheduled.length));
+      el('p', '', 'Выполнено ' + done + ' из ' + planned.length));
+    if (planned.some(habit => habit.daily_goal > 1)) progress.append(el('p', '', 'Отметки ' + count + ' из ' + goal));
     const bar = el('div', 'habit-progress__bar');
     bar.setAttribute('role', 'progressbar'); bar.setAttribute('aria-label', 'Выполнение за день');
-    bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(scheduled.length || 1)); bar.setAttribute('aria-valuenow', String(done));
-    const fill = el('span'); fill.style.width = (scheduled.length ? done / scheduled.length * 100 : 0) + '%'; bar.append(fill); progress.append(bar);
-    if (scheduled.length && done === scheduled.length) progress.append(el('p', 'habit-success', 'Все привычки выполнены'));
+    bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', String(goal || 1)); bar.setAttribute('aria-valuenow', String(count));
+    const fill = el('span'); fill.style.width = (goal ? count / goal * 100 : 0) + '%'; bar.append(fill); progress.append(bar);
+    if (planned.length && done === planned.length) progress.append(el('p', 'habit-success', 'Все привычки выполнены'));
     host.append(progress);
-    if (!scheduled.length) host.append(empty(data.habits.length ? 'На этот день ничего не запланировано.' : 'Привычек пока нет.', !data.habits.length));
+    if (!planned.length) host.append(empty(data.habits.length ? 'На этот день ничего не запланировано.' : 'Привычек пока нет.', !data.habits.length));
     for (const habit of scheduled) host.append(card(habit, false));
   }
   function todayButton() {

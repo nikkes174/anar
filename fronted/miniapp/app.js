@@ -8,6 +8,9 @@ import { revealScreen } from "./screen-reveal.js";
   let slotRequest = 0;
   let renderedMonth = "";
   let cabinetLoad = 0;
+  let cabinetDisplayedTab = null;
+  let cabinetPendingTab = null;
+  let cabinetFailedTab = null;
   let accessRefresh = null;
   let activityPending = false;
   let activityStarted = false;
@@ -1066,47 +1069,66 @@ import { revealScreen } from "./screen-reveal.js";
     state.tab = tab;
     state.cabinetMore = false;
     state.notice = null;
+    // Keep a loaded screen during a refresh. A newly opened tab shows its
+    // loader until its own response arrives, never a cached/empty placeholder.
+    cabinetPendingTab = cabinetDisplayedTab === tab || tab === "habits" ? null : tab;
+    cabinetFailedTab = null;
+    if (cabinetDisplayedTab !== tab) cabinetDisplayedTab = null;
+    if (tab === "habits") cabinetDisplayedTab = tab;
     render();
     let loaded = true;
     if (tab === "habits") return true;
     try {
       const data = {};
       if (tab === "home") {
-        data.summary = await request("/api/miniapp/cabinet/summary");
+        data.summary = await request("/api/miniapp/cabinet/summary", { silent: true });
       } else if (tab === "appointments") {
         const results = await Promise.all([
-          request("/api/miniapp/cabinet/appointments"),
-          request("/api/miniapp/cabinet/orders")
+          request("/api/miniapp/cabinet/appointments", { silent: true }),
+          request("/api/miniapp/cabinet/orders", { silent: true })
         ]);
         data.appointments = results[0];
         data.orders = results[1];
       } else if (tab === "program") {
         const results = await Promise.all([
-          request("/api/miniapp/cabinet/summary"),
-          request("/api/miniapp/cabinet/tasks"),
+          request("/api/miniapp/cabinet/summary", { silent: true }),
+          request("/api/miniapp/cabinet/tasks", { silent: true })
         ]);
         data.summary = results[0];
         data.tasks = results[1];
       } else if (tab === "progress") {
-        data.progress = await request("/api/miniapp/cabinet/progress");
+        data.progress = await request("/api/miniapp/cabinet/progress", { silent: true });
       } else if (tab === "materials") {
-        data.materials = await request("/api/miniapp/cabinet/materials");
+        data.materials = await request("/api/miniapp/cabinet/materials", { silent: true });
       } else if (tab === "profile") {
-        data.profile = await request("/api/miniapp/cabinet/profile");
+        data.profile = await request("/api/miniapp/cabinet/profile", { silent: true });
       }
       if (load !== cabinetLoad || state.page !== "cabinet") return false;
       Object.assign(state.cabinetData, data);
+      cabinetDisplayedTab = tab;
     } catch (error) {
       if (load !== cabinetLoad || state.page !== "cabinet") return false;
       state.notice = { message: error.message, kind: "error" };
+      if (cabinetPendingTab === tab) cabinetFailedTab = tab;
       loaded = false;
     }
-    render(true);
+    cabinetPendingTab = null;
+    render();
     return loaded;
   }
 
   function renderCabinet(main) {
     if (!state.access.accompaniment && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
+    if (cabinetPendingTab === state.tab) {
+      const loader = window.DNALoader.create("medium", "Загрузка раздела");
+      loader.setAttribute("data-surface", "miniapp");
+      main.append(loader);
+      return;
+    }
+    if (cabinetFailedTab === state.tab) {
+      main.append(button("Повторить", () => void loadCabinetTab(state.tab)));
+      return;
+    }
     if (state.tab === "home") renderHome(main);
     else if (state.tab === "appointments") renderAppointments(main);
     else if (state.tab === "program") renderProgram(main);
@@ -1114,6 +1136,10 @@ import { revealScreen } from "./screen-reveal.js";
     else if (state.tab === "materials") renderMaterials(main);
     else if (state.tab === "habits") {
       const host = node("div", { className: "habit-client" });
+      // The tracker may start its request before the host is attached.
+      const loader = window.DNALoader.create("medium", "Загрузка привычек");
+      loader.setAttribute("data-surface", "miniapp");
+      host.append(loader);
       main.append(host);
       window.ClientHabitTracker.mount(host, request);
     } else renderProfile(main);
@@ -1233,7 +1259,10 @@ import { revealScreen } from "./screen-reveal.js";
     }
   }
 
-  function render(contentLoaded = false) {
+  function render() {
+    if (state.page !== "cabinet" || !state.access.cabinet) {
+      cabinetDisplayedTab = cabinetPendingTab = cabinetFailedTab = null;
+    }
     document.querySelector("dna-loader[data-initial-loader]")?.remove();
     const previousMain = state.page === "booking" ? root.querySelector(".miniapp-booking-main") : null;
     const previousScroll = previousMain?.scrollTop || 0;
@@ -1251,7 +1280,7 @@ import { revealScreen } from "./screen-reveal.js";
     else if (state.page === "success") renderSuccess(main);
     else if (state.page === "cabinet" && state.access.cabinet) renderCabinet(main);
     else renderSignIn(main);
-    if (state.page === "cabinet" && state.access.cabinet) {
+    if (state.page === "cabinet" && state.access.cabinet && !cabinetPendingTab && !cabinetFailedTab) {
       main.append(node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
     }
     root.append(main);
@@ -1267,7 +1296,8 @@ import { revealScreen } from "./screen-reveal.js";
       cabinetNavController?.destroy();
       cabinetNavController = cabinetNav = cabinetNavPaid = null;
     }
-    revealScreen(main, root.querySelector(".miniapp-bottom-nav"), state.page + ":" + (state.page === "cabinet" ? state.tab : state.page === "services" ? state.serviceTypeFilter || "all" : ""), contentLoaded);
+    const ready = state.page !== "cabinet" || (!cabinetPendingTab && !cabinetFailedTab && state.tab !== "habits");
+    revealScreen(main, root.querySelector(".miniapp-bottom-nav"), state.page + ":" + (state.page === "cabinet" ? state.tab : state.page === "services" ? state.serviceTypeFilter || "all" : ""), ready);
     if (state.page === "booking") {
       const confirmation = bookingConfirmation();
       if (confirmation) root.append(confirmation);
