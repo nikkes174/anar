@@ -419,6 +419,100 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                 finally:
                     browser.close()
 
+    def test_touch_navigation_keeps_glass_inside_safe_viewport(self):
+        with sync_playwright() as playwright:
+            for engine in ("chromium", "webkit"):
+                browser = getattr(playwright, engine).launch()
+                try:
+                    for width in (320, 390, 430):
+                        for fallback in (False, True):
+                            with self.subTest(engine=engine, width=width, fallback=fallback):
+                                context = browser.new_context(
+                                    viewport={"width": width, "height": 844},
+                                    is_mobile=True, has_touch=True, device_scale_factor=3,
+                                )
+                                try:
+                                    platform = "ios" if engine == "webkit" else "android"
+                                    context.add_init_script("""window.Telegram = {WebApp: {
+                                      platform: '""" + platform + """', initData: 'synthetic',
+                                      isFullscreen: true,
+                                      safeAreaInset: {top: 47, bottom: 34, left: 0, right: 0},
+                                      contentSafeAreaInset: {top: 48, bottom: 0, left: 0, right: 0},
+                                      onEvent() {}, ready() {}, requestFullscreen() {}, isVersionAtLeast() {return true;}
+                                    }};""")
+                                    if fallback:
+                                        context.add_init_script("""const originalGetContext = HTMLCanvasElement.prototype.getContext;
+                                          HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+                                            return type === 'webgl2' ? null : originalGetContext.call(this, type, ...args);
+                                          };""")
+                                    context.route("https://**/*", lambda route: route.abort())
+
+                                    def respond(route):
+                                        path = urlsplit(route.request.url).path
+                                        if path.endswith("/bootstrap"):
+                                            route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
+                                                "access": {"cabinet": True, "accompaniment": True}, "contacts": {}})
+                                        elif path.endswith("/services"):
+                                            route.fulfill(json={"services": []})
+                                        elif path.endswith("/habits"):
+                                            route.fulfill(json={"today": date.today().isoformat(),
+                                                "date": date.today().isoformat(), "habits": [], "week": []})
+                                        else:
+                                            route.fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
+
+                                    context.route("**/api/**", respond)
+                                    page = context.new_page()
+                                    page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
+                                    nav = page.get_by_role("navigation", name="Разделы кабинета")
+                                    expect(nav).to_have_attribute("data-glass-mode", "fallback" if fallback else "webgl")
+                                    if not fallback:
+                                        expect(nav).to_have_attribute("data-glass-ready", "")
+                                    buttons = nav.locator(".miniapp-nav-item")
+                                    expect(buttons).to_have_count(5)
+                                    for index, label in enumerate(("Главная", "Материалы", "Привычки", "Профиль", "Ещё")):
+                                        expect(buttons.nth(index)).to_have_accessible_name(label)
+                                    geometry = nav.evaluate("""nav => {
+                                      const rect = el => {const r = el.getBoundingClientRect();
+                                        return {left:r.left, right:r.right, top:r.top, bottom:r.bottom, width:r.width, height:r.height};};
+                                      return {panel:rect(nav), viewportWidth:document.documentElement.clientWidth,
+                                        viewportHeight:innerHeight, scrollWidth:document.documentElement.scrollWidth,
+                                        canvas:rect(nav.querySelector('.liquid-nav__canvas')),
+                                        sphere:rect(nav.querySelector('.miniapp-nav-item--central .miniapp-nav-icon')),
+                                        cells:[...nav.querySelectorAll('.miniapp-nav-item')].map(el => ({
+                                          button:rect(el), label:rect(el.querySelector('.miniapp-nav-label'))
+                                        }))};
+                                    }""")
+                                    panel = geometry["panel"]
+                                    self.assertGreater(panel["left"], 0)
+                                    self.assertLess(panel["right"], geometry["viewportWidth"])
+                                    self.assertLessEqual(panel["bottom"], geometry["viewportHeight"] - 34)
+                                    self.assertLessEqual(geometry["scrollWidth"], width)
+                                    self.assertAlmostEqual(geometry["sphere"]["width"], geometry["sphere"]["height"], delta=1)
+                                    for cell in geometry["cells"]:
+                                        button, label = cell["button"], cell["label"]
+                                        self.assertGreaterEqual(label["left"], button["left"] - 1)
+                                        self.assertLessEqual(label["right"], button["right"] + 1)
+                                        self.assertGreaterEqual(button["top"], panel["top"])
+                                        self.assertLessEqual(button["bottom"], panel["bottom"])
+                                    if not fallback:
+                                        canvas = geometry["canvas"]
+                                        self.assertGreaterEqual(canvas["left"], -1)
+                                        self.assertLessEqual(canvas["right"], geometry["viewportWidth"] + 1)
+                                        self.assertGreaterEqual(canvas["top"], -1)
+                                        self.assertLessEqual(canvas["bottom"], geometry["viewportHeight"] + 1)
+                                    habits = nav.get_by_role("button", name="Привычки", exact=True)
+                                    habits.tap()
+                                    expect(habits).to_have_attribute("aria-current", "page")
+                                    expect(page.get_by_role("heading", name="Мои привычки", exact=True)).to_be_visible()
+                                    nav.get_by_role("button", name="Ещё", exact=True).tap()
+                                    expect(page.locator("#cabinet-more-menu")).to_be_visible()
+                                    nav.get_by_role("button", name="Главная", exact=True).tap()
+                                    expect(nav.get_by_role("button", name="Главная", exact=True)).to_have_attribute("aria-current", "page")
+                                finally:
+                                    context.close()
+                finally:
+                    browser.close()
+
     def test_webgl_unavailable_uses_working_fallback(self):
         with sync_playwright() as playwright:
             for engine in ("chromium", "webkit"):

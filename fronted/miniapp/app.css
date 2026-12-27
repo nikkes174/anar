@@ -193,12 +193,20 @@
 @media (max-width: 480px) {
   .miniapp { padding-right: calc(12px + var(--inset-right)); padding-left: calc(12px + var(--inset-left)); }
   .miniapp-card { padding: 12px; }
+  .miniapp-bottom-nav { width: calc(100% - 8px); padding: 4px; gap: 2px; }
+  .miniapp-nav-item { grid-template-rows: 42px auto; gap: 2px; padding: 2px 0; font-size: clamp(10px, 3vw, 12px); }
+  .miniapp-nav-item--central .miniapp-nav-icon { width: 42px; height: 42px; }
+  .miniapp-bottom-nav[data-glass-mode="fallback"] {
+    background: linear-gradient(155deg, rgb(112 78 145 / 86%), rgb(55 30 81 / 92%) 58%, rgb(83 51 115 / 90%));
+    -webkit-backdrop-filter: blur(14px) saturate(125%);
+    backdrop-filter: blur(14px) saturate(125%);
+  }
 }
 
 .miniapp-input { font-size: 16px; }
 
 @media (max-width: 360px) {
-  .miniapp-bottom-nav { padding-inline: 3px; column-gap: 0; }
+  .miniapp-bottom-nav { width: 100%; padding-inline: 2px; column-gap: 0; }
   .miniapp-calendar { gap: 0; }
   .miniapp-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .miniapp-booking-confirmation .miniapp-button { padding-inline: 12px; }

@@ -393,10 +393,17 @@ export function createGlassRenderer(nav) {
       const popup = nav.querySelector(".miniapp-more-menu:not([hidden])");
       const popupRect = popup?.getBoundingClientRect();
       const gutter = OPTICAL_GUTTER;
-      const left = Math.min(panel.left, popupRect?.left ?? panel.left) - gutter;
-      const top = Math.min(panel.top, popupRect?.top ?? panel.top) - gutter;
-      const right = Math.max(panel.right, popupRect?.right ?? panel.right) + gutter;
-      const bottom = Math.max(panel.bottom, popupRect?.bottom ?? panel.bottom) + gutter;
+      const compact = matchMedia("(max-width: 480px)").matches;
+      const rawLeft = Math.min(panel.left, popupRect?.left ?? panel.left) - gutter;
+      const rawTop = Math.min(panel.top, popupRect?.top ?? panel.top) - gutter;
+      const rawRight = Math.max(panel.right, popupRect?.right ?? panel.right) + gutter;
+      const rawBottom = Math.max(panel.bottom, popupRect?.bottom ?? panel.bottom) + gutter;
+      // Keep the optical canvas inside the mobile viewport while retaining
+      // the same glass coordinates relative to the panel and popup.
+      const left = compact ? Math.max(0, rawLeft) : rawLeft;
+      const top = compact ? Math.max(0, rawTop) : rawTop;
+      const right = compact ? Math.min(document.documentElement.clientWidth || innerWidth, rawRight) : rawRight;
+      const bottom = compact ? Math.min(innerHeight, rawBottom) : rawBottom;
       const width = right - left, height = bottom - top;
       const dpr = Math.min(devicePixelRatio || 1, 1.5);
       const pixelWidth = Math.round(width * dpr), pixelHeight = Math.round(height * dpr);
@@ -407,7 +414,8 @@ export function createGlassRenderer(nav) {
         lastTexturePaint = 0;
       }
       Object.assign(canvas.style, {
-        left: (left - panel.left) + "px", top: (top - panel.top) + "px",
+        left: (left - panel.left - (compact ? nav.clientLeft : 0)) + "px",
+        top: (top - panel.top - (compact ? nav.clientTop : 0)) + "px",
         width: width + "px", height: height + "px"
       });
       const bounds = { left, top, right, bottom };
