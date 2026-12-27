@@ -28,7 +28,7 @@ async def run_bot(settings: CoreSettings | None = None, *, handle_signals: bool 
     @dispatcher.message(CommandStart())
     async def start(message: Message) -> None:
         await message.answer(
-            "На связи Анар, в приложении записаться на консультацию или оставить заявку на сопровождение. Приложение не является каналом экстренной медицинской помощи.",
+            "На связи Анар, в приложении вы можете записаться на консультацию или оставить заявку на сопровождение. Приложение не является каналом экстренной медицинской помощи.",
             reply_markup=keyboard,
         )
 
