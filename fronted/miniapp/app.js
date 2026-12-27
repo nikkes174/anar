@@ -380,6 +380,20 @@ import { revealScreen } from "./screen-reveal.js";
     return [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
   }
 
+  function serviceDescriptionText(description) {
+    return String(description ?? "").replace(/\r\n?/g, "\n").split("\n").map(line => {
+      // Bullets are unambiguous even when pasted without surrounding spaces.
+      line = line.replace(/[ \t]*•[ \t]*(?=\S)/g, (match, offset) => offset === 0 ? match : "\n• ");
+      // A single inline dash may be punctuation. Split dashes only in an
+      // identifiable list, while preserving existing line breaks and bullets.
+      const dashCount = (line.match(/(?:^|[ \t])-[ \t]+\S/g) || []).length;
+      return line.replace(/[ \t]+([•-])(?=[ \t]+\S)/g, (match, marker, offset) => {
+        if (offset === 0 || (marker === "-" && dashCount < 2 && !line.slice(0, offset).trimEnd().endsWith(":"))) return match;
+        return "\n" + marker;
+      });
+    }).join("\n");
+  }
+
   function renderServices(main) {
     const services = state.serviceTypeFilter ? state.services.filter(service => service.type === state.serviceTypeFilter) : state.services;
     main.append(...title(state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения" : "Выберите услугу",
@@ -407,7 +421,7 @@ import { revealScreen } from "./screen-reveal.js";
           node("span", { className: "miniapp-service-card__title", text: service.title }),
           node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) })
         ]),
-        node("span", { className: "miniapp-service-card__description", id: descriptionId, text: service.description })
+        node("span", { className: "miniapp-service-description miniapp-service-card__description", id: descriptionId, text: serviceDescriptionText(service.description) })
       ]);
       if (facts.length) content.append(node("span", { className: "miniapp-meta", id: factsId, text: facts.join(" · ") }));
       const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -771,7 +785,7 @@ import { revealScreen } from "./screen-reveal.js";
     const orderCard = node("section", { className: "miniapp-card" });
     orderCard.append(node("h2", { text: state.service ? state.service.title : "Услуга" }));
     if (state.service) {
-      orderCard.append(node("p", { text: state.service.description }));
+      orderCard.append(node("p", { className: "miniapp-service-description", text: serviceDescriptionText(state.service.description) }));
       orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
     }
     if (state.selectedSlot) {

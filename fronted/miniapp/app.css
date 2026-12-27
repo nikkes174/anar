@@ -64,7 +64,8 @@
 .miniapp-service-card__content { display: block; min-width: 0; overflow-wrap: anywhere; }
 .miniapp-service-card .miniapp-card__top { flex-wrap: wrap; gap: 4px 14px; }
 .miniapp-service-card__title { font-size: 15px; line-height: 1.4; font-weight: 700; }
-.miniapp-service-card__description { display: block; margin-top: 5px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.miniapp-service-description { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.miniapp-service-card__description { display: block; margin-top: 5px; color: var(--muted); font-size: 13px; }
 .miniapp-service-card__chevron { width: 22px; height: 22px; fill: none; stroke: var(--primary-active); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .miniapp-service-card:active { transform: scale(.98); border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .miniapp-service-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
