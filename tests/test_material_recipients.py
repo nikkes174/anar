@@ -26,7 +26,7 @@ from miniapp.models import (
 class MaterialRecipientUnitTest(unittest.IsolatedAsyncioTestCase):
     async def test_empty_habit_client_list_uses_clinic_date(self):
         session = AsyncMock()
-        session.scalars.return_value = MagicMock(all=lambda: [])
+        session.execute.return_value = MagicMock(all=lambda: [])
         day = date(2026, 1, 16)
         with patch("miniapp.habits_api.local_today", return_value=day) as today, \
              patch("miniapp.habits_api.load_data", new_callable=AsyncMock, return_value=([], {}, {})) as load:

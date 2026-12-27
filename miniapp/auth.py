@@ -17,6 +17,7 @@ from miniapp.accompaniment_access import paid_programs
 from miniapp.config import CoreSettings
 from miniapp.clinic_time import CLINIC_TIMEZONE
 from miniapp.db import get_session
+from miniapp.habit_access import habit_access_sources
 from miniapp.models import AccessGrant, AdminSession, AdminUser, AppSetting, InitDataExchange, RateLimit, User, UserSession
 from miniapp.security import TelegramIdentity, token_hash, verify_telegram_init_data
 
@@ -60,6 +61,7 @@ async def _access_state(session: AsyncSession, user_id: int) -> dict[str, object
         "cabinet": "cabinet" in types,
         "consultation": "consultation" in types,
         "accompaniment": accompaniment,
+        "habits": bool(await habit_access_sources(session, user_id)),
         "accompaniment_history": False,
     }
 

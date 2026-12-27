@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from miniapp.auth import current_admin, require_admin_csrf
+from miniapp.habit_access import habit_access_sources
 from miniapp.accompaniment_access import paid_program_condition, paid_programs
 from miniapp.db import get_session
 from miniapp.config import CoreSettings
@@ -281,6 +282,10 @@ class ConsultationStatusPayload(BaseModel):
     status: str = Field(pattern="^(done|no_show|canceled)$")
 
 
+class ConsultationPaymentPayload(BaseModel):
+    payment_state: Literal["paid", "unpaid"]
+
+
 class MoveConsultationPayload(BaseModel):
     slot_id: int = Field(gt=0)
     meeting_instructions: str | None = Field(default=None, max_length=3000)
@@ -370,6 +375,7 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
     program_ids = [program.id for program in programs]
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at))).all() if program_ids else []
     return {"has_paid_accompaniment": bool(paid_ids),
+            "has_habit_access": bool(await habit_access_sources(session, client_id)),
             "client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
                         "last_name": user.last_name, "timezone": CLINIC_TIMEZONE, "notifications_enabled": user.notifications_enabled},
             "orders": [{**_order_data(order), "service_name": versions.get((order.service_id, order.service_version))} for order in orders],
@@ -620,7 +626,7 @@ async def consultations(status: str | None = Query(default=None, max_length=40),
                         q: str = Query(default="", max_length=100),
                         admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    query = (select(Consultation, BookingReservation, User, ServiceVersion)
+    query = (select(Consultation, BookingReservation, User, ServiceVersion, Order)
         .outerjoin(BookingReservation, BookingReservation.id == Consultation.reservation_id)
         .outerjoin(User, User.id == Consultation.client_id).outerjoin(Order, Order.id == Consultation.order_id)
         .outerjoin(ServiceVersion, and_(ServiceVersion.service_id == Order.service_id, ServiceVersion.version == Order.service_version)))
@@ -637,11 +643,11 @@ async def consultations(status: str | None = Query(default=None, max_length=40),
     rows = (await session.execute(query.order_by(BookingReservation.starts_at.nullslast(), Consultation.created_at.desc()).limit(500))).all()
     return {"consultations": [{"id": str(item.id), "order_id": str(item.order_id) if item.order_id else None,
         "client_id": item.client_id, "patient_name": _patient_name(item, user), "client_name": _patient_name(item, user),
-        "phone": item.contact_phone, "status": item.status,
+        "phone": item.contact_phone, "status": item.status, "payment_state": order.payment_state if order else None,
         "starts_at": reservation.starts_at.isoformat() if reservation else None, "ends_at": reservation.ends_at.isoformat() if reservation else None,
         "consultation_minutes": (version.consultation_minutes or 60) if version else
             (int((reservation.ends_at - reservation.starts_at).total_seconds() // 60) if reservation else 60),
-        "instructions": item.meeting_instructions} for item, reservation, user, version in rows]}
+        "instructions": item.meeting_instructions} for item, reservation, user, version, order in rows]}
 
 
 @router.get("/consultations/{consultation_id}")
@@ -665,7 +671,28 @@ async def consultation_detail(consultation_id: uuid.UUID, admin: AdminUser = Dep
             "ends_at": reservation.ends_at.isoformat() if reservation else None,
             "consultation_minutes": (version.consultation_minutes or 60) if version else
                 (int((reservation.ends_at - reservation.starts_at).total_seconds() // 60) if reservation else 60),
-            "status": item.status, "dialog_url": _dialog_url(user)}
+            "status": item.status, "payment_state": order.payment_state if order else None, "dialog_url": _dialog_url(user)}
+
+
+@router.patch("/consultations/{consultation_id}/payment")
+async def update_consultation_payment(consultation_id: uuid.UUID, payload: ConsultationPaymentPayload,
+                                      admin: AdminUser = Depends(require_admin_csrf),
+                                      session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    item = await _locked_consultation(session, consultation_id)
+    if item is None:
+        raise HTTPException(404, "Запись не найдена")
+    order = await session.get(Order, item.order_id) if item.order_id else None
+    service = await session.get(Service, order.service_id) if order else None
+    if not order or not service or service.service_type != "consultation" or order.client_id != item.client_id:
+        raise HTTPException(409, "У консультации нет связанного заказа")
+    if order.payment_state != payload.payment_state:
+        previous = order.payment_state
+        order.payment_state, order.updated_at = payload.payment_state, _utcnow()
+        session.add(OrderHistory(order_id=order.id, event_type="order.payment_state", actor_admin_id=admin.id,
+                                 detail={"from": previous, "to": payload.payment_state}))
+    await session.commit()
+    return {"id": str(item.id), "payment_state": order.payment_state}
 
 
 def _legacy_appointment(item: Consultation, reservation: BookingReservation | None, zone: ZoneInfo, user: User | None = None) -> dict[str, object]:

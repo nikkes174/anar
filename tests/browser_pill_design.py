@@ -20,7 +20,7 @@ def main():
         path = urlsplit(route.request.url).path
         if path == "/api/miniapp/bootstrap":
             data = {"client": {"id": 1, "first_name": "Тест", "timezone": "Europe/Moscow"},
-                    "access": {"cabinet": True, "accompaniment": True}, "is_admin": True, "contacts": {}}
+                    "access": {"cabinet": True, "accompaniment": True, "habits": True}, "is_admin": True, "contacts": {}}
         elif path == "/api/miniapp/services":
             data = {"services": [{"id": 1, "type": "consultation", "title": "Консультация",
                                   "description": "Приём специалиста", "price_cents": 700000, "currency": "RUB"}]}

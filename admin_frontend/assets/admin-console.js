@@ -465,7 +465,7 @@
       detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
         task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
       ])));
-      if (data.has_paid_accompaniment) window.AdminHabits.attachClient(detail, id);
+      if (data.has_habit_access) window.AdminHabits.attachClient(detail, id);
     } catch (error) {
       if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
     }

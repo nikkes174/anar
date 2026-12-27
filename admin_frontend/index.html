@@ -250,6 +250,11 @@
       <div class="admin-dialog__heading"><div><p class="admin-eyebrow">КАРТОЧКА ЗАПИСИ</p><h2 id="appointment-dialog-title">Данные пациента</h2></div><button class="admin-icon-close" type="button" data-close-appointment aria-label="Закрыть">×</button></div>
       <div class="admin-dialog__body" data-dialog-body>
       <dl class="appointment-detail"><div><dt>Дата и время</dt><dd data-detail-time></dd></div><div><dt>Услуга</dt><dd data-detail-service>—</dd></div><div><dt>Стоимость</dt><dd data-detail-price>—</dd></div><div><dt>Статус</dt><dd data-detail-status></dd></div></dl>
+        <div class="admin-console-form" data-consultation-payment hidden>
+          <label>Оплата<select data-consultation-payment-state><option value="unpaid">Не оплачено</option><option value="paid">Оплачено</option><option value="partial_refund" disabled>Частичный возврат</option><option value="refunded" disabled>Возврат выполнен</option></select></label>
+          <button type="button" class="admin-button admin-button--primary" data-save-consultation-payment>Сохранить оплату</button>
+          <p class="admin-form-error" data-consultation-payment-error role="alert"></p>
+        </div>
       <section class="admin-patient-questionnaire" aria-labelledby="patient-questionnaire-title">
         <h3 id="patient-questionnaire-title">Анкета пациента</h3>
         <dl class="appointment-detail">

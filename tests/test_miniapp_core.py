@@ -525,9 +525,11 @@ class MiniAppRetiredPaymentRoutesTestCase(unittest.TestCase):
         app = create_app(CoreSettings.load({"APP_ENV": "testing", "MINIAPP_DATABASE_URL": ""}))
         paths = list(app.openapi()["paths"])
         manual_period_payment = "/api/admin/programs/{program_id}/periods/{period_id}/payment"
+        manual_consultation_payment = "/api/admin/consultations/{consultation_id}/payment"
         payment_paths = [path for path in paths if "/payment" in path]
-        self.assertEqual(payment_paths, [manual_period_payment])
-        self.assertEqual(set(app.openapi()["paths"][manual_period_payment]), {"patch"})
+        self.assertCountEqual(payment_paths, [manual_period_payment, manual_consultation_payment])
+        for path in payment_paths:
+            self.assertEqual(set(app.openapi()["paths"][path]), {"patch"})
         self.assertFalse(any("/yookassa" in path or "/refund" in path or "/webhook" in path for path in paths), paths)
 
 

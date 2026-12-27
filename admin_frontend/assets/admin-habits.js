@@ -130,7 +130,11 @@
     item.setAttribute('size', 'medium'); item.setAttribute('aria-label', label); return item;
   }
   function fillSummary(info, client) {
+    const sources = (client.access_sources || []).map(source => ({
+      accompaniment: 'Сопровождение', consultation: 'Консультация'
+    })[source]).filter(Boolean);
     info.replaceChildren(el('strong', '', client.name),
+      el('span', '', 'Доступ: ' + sources.join(', ')),
       el('span', '', 'Активных: ' + client.active_count + ' · Назначено специалистом: ' + client.doctor_count),
       el('span', '', 'За 7 дней: ' + client.progress_7 + '% · За 30 дней: ' + client.progress_30 + '%'));
   }
@@ -226,7 +230,7 @@
       const count = (data.clients || []).length;
       listOffset += count;
       listReady = true;
-      if (!list.children.length) list.append(el('p', 'habit-empty', 'Нет клиентов на активном сопровождении'));
+      if (!list.children.length) list.append(el('p', 'habit-empty', 'Нет клиентов с доступом к привычкам'));
       if (count === 100) addMore(list);
       if (revision !== summaryRevision || dirtySummaries.size) void refreshSummaries();
     } catch (error) {
@@ -261,7 +265,7 @@
         const selected = openListClientId;
         const result = await api('/clients/' + encodeURIComponent(selected), { silent: true });
         if (sequence !== listSequence || revision !== summaryRevision || selected !== openListClientId) return;
-        closeDetail = !result.has_paid_accompaniment;
+        closeDetail = !result.has_habit_access;
       }
       if (sequence !== listSequence || revision !== summaryRevision || section.hidden) return;
       if (closeDetail) { openListClientId = null; detail.replaceChildren(); detail.hidden = true; }
@@ -271,7 +275,7 @@
       if (oldIds.length !== newIds.length || oldIds.some((id, index) => id !== newIds[index])) {
         list.replaceChildren(); summaryCards.clear();
         for (const client of clients) appendClientCard(list, detail, client);
-        if (!clients.length) list.append(el('p', 'habit-empty', 'Нет клиентов на активном сопровождении'));
+        if (!clients.length) list.append(el('p', 'habit-empty', 'Нет клиентов с доступом к привычкам'));
         else if (clients.length % 100 === 0) addMore(list);
       } else {
         for (const client of clients) fillSummary(summaryCards.get(String(client.id)), client);

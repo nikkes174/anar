@@ -19,13 +19,13 @@ class PaidAccessBrowserTests(unittest.TestCase):
                     browser = getattr(playwright, engine).launch()
                     try:
                         context = browser.new_context(viewport={"width": 390, "height": 844})
-                        access = {"paid": False}
+                        access = {"paid": False, "habits": False}
 
                         def respond(route):
                             path = urlsplit(route.request.url).path
                             if path == "/api/miniapp/bootstrap":
                                 data = {"client": {"id": 1, "first_name": "Тест", "timezone": "Europe/Moscow"},
-                                        "access": {"cabinet": True, "accompaniment": access["paid"]}, "contacts": {}}
+                                        "access": {"cabinet": True, "accompaniment": access["paid"], "habits": access["habits"]}, "contacts": {}}
                             elif path == "/api/miniapp/services":
                                 data = {"services": []}
                             elif path == "/api/miniapp/cabinet/summary":
@@ -38,6 +38,8 @@ class PaidAccessBrowserTests(unittest.TestCase):
                                                        "type": "text", "content": "Памятка"}]}
                             elif path == "/api/miniapp/cabinet/tasks":
                                 data = {"tasks": []}
+                            elif path == "/api/miniapp/habits":
+                                data = {"today": "2026-01-15", "date": "2026-01-15", "habits": [], "week": []}
                             else:
                                 route.fulfill(status=404, body=json.dumps({"detail": "Not found"}))
                                 return
@@ -56,6 +58,7 @@ class PaidAccessBrowserTests(unittest.TestCase):
                         expect(page.get_by_text("Материал консультации", exact=True)).to_be_visible()
                         expect(page.get_by_role("navigation", name="Разделы кабинета").locator(".miniapp-nav-item")).to_have_count(4)
                         access["paid"] = True
+                        access["habits"] = True
                         page.evaluate("window.dispatchEvent(new Event('focus'))")
                         expect(page.get_by_role("button", name="Привычки", exact=True)).to_be_visible()
                         page.get_by_role("button", name="Ещё", exact=True).click()
@@ -63,6 +66,12 @@ class PaidAccessBrowserTests(unittest.TestCase):
                         access["paid"] = False
                         page.evaluate("window.dispatchEvent(new Event('focus'))")
                         expect(locked).to_be_visible()
+                        # A paid completed consultation can keep habits available independently.
+                        expect(page.get_by_role("button", name="Привычки", exact=True)).to_be_visible()
+                        page.get_by_role("button", name="Привычки", exact=True).click()
+                        expect(page.get_by_role("button", name="Привычки", exact=True)).to_be_visible()
+                        access["habits"] = False
+                        page.evaluate("window.dispatchEvent(new Event('focus'))")
                         expect(page.get_by_role("button", name="Привычки", exact=True)).to_have_count(0)
                         page.get_by_role("button", name="Ещё", exact=True).click()
                         menu = page.locator("#cabinet-more-menu")

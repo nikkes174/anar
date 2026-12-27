@@ -19,13 +19,14 @@ import { revealScreen } from "./screen-reveal.js";
   let cabinetNav = null;
   let cabinetNavController = null;
   let cabinetNavPaid = null;
+  let cabinetNavHabits = null;
   const state = {
     page: "services",
     tab: "home",
     cabinetMore: false,
     client: null,
     isAdmin: false,
-    access: { cabinet: false, accompaniment: false },
+    access: { cabinet: false, accompaniment: false, habits: false },
     contacts: {},
     services: [],
     serviceTypeFilter: null,
@@ -290,6 +291,8 @@ import { revealScreen } from "./screen-reveal.js";
         if (!["cabinet", "services"].includes(state.page) || state.client?.id !== clientId) return;
         const wasActive = state.access.accompaniment === true;
         const isActive = data.access?.accompaniment === true;
+        const hadHabits = state.access.habits === true;
+        const hasHabits = data.access?.habits === true;
         state.access = data.access || { cabinet: false, accompaniment: false };
         state.isAdmin = data.is_admin === true;
         state.contacts = data.contacts || {};
@@ -300,12 +303,12 @@ import { revealScreen } from "./screen-reveal.js";
           render();
           return;
         }
-        if (wasActive === isActive) return;
+        if (wasActive === isActive && hadHabits === hasHabits) return;
         ++cabinetLoad;
         state.cabinetData = Object.create(null);
         state.cabinetMore = false;
         document.querySelectorAll("dialog.habit-dialog[open]").forEach(dialog => dialog.close());
-        if (!isActive && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
+        if ((!hasHabits && state.tab === "habits") || (!isActive && ["program", "progress"].includes(state.tab))) state.tab = "home";
         if (state.page === "services") { render(); return; }
         await loadCabinetTab(state.tab);
       } catch (_) {
@@ -1077,7 +1080,7 @@ import { revealScreen } from "./screen-reveal.js";
         try {
           await request("/api/miniapp/logout", { method: "POST" });
           state.client = null;
-          state.access = { cabinet: false, accompaniment: false };
+          state.access = { cabinet: false, accompaniment: false, habits: false };
           state.page = "signin";
           state.notice = { message: "Сессия завершена. Откройте Mini App из бота для повторного входа.", kind: "success" };
           render();
@@ -1088,7 +1091,7 @@ import { revealScreen } from "./screen-reveal.js";
   }
 
   async function loadCabinetTab(tab) {
-    if (["habits", "program", "progress"].includes(tab) && !state.access.accompaniment) tab = "home";
+    if ((tab === "habits" && !state.access.habits) || (["program", "progress"].includes(tab) && !state.access.accompaniment)) tab = "home";
     const load = ++cabinetLoad;
     state.tab = tab;
     state.cabinetMore = false;
@@ -1142,7 +1145,7 @@ import { revealScreen } from "./screen-reveal.js";
   }
 
   function renderCabinet(main) {
-    if (!state.access.accompaniment && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
+    if ((!state.access.habits && state.tab === "habits") || (!state.access.accompaniment && ["program", "progress"].includes(state.tab))) state.tab = "home";
     if (cabinetPendingTab === state.tab) {
       const loader = window.DNALoader.create("medium", "Загрузка раздела");
       loader.setAttribute("data-surface", "miniapp");
@@ -1204,18 +1207,19 @@ import { revealScreen } from "./screen-reveal.js";
 
   function renderCabinetNav() {
     const paid = state.access.accompaniment;
-    if (cabinetNav && cabinetNavPaid === paid) {
+    const habits = state.access.habits === true;
+    if (cabinetNav && cabinetNavPaid === paid && cabinetNavHabits === habits) {
       updateCabinetNav(cabinetNav);
       return cabinetNav;
     }
     cabinetNavController?.destroy();
     cabinetNavController = null;
-    const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета", "data-tab-count": paid ? "5" : "4" } });
+    const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета", "data-tab-count": habits ? "5" : "4" } });
     nav.append(node("canvas", { className: "liquid-nav__canvas", attrs: { "aria-hidden": "true" } }),
       node("span", { className: "liquid-nav__lens", attrs: { "aria-hidden": "true" } }));
     const active = state.page === "services" ? "services" : state.tab;
     const tabs = [["home", "Главная"], ["materials", "Материалы"],
-      ...(paid ? [["habits", "Привычки"]] : []), ["profile", "Профиль"]];
+      ...(habits ? [["habits", "Привычки"]] : []), ["profile", "Профиль"]];
     const moreTabs = [["services", "Услуги"], ["appointments", "Записи"],
       ...(paid ? [["program", "Задачи"], ["progress", "Прогресс"]] : [])];
     function go(key) {
@@ -1254,6 +1258,7 @@ import { revealScreen } from "./screen-reveal.js";
     nav.append(group);
     cabinetNav = nav;
     cabinetNavPaid = paid;
+    cabinetNavHabits = habits;
     return nav;
   }
   function updateCabinetNav(nav) {
@@ -1318,7 +1323,7 @@ import { revealScreen } from "./screen-reveal.js";
       if (navFocusKey) [...nav.querySelectorAll("[data-nav-key]")].find(item => item.dataset.navKey === navFocusKey)?.focus({ preventScroll: true });
     } else if (cabinetNav) {
       cabinetNavController?.destroy();
-      cabinetNavController = cabinetNav = cabinetNavPaid = null;
+      cabinetNavController = cabinetNav = cabinetNavPaid = cabinetNavHabits = null;
     }
     const ready = state.page !== "cabinet" || (!cabinetPendingTab && !cabinetFailedTab && state.tab !== "habits");
     revealScreen(main, root.querySelector(".miniapp-bottom-nav"), state.page + ":" + (state.page === "cabinet" ? state.tab : state.page === "services" ? state.serviceTypeFilter || "all" : ""), ready);

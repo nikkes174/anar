@@ -8,15 +8,15 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from miniapp.auth import current_admin, current_client, require_admin_csrf, require_accompaniment
-from miniapp.accompaniment_access import paid_program_condition, paid_programs
+from miniapp.auth import current_admin, current_client, require_admin_csrf
+from miniapp.habit_access import habit_access_conditions, require_habit_access
 from miniapp.db import get_session
 from miniapp.clinic_time import CLINIC_TIMEZONE
 from miniapp.habit_service import (
     ICONS, MAX_DATE, MIN_DATE, Frequency, archive_habit, create_habit, habit_view, load_data,
     is_active, local_today, locked_habit, set_mark, statistics, update_habit, week_view,
 )
-from miniapp.models import AdminUser, Program, User
+from miniapp.models import AdminUser, User
 
 client_router = APIRouter(prefix="/api/miniapp/habits", tags=["client-habits"])
 admin_router = APIRouter(prefix="/api/admin", tags=["admin-habits"])
@@ -68,12 +68,12 @@ def owner(admin: AdminUser) -> None:
 
 
 
-async def admin_client(session: AsyncSession, user_id: int, *, require_paid: bool = False) -> User:
+async def admin_client(session: AsyncSession, user_id: int, *, require_access: bool = False) -> User:
     user = await session.get(User, user_id)
     if user is None:
         raise HTTPException(404, "Клиент не найден")
-    if require_paid and not await paid_programs(session, user.id, clinic_timezone=CLINIC_TIMEZONE, lock=True):
-        raise HTTPException(403, "Нет активного оплаченного сопровождения")
+    if require_access:
+        await require_habit_access(session, user.id, lock=True)
     return user
 
 
@@ -97,21 +97,21 @@ async def stats(session: AsyncSession, user: User, period: str, habit_id: UUID |
 @client_router.get("")
 async def client_tracker(day: date | None = Query(default=None, alias="date"),
                          user: User = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session)
+    await require_habit_access(session, user.id)
     return await tracker(session, user, day, "self")
 
 
 @client_router.get("/stats")
 async def client_stats(period: str = "7", habit_id: UUID | None = None,
                        user: User = Depends(current_client), session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session)
+    await require_habit_access(session, user.id)
     return await stats(session, user, period, habit_id)
 
 
 @client_router.post("", status_code=201)
 async def client_create(payload: HabitCreate, user: User = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session, lock=True)
+    await require_habit_access(session, user.id, lock=True)
     habit, _ = await create_habit(session, user, "self", user.id, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
@@ -120,7 +120,7 @@ async def client_create(payload: HabitCreate, user: User = Depends(current_clien
 @client_router.patch("/{habit_id}")
 async def client_update(habit_id: UUID, payload: HabitFields, user: User = Depends(current_client),
                         session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session, lock=True)
+    await require_habit_access(session, user.id, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
     await update_habit(session, habit, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
@@ -130,7 +130,7 @@ async def client_update(habit_id: UUID, payload: HabitFields, user: User = Depen
 @client_router.post("/{habit_id}/archive")
 async def client_archive(habit_id: UUID, user: User = Depends(current_client),
                          session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session, lock=True)
+    await require_habit_access(session, user.id, lock=True)
     habit = await locked_habit(session, user.id, habit_id, "self")
     await archive_habit(session, habit, local_today(CLINIC_TIMEZONE))
     await session.commit()
@@ -140,7 +140,7 @@ async def client_archive(habit_id: UUID, user: User = Depends(current_client),
 @client_router.put("/{habit_id}/marks/{day}")
 async def client_mark(habit_id: UUID, day: date, payload: MarkPayload, user: User = Depends(current_client),
                       session: AsyncSession = Depends(get_session)):
-    await require_accompaniment(user, session, lock=True)
+    await require_habit_access(session, user.id, lock=True)
     habit = await locked_habit(session, user.id, habit_id)
     result = await set_mark(session, habit, checked_date(day, local_today(CLINIC_TIMEZONE)), payload.completed,
                             local_today(CLINIC_TIMEZONE), delta=payload.delta)
@@ -155,23 +155,27 @@ async def admin_habit_clients(q: str = Query(default="", max_length=100), limit:
     owner(admin)
     instant = datetime.now(timezone.utc)
     clinic_day = local_today(CLINIC_TIMEZONE, now=instant)
-    eligible = select(Program.client_id).where(paid_program_condition(clinic_day, instant))
-    query = select(User).where(User.id.in_(eligible))
+    accompaniment, consultation = habit_access_conditions(User.id, instant)
+    query = select(User, accompaniment.label("accompaniment"), consultation.label("consultation")).where(
+        accompaniment | consultation)
     if q.strip():
         term = f"%{q.strip()}%"
         query = query.where(or_(User.first_name.ilike(term), User.last_name.ilike(term), User.username.ilike(term)))
-    users = list((await session.scalars(query.order_by(User.last_name, User.first_name, User.id).offset(offset).limit(limit))).all())
+    rows = (await session.execute(query.order_by(User.last_name, User.first_name, User.id).offset(offset).limit(limit))).all()
+    users = [row[0] for row in rows]
     habits, rules, marks = await load_data(session, [user.id for user in users],
                                            clinic_day - timedelta(days=31), clinic_day + timedelta(days=1))
     by_user = {user.id: [] for user in users}
     for habit in habits:
         by_user[habit.user_id].append(habit)
     result = []
-    for user in users:
+    for user, has_accompaniment, has_consultation in rows:
         today = clinic_day
         owned = by_user[user.id]
         active = [habit for habit in owned if is_active(habit, rules[habit.id], today)]
         result.append({"id": user.id, "name": " ".join(filter(None, [user.first_name, user.last_name])) or "Без имени",
+                       "access_sources": [source for source, allowed in (("accompaniment", has_accompaniment),
+                                          ("consultation", has_consultation)) if allowed],
                        "active_count": len(active), "doctor_count": sum(habit.source == "doctor" for habit in active),
                        "progress_7": statistics(owned, rules, marks, today, "7")["summary"]["percent"],
                        "progress_30": statistics(owned, rules, marks, today, "30")["summary"]["percent"]})
@@ -196,7 +200,7 @@ async def admin_stats(client_id: int, period: str = "7", habit_id: UUID | None =
 async def admin_create(client_id: int, payload: HabitCreate, admin: AdminUser = Depends(require_admin_csrf),
                        session: AsyncSession = Depends(get_session)):
     owner(admin)
-    user = await admin_client(session, client_id, require_paid=True)
+    user = await admin_client(session, client_id, require_access=True)
     habit, _ = await create_habit(session, user, "doctor", admin.id, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
     return {"id": str(habit.id)}
@@ -206,7 +210,7 @@ async def admin_create(client_id: int, payload: HabitCreate, admin: AdminUser = 
 async def admin_update(client_id: int, habit_id: UUID, payload: HabitFields,
                        admin: AdminUser = Depends(require_admin_csrf), session: AsyncSession = Depends(get_session)):
     owner(admin)
-    await admin_client(session, client_id, require_paid=True)
+    await admin_client(session, client_id, require_access=True)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
     await update_habit(session, habit, payload, local_today(CLINIC_TIMEZONE))
     await session.commit()
@@ -217,7 +221,7 @@ async def admin_update(client_id: int, habit_id: UUID, payload: HabitFields,
 async def admin_archive(client_id: int, habit_id: UUID, admin: AdminUser = Depends(require_admin_csrf),
                         session: AsyncSession = Depends(get_session)):
     owner(admin)
-    await admin_client(session, client_id, require_paid=True)
+    await admin_client(session, client_id, require_access=True)
     habit = await locked_habit(session, client_id, habit_id, "doctor")
     await archive_habit(session, habit, local_today(CLINIC_TIMEZONE))
     await session.commit()

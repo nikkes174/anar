@@ -110,7 +110,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                 path = urlsplit(route.request.url).path
                 responses = {
                     "/api/miniapp/bootstrap": {"client": {"id": 1, "first_name": "Тест", "timezone": "Europe/Moscow"},
-                        "access": {"cabinet": True, "accompaniment": paid}, "contacts": {}},
+                        "access": {"cabinet": True, "accompaniment": paid, "habits": paid}, "contacts": {}},
                     "/api/miniapp/services": {"services": [{"id": 1, "type": "consultation", "title": "Консультация",
                         "description": "Описание услуги", "price_cents": 700000, "currency": "RUB"}]},
                     "/api/miniapp/cabinet/summary": {"program": None, "next_appointment": None, "tasks_today": []},
@@ -383,7 +383,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                                     path = urlsplit(route.request.url).path
                                     if path.endswith("/bootstrap"):
                                         route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
-                                            "access": {"cabinet": True, "accompaniment": False}, "contacts": {}})
+                                            "access": {"cabinet": True, "accompaniment": False, "habits": False}, "contacts": {}})
                                     elif path.endswith("/services"):
                                         route.fulfill(json={"services": []})
                                     elif path.endswith("/cabinet/summary"):
@@ -456,7 +456,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                                         path = urlsplit(route.request.url).path
                                         if path.endswith("/bootstrap"):
                                             route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
-                                                "access": {"cabinet": True, "accompaniment": True}, "contacts": {}})
+                                                "access": {"cabinet": True, "accompaniment": True, "habits": True}, "contacts": {}})
                                         elif path.endswith("/services"):
                                             route.fulfill(json={"services": []})
                                         elif path.endswith("/habits"):
@@ -539,7 +539,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                             path = urlsplit(route.request.url).path
                             if path.endswith("/bootstrap"):
                                 route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
-                                                    "access": {"cabinet": True, "accompaniment": True}, "contacts": {}})
+                                                    "access": {"cabinet": True, "accompaniment": True, "habits": True}, "contacts": {}})
                             elif path.endswith("/services"):
                                 route.fulfill(json={"services": []})
                             elif path.endswith("/habits"):

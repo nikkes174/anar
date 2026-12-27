@@ -428,6 +428,9 @@ async function showAppointment(id, context = {}) {
   $("[data-appointment-error]").textContent = "";
   $("[data-cancel-panel]").hidden = true;
   $("[data-start-cancel]").hidden = true;
+  $("[data-consultation-payment]").hidden = true;
+  $("[data-consultation-payment-state]").disabled = false;
+  $("[data-consultation-payment-error]").textContent = "";
   const related = $("[data-appointment-related]");
   related.replaceChildren();
   for (const item of context.history || []) {
@@ -465,6 +468,12 @@ async function showAppointment(id, context = {}) {
     $("[data-detail-service]").textContent = item.service_name || "—";
     $("[data-detail-price]").textContent = item.amount_cents == null ? "—" : new Intl.NumberFormat("ru-RU", { style: "currency", currency: item.currency || "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(item.amount_cents / 100);
     $("[data-detail-status]").textContent = ({ scheduled: "Запланирована", moved: "Перенесена", done: "Завершена", no_show: "Не состоялась", canceled: "Отменена", awaiting_booking: "Ожидает записи", time_review: "Время согласуется" })[item.status] || "Статус уточняется";
+    const payment = $("[data-consultation-payment-state]");
+    if (["paid", "unpaid", "partial_refund", "refunded"].includes(item.payment_state)) {
+      payment.value = payment.dataset.saved = item.payment_state;
+      $("[data-save-consultation-payment]").disabled = true;
+      $("[data-consultation-payment]").hidden = false;
+    }
     const active = ["scheduled", "moved", "awaiting_booking", "time_review"].includes(item.status);
     $("[data-start-cancel]").hidden = !active;
     $("[data-reopen-slot]").checked = false;
@@ -495,6 +504,38 @@ async function showAppointment(id, context = {}) {
     $("[data-appointment-error]").textContent = error.message;
   }
 }
+
+$("[data-consultation-payment-state]").addEventListener("change", event => {
+  $("[data-save-consultation-payment]").disabled = !["paid", "unpaid"].includes(event.target.value) || event.target.value === event.target.dataset.saved;
+});
+$("[data-save-consultation-payment]").addEventListener("click", async () => {
+  const id = state.confirmedAppointmentId;
+  if (!id || id !== state.activeAppointmentId) return;
+  const requestId = state.appointmentDetailRequestId;
+  const payment = $("[data-consultation-payment-state]");
+  const save = $("[data-save-consultation-payment]");
+  const error = $("[data-consultation-payment-error]");
+  const value = payment.value;
+  if (save.disabled || !["paid", "unpaid"].includes(value) || value === payment.dataset.saved) return;
+  save.disabled = payment.disabled = true;
+  error.textContent = "";
+  try {
+    const result = await api(`/consultations/${id}/payment`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ payment_state: value })
+    });
+    if (requestId === state.appointmentDetailRequestId && id === state.activeAppointmentId) {
+      payment.value = payment.dataset.saved = result.payment_state;
+    }
+    await window.AdminConsole?.refreshCurrent();
+  } catch (failure) {
+    if (requestId === state.appointmentDetailRequestId && id === state.activeAppointmentId) error.textContent = failure.message;
+  } finally {
+    if (requestId === state.appointmentDetailRequestId && id === state.activeAppointmentId) {
+      payment.disabled = false;
+      save.disabled = payment.value === payment.dataset.saved;
+    }
+  }
+});
 
 for (const button of $$("[data-close-appointment]")) button.addEventListener("click", () => $("[data-appointment-dialog]").close());
 $("[data-appointment-dialog]").addEventListener("close", () => {
