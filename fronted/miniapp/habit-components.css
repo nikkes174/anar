@@ -113,9 +113,6 @@
 .habit-history summary { min-height: 34px; cursor: pointer; font-weight: 600; }
 .habit-history__row { padding: 5px 0; border-top: 1px solid var(--habit-line); font-size: 13px; }
 .habit-history__done { color: var(--habit-muted); }
-.miniapp-cabinet-nav { position: relative; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.miniapp-more-menu { display: grid; grid-column: 1 / -1; grid-row: 1; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
-.miniapp-cabinet-nav button { font-size: 12px; }
 @media (max-width: 380px) {
   .habit-week, .habit-progress { padding: 10px 6px; }
   .habit-dialog__heading, .habit-form__body, .habit-history-dialog, .habit-confirm { padding-inline: 10px; }

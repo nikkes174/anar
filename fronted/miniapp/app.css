@@ -97,10 +97,43 @@
 .miniapp-booking-summary { display: grid; min-width: 0; gap: 2px; }
 .miniapp-booking-summary strong { color: var(--ink); font-size: 13px; line-height: 1.35; }
 .miniapp-booking-summary span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
-.miniapp-bottom-nav { z-index: 3; display: grid; flex: 0 0 auto; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; margin: 0 -18px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--paper); }
-.miniapp-bottom-nav button { min-width: 0; min-height: 44px; padding: 6px 2px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 600 9px/1.2 var(--font); overflow-wrap: anywhere; cursor: pointer; }
-.miniapp-bottom-nav button[aria-current="page"] { background: var(--lavender-light); color: var(--primary-active); }
-.miniapp-bottom-nav button:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.miniapp-bottom-nav {
+  position: relative; z-index: 3; display: grid; flex: 0 0 auto;
+  grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: end; gap: 2px;
+  width: 100%; max-width: 560px; margin: 12px auto 0; padding: 6px;
+  border: 1px solid rgb(214 189 240 / 35%); border-radius: 36px;
+  background: rgb(66 35 91 / 82%); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  box-shadow: 0 10px 30px rgb(20 8 32 / 28%);
+}
+.miniapp-nav-item {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  width: 100%; min-width: 0; min-height: 52px; padding: 4px 0; border: 0; border-radius: 25px;
+  background: transparent; color: var(--muted); font: 600 clamp(10px, 2.8vw, 12px)/1.2 var(--font);
+  white-space: nowrap; cursor: pointer; transition: background-color 160ms ease, color 160ms ease;
+}
+.miniapp-nav-icon { display: grid; place-items: center; width: 30px; height: 27px; border-radius: 18px; transition: background-color 160ms ease, color 160ms ease; }
+.miniapp-nav-icon svg, .miniapp-more-item svg { display: block; width: 22px; height: 22px; flex: none; }
+.miniapp-nav-item[aria-current="page"] { color: var(--white); background: rgb(137 96 173 / 28%); }
+.miniapp-nav-item[aria-expanded="true"] .miniapp-nav-icon { background: var(--lavender-light); }
+.miniapp-nav-item--central .miniapp-nav-icon { width: 44px; height: 44px; border-radius: 50%; background: var(--lavender-accent); color: var(--action-ink); }
+.miniapp-nav-item--central[aria-current="page"] .miniapp-nav-icon { background: var(--white); box-shadow: 0 0 0 2px var(--lavender-accent); }
+.miniapp-nav-item:active .miniapp-nav-icon, .miniapp-more-item:active { transform: scale(.95); }
+.miniapp-nav-item:focus-visible, .miniapp-more-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.miniapp-nav-more { min-width: 0; }
+.miniapp-more-menu {
+  position: absolute; right: 0; bottom: calc(100% + 10px); display: grid; gap: 3px;
+  width: min(230px, 100%); padding: 7px; border: 1px solid rgb(214 189 240 / 35%); border-radius: 20px;
+  max-height: max(80px, calc(var(--app-visible-height, 100dvh) - var(--inset-top) - var(--inset-bottom) - 130px)); overflow-y: auto;
+  background: rgb(66 35 91 / 96%); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+  box-shadow: 0 10px 30px rgb(20 8 32 / 32%); animation: nav-menu-in 150ms ease-out;
+}
+.miniapp-more-menu[hidden] { display: none; }
+.miniapp-more-item {
+  display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 12px; border: 0; border-radius: 14px;
+  background: transparent; color: var(--ink); font: 600 13px/1.3 var(--font); text-align: left; cursor: pointer;
+}
+.miniapp-more-item[aria-current="page"], .miniapp-more-item:hover { background: var(--lavender-light); }
+@keyframes nav-menu-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 .miniapp-record { display: grid; gap: 6px; padding: 11px 0; border-top: 1px solid var(--line); }
 .miniapp-record:first-child { border-top: 0; }
 .miniapp-record strong { font-size: 13px; }
@@ -115,21 +148,18 @@
 
 @media (min-width: 680px) {
   .miniapp { padding-right: 28px; padding-left: 28px; }
-  .miniapp-bottom-nav { margin-right: -28px; margin-left: -28px; }
   .miniapp-service-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 480px) {
   .miniapp { padding-right: calc(12px + var(--inset-right)); padding-left: calc(12px + var(--inset-left)); }
-  .miniapp-bottom-nav { margin-right: -12px; margin-left: -12px; }
-  .miniapp-bottom-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .miniapp-bottom-nav button { font-size: 11px; }
   .miniapp-card { padding: 12px; }
 }
 
 .miniapp-input { font-size: 16px; }
 
 @media (max-width: 360px) {
+  .miniapp-bottom-nav { padding-inline: 3px; column-gap: 0; }
   .miniapp-calendar { gap: 0; }
   .miniapp-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .miniapp-booking-confirmation .miniapp-button { padding-inline: 12px; }

@@ -81,6 +81,9 @@ miniapp.bot.run_bot = offline_bot
     $env:BROWSER_TEST_OUTPUT = if ($ScreenshotDir) { $ScreenshotDir } else { Join-Path $root 'docs/qa/mobile-shell' }
     & uv run --no-sync python -m tests.browser_playwright
     if ($LASTEXITCODE -ne 0) { throw 'Browser smoke failed' }
+    $env:ANAR_NAV_SCREENSHOT_DIR = if ($ScreenshotDir) { Join-Path $ScreenshotDir 'client-navigation' } else { Join-Path $root 'docs/qa/client-navigation' }
+    & uv run --no-sync python -m unittest tests.browser_client_navigation tests.browser_paid_access
+    if ($LASTEXITCODE -ne 0) { throw 'Client navigation or access browser regression failed' }
 } catch {
     $primaryError = $_
     Write-Output ("QA failure before cleanup: " + $_.Exception.Message)

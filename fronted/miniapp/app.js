@@ -272,13 +272,13 @@
   // The session is unchanged when an administrator marks a period paid.
   // Recheck on returning to the app and while the cabinet remains open.
   function refreshAccess() {
-    if (!state.client || state.page !== "cabinet") return Promise.resolve();
+    if (!state.client || !state.access.cabinet || !["cabinet", "services"].includes(state.page)) return Promise.resolve();
     if (accessRefresh) return accessRefresh;
     const clientId = state.client.id;
     accessRefresh = (async () => {
       try {
         const data = await request("/api/miniapp/bootstrap", { silent: true });
-        if (state.page !== "cabinet" || state.client?.id !== clientId) return;
+        if (!["cabinet", "services"].includes(state.page) || state.client?.id !== clientId) return;
         const wasActive = state.access.accompaniment === true;
         const isActive = data.access?.accompaniment === true;
         state.access = data.access || { cabinet: false, accompaniment: false };
@@ -297,6 +297,7 @@
         state.cabinetMore = false;
         document.querySelectorAll("dialog.habit-dialog[open]").forEach(dialog => dialog.close());
         if (!isActive && ["habits", "program", "progress"].includes(state.tab)) state.tab = "home";
+        if (state.page === "services") { render(); return; }
         await loadCabinetTab(state.tab);
       } catch (_) {
         // An unsuccessful refresh does not replace a valid session or interrupt a form.
@@ -1113,29 +1114,80 @@
       main.append(host);
       window.ClientHabitTracker.mount(host, request);
     } else renderProfile(main);
-    const nav = node("nav", { className: "miniapp-bottom-nav miniapp-cabinet-nav", attrs: { "aria-label": "Разделы кабинета" } });
-    const mainTabs = [["home", "Главная"], ["appointments", "Записи"]];
-    if (state.access.accompaniment) mainTabs.push(["habits", "Привычки"]);
-    for (const [key, label] of mainTabs) {
-      nav.append(node("button", { type: "button", text: label, attrs: { "aria-current": state.tab === key ? "page" : null },
-        onClick: () => void loadCabinetTab(key) }));
+  }
+
+  const navigationPaths = {
+    home: "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3z",
+    appointments: "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M7 3v4m10-4v4M3 10h18",
+    services: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+    habits: "M4 12l5 5L20 6 M4 5h5 M4 21h16",
+    materials: "M12 6c-3-2-6-3-9-2v15c3-1 6 0 9 2 3-2 6-3 9-2V4c-3-1-6 0-9 2z M12 6v15",
+    more: "M5 12h.01 M12 12h.01 M19 12h.01",
+    program: "M9 5h11M9 12h11M9 19h11M3 5l1.5 1.5L7 4M3 12l1.5 1.5L7 11M3 19l1.5 1.5L7 18",
+    progress: "M4 20V10m6 10V4m6 16v-7m5 7H2",
+    profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M4 21c0-4 3-7 8-7s8 3 8 7"
+  };
+
+  function navigationIcon(key) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [name, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      "stroke-width": key === "more" ? "3.5" : "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) {
+      svg.setAttribute(name, value);
     }
-    const moreTabs = [
-      ...(state.access.accompaniment ? [["program", "Задачи"]] : []),
-      ["materials", "Материалы"],
-      ...(state.access.accompaniment ? [["progress", "Прогресс"]] : []),
-      ["profile", "Профиль"]
-    ];
-    const more = node("button", { type: "button", text: "Ещё", attrs: { "aria-expanded": state.cabinetMore,
-      "aria-current": moreTabs.some(([key]) => key === state.tab) ? "page" : null },
-      onClick: () => { state.cabinetMore = !state.cabinetMore; render(); } });
-    nav.append(more);
-    if (state.cabinetMore) {
-      const menu = node("div", { className: "miniapp-more-menu" });
-      for (const [key, label] of moreTabs) menu.append(node("button", { type: "button", text: label,
-        attrs: { "aria-current": state.tab === key ? "page" : null }, onClick: () => void loadCabinetTab(key) }));
-      nav.append(menu);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", navigationPaths[key]);
+    svg.append(path);
+    return svg;
+  }
+
+  function closeCabinetMore() {
+    state.cabinetMore = false;
+    const trigger = root?.querySelector("[data-cabinet-more]");
+    const menu = root?.querySelector("#cabinet-more-menu");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+    if (menu) menu.hidden = true;
+  }
+
+  function renderCabinetNav() {
+    const nav = node("nav", { className: "miniapp-bottom-nav", attrs: { "aria-label": "Разделы кабинета" } });
+    const active = state.page === "services" ? "services" : state.tab;
+    const tabs = [["home", "Главная"], ["appointments", "Записи"], ["services", "Услуги"],
+      state.access.accompaniment ? ["habits", "Привычки"] : ["materials", "Материалы"]];
+    const moreTabs = [ ...(state.access.accompaniment ? [["program", "Задачи"]] : []), ["materials", "Материалы"],
+      ...(state.access.accompaniment ? [["progress", "Прогресс"]] : []), ["profile", "Профиль"] ];
+    function go(key) {
+      state.cabinetMore = false;
+      if (key === "services") {
+        state.page = "services";
+        state.serviceTypeFilter = null;
+        state.notice = null;
+        render();
+      } else {
+        state.page = "cabinet";
+        void loadCabinetTab(key);
+      }
     }
+    function tabButton(key, label, onClick, extra = {}) {
+      return node("button", { type: "button", className: "miniapp-nav-item" + (key === "services" ? " miniapp-nav-item--central" : ""),
+        attrs: { "aria-current": active === key ? "page" : null, ...extra }, onClick },
+        [node("span", { className: "miniapp-nav-icon" }, [navigationIcon(key)]), node("span", { className: "miniapp-nav-label", text: label })]);
+    }
+    for (const [key, label] of tabs) nav.append(tabButton(key, label, () => go(key)));
+    const group = node("div", { className: "miniapp-nav-more" });
+    const menu = node("div", { className: "miniapp-more-menu", attrs: { id: "cabinet-more-menu" } });
+    menu.hidden = !state.cabinetMore;
+    const more = tabButton("more", "Ещё", () => {
+      state.cabinetMore = !state.cabinetMore;
+      more.setAttribute("aria-expanded", String(state.cabinetMore));
+      menu.hidden = !state.cabinetMore;
+    }, { "data-cabinet-more": "", "aria-expanded": String(state.cabinetMore), "aria-controls": "cabinet-more-menu",
+      "aria-current": !tabs.some(([key]) => key === active) && moreTabs.some(([key]) => key === active) ? "page" : null });
+    for (const [key, label] of moreTabs) {
+      menu.append(node("button", { type: "button", className: "miniapp-more-item", attrs: { "aria-current": active === key ? "page" : null },
+        onClick: () => go(key) }, [navigationIcon(key), node("span", { text: label })]));
+    }
+    group.append(more, menu);
+    nav.append(group);
     return nav;
   }
   function renderSignIn(main) {
@@ -1161,12 +1213,13 @@
     else if (state.page === "booking") renderBooking(main);
     else if (state.page === "checkout") renderCheckout(main);
     else if (state.page === "success") renderSuccess(main);
-    else if (state.page === "cabinet" && state.access.cabinet) {
-      const nav = renderCabinet(main);
-      root.append(main, nav, node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
-      return;
-    } else renderSignIn(main);
+    else if (state.page === "cabinet" && state.access.cabinet) renderCabinet(main);
+    else renderSignIn(main);
+    if (state.page === "cabinet" && state.access.cabinet) {
+      main.append(node("footer", { className: "miniapp-footer", text: "По срочным медицинским вопросам обратитесь за помощью вне приложения." }));
+    }
     root.append(main);
+    if (state.access.cabinet && ["cabinet", "services"].includes(state.page)) root.append(renderCabinetNav());
     if (state.page === "booking") {
       const confirmation = bookingConfirmation();
       if (confirmation) root.append(confirmation);
@@ -1237,6 +1290,15 @@
 
   if (root) {
     void initialize();
+    document.addEventListener("pointerdown", event => {
+      if (state.cabinetMore && !event.target.closest(".miniapp-nav-more")) closeCabinetMore();
+    });
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && state.cabinetMore) {
+        closeCabinetMore();
+        root.querySelector("[data-cabinet-more]")?.focus();
+      }
+    });
     for (const event of ["pointerdown", "keydown", "input", "scroll"]) {
       root.addEventListener(event, () => { void reportBookingActivity(); }, { capture: true, passive: true });
     }

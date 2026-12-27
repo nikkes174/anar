@@ -485,6 +485,8 @@ def client_calendar(page: Page, engine: str, width: int, mobile: bool) -> None:
         expect(page.get_by_text("Тестовая ошибка", exact=False).first).to_be_visible()
         page.unroute("**/api/miniapp/slots?*")
         booking_day = (datetime.now(CLINIC).date() + timedelta(days=5)).isoformat()
+        if booking_day[:7] != datetime.now(CLINIC).date().isoformat()[:7]:
+            month_button("Следующий месяц")
         available = calendar.locator(f'[data-booking-focus="date-{booking_day}"]')
     available.tap() if mobile else available.click()
     expect(page.locator(".miniapp-slot").first).to_be_visible()
