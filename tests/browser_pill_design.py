@@ -97,7 +97,7 @@ def main():
                     page.get_by_role("button", name="Закрыть", exact=True).click()
                     page.get_by_role("button", name="Главная", exact=True).click()
                     page.get_by_role("button", name="Выбрать услугу").click()
-                    expect(page.get_by_role("heading", name="Консультация")).to_be_visible()
+                    expect(page.get_by_role("button", name="Выбрать услугу: Консультация")).to_be_visible()
                     check_page(page)
                     page.goto(base + "/admin/", wait_until="domcontentloaded")
                     expect(page.get_by_role("heading", name="Обзор")).to_be_visible()
@@ -108,7 +108,7 @@ def main():
                     if width < 600:
                         page.get_by_role("button", name="Открыть меню").click()
                     page.get_by_role("button", name="Расписание", exact=True).click()
-                    page.get_by_role("button", name="Добавить время", exact=True).click()
+                    page.locator("[data-open-add]").click()
                     expect(page.get_by_role("dialog")).to_be_visible()
                     check_page(page)
                     capture(page, engine, width, "schedule-dialog")

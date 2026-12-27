@@ -397,16 +397,46 @@ import { revealScreen } from "./screen-reveal.js";
       if (service.duration_days) facts.push(service.duration_days + " календарных дней");
       if (service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
       if (service.capacity) facts.push("Количество мест ограничено");
-      const card = node("article", { className: "miniapp-card" });
-      card.append(node("div", { className: "miniapp-card__top" }, [
-        node("h2", { text: service.title }),
-        node("strong", { className: "miniapp-price", text: priceLabel(service) })
-      ]));
-      card.append(node("p", { text: service.description }));
-      if (facts.length) card.append(node("div", { className: "miniapp-meta", text: facts.join(" · ") }));
-      const chooseButton = button(service.type === "accompaniment" ? "Оставить заявку" : "Выбрать", () => selectService(service));
-      chooseButton.setAttribute("aria-label", "Выбрать услугу: " + service.title);
-      card.append(node("div", { className: "miniapp-actions" }, [chooseButton]));
+      const priceId = "service-price-" + service.id, descriptionId = "service-description-" + service.id;
+      const factsId = "service-facts-" + service.id;
+      const card = node("button", { className: "miniapp-card miniapp-service-card", type: "button",
+        attrs: { "aria-label": "Выбрать услугу: " + service.title,
+          "aria-describedby": [priceId, descriptionId, ...(facts.length ? [factsId] : [])].join(" ") } });
+      const content = node("span", { className: "miniapp-service-card__content" }, [
+        node("span", { className: "miniapp-card__top" }, [
+          node("span", { className: "miniapp-service-card__title", text: service.title }),
+          node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) })
+        ]),
+        node("span", { className: "miniapp-service-card__description", id: descriptionId, text: service.description })
+      ]);
+      if (facts.length) content.append(node("span", { className: "miniapp-meta", id: factsId, text: facts.join(" · ") }));
+      const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chevron.setAttribute("viewBox", "0 0 24 24");
+      chevron.setAttribute("aria-hidden", "true");
+      chevron.setAttribute("class", "miniapp-service-card__chevron");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "m9 6 6 6-6 6");
+      chevron.append(path);
+      card.append(content, chevron);
+      let touchStart = null, moved = false;
+      card.addEventListener("pointerdown", event => {
+        if (!event.isPrimary) return;
+        moved = false;
+        touchStart = event.pointerType === "mouse" ? null : [event.clientX, event.clientY];
+      });
+      card.addEventListener("pointermove", event => {
+        if (touchStart && Math.hypot(event.clientX - touchStart[0], event.clientY - touchStart[1]) > 10) moved = true;
+      });
+      card.addEventListener("pointerup", event => {
+        if (touchStart && Math.hypot(event.clientX - touchStart[0], event.clientY - touchStart[1]) > 10) moved = true;
+        touchStart = null;
+      });
+      card.addEventListener("pointercancel", () => { moved = true; touchStart = null; });
+      card.addEventListener("click", event => {
+        if (event.detail !== 0 && moved) return;
+        try { window.Telegram?.WebApp?.HapticFeedback?.impactOccurred?.("soft"); } catch (_) { /* Optional Telegram API. */ }
+        selectService(service);
+      });
       list.append(card);
     }
     main.append(list);
