@@ -3,6 +3,7 @@
   const { el, icon, button, frequencyLabel } = ui;
   let api, listSequence = 0, listOffset = 0, activeQuery = "";
   let summaryRevision = 0, summaryRequest = 0;
+  let listReady = false, listLoading = false, refreshingEligibility = false, openListClientId = null;
   const summaryCards = new Map(), dirtySummaries = new Set();
   const states = new WeakMap();
   function clientState(host, id, name) {
@@ -187,12 +188,29 @@
     }
     tabs.append(summaryTab, habitsTab); detail.append(tabs, original, tracker); choose(false);
   }
+  function appendClientCard(list, detail, client) {
+    const card = el('article', 'habit-card');
+    const info = el('div', 'habit-card__info');
+    fillSummary(info, client); summaryCards.set(String(client.id), info);
+    card.append(info, button('Открыть трекер', () => {
+      openListClientId = String(client.id);
+      detail.hidden = false; detail.replaceChildren(); mount(detail, client.id, client.name);
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 'habit-button habit-button--quiet'));
+    list.append(card);
+  }
+  function addMore(list) {
+    const more = button('Показать ещё', () => void loadList(true), 'habit-button habit-button--quiet');
+    more.dataset.habitLoadMore = ''; list.append(more);
+  }
   async function loadList(append = false) {
     const form = document.querySelector('[data-habit-client-search]');
     const list = document.querySelector('[data-habit-client-list]');
     const detail = document.querySelector('[data-habit-client-detail]');
     const seq = ++listSequence, revision = summaryRevision;
+    listLoading = true;
     if (!append) {
+      listReady = false; openListClientId = null;
       listOffset = 0; activeQuery = String(new FormData(form).get('q') || '');
       summaryCards.clear();
       list.replaceChildren(loader('Загрузка списка клиентов')); detail.replaceChildren(); detail.hidden = true;
@@ -204,23 +222,12 @@
       const data = await api('/habits/clients?' + query);
       if (seq !== listSequence) return;
       if (!append) list.replaceChildren();
-      for (const client of data.clients || []) {
-        const card = el('article', 'habit-card');
-        const info = el('div', 'habit-card__info');
-        fillSummary(info, client); summaryCards.set(String(client.id), info);
-        card.append(info, button('Открыть трекер', () => {
-          detail.hidden = false; detail.replaceChildren(); mount(detail, client.id, client.name);
-          detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 'habit-button habit-button--quiet'));
-        list.append(card);
-      }
+      for (const client of data.clients || []) appendClientCard(list, detail, client);
       const count = (data.clients || []).length;
       listOffset += count;
-      if (!list.children.length) list.append(el('p', 'habit-empty', 'Клиенты не найдены.'));
-      if (count === 100) {
-        const more = button('Показать ещё', () => void loadList(true), 'habit-button habit-button--quiet');
-        more.dataset.habitLoadMore = ''; list.append(more);
-      }
+      listReady = true;
+      if (!list.children.length) list.append(el('p', 'habit-empty', 'Нет клиентов на активном сопровождении'));
+      if (count === 100) addMore(list);
       if (revision !== summaryRevision || dirtySummaries.size) void refreshSummaries();
     } catch (error) {
       if (seq === listSequence) {
@@ -230,11 +237,55 @@
           retry.dataset.habitLoadMore = ''; list.append(retry);
         } else list.replaceChildren(el('p', 'habit-error', error.message));
       }
-    }
+    } finally { if (seq === listSequence) listLoading = false; }
+  }
+  async function refreshEligibility() {
+    const section = document.querySelector('[data-view="habits"]');
+    if (!api || document.hidden || !section || section.hidden || !listReady || listLoading || refreshingEligibility) return;
+    const sequence = listSequence, revision = summaryRevision, query = activeQuery;
+    const count = Math.max(100, Math.ceil(listOffset / 100) * 100);
+    refreshingEligibility = true;
+    try {
+      const clients = [];
+      for (let offset = 0; offset < count; offset += 100) {
+        const params = new URLSearchParams({ q: query, limit: '100', offset: String(offset) });
+        const page = await api('/habits/clients?' + params, { silent: true });
+        clients.push(...(page.clients || []));
+        if ((page.clients || []).length < 100) break;
+      }
+      if (sequence !== listSequence || revision !== summaryRevision || section.hidden) return;
+      const detail = document.querySelector('[data-habit-client-detail]');
+      // A selected client can move to a later page after another client becomes eligible.
+      let closeDetail = false;
+      if (openListClientId && !clients.some(client => String(client.id) === openListClientId)) {
+        const selected = openListClientId;
+        const result = await api('/clients/' + encodeURIComponent(selected), { silent: true });
+        if (sequence !== listSequence || revision !== summaryRevision || selected !== openListClientId) return;
+        closeDetail = !result.has_paid_accompaniment;
+      }
+      if (sequence !== listSequence || revision !== summaryRevision || section.hidden) return;
+      if (closeDetail) { openListClientId = null; detail.replaceChildren(); detail.hidden = true; }
+      const oldIds = [...summaryCards.keys()];
+      const newIds = clients.map(client => String(client.id));
+      const list = document.querySelector('[data-habit-client-list]');
+      if (oldIds.length !== newIds.length || oldIds.some((id, index) => id !== newIds[index])) {
+        list.replaceChildren(); summaryCards.clear();
+        for (const client of clients) appendClientCard(list, detail, client);
+        if (!clients.length) list.append(el('p', 'habit-empty', 'Нет клиентов на активном сопровождении'));
+        else if (clients.length % 100 === 0) addMore(list);
+      } else {
+        for (const client of clients) fillSummary(summaryCards.get(String(client.id)), client);
+      }
+      listOffset = clients.length;
+    } catch (_) {
+      // A background refresh must not interrupt an open form on network failure.
+    } finally { refreshingEligibility = false; }
   }
   function init(options) {
     api = options.api;
     document.querySelector('[data-habit-client-search]')?.addEventListener('submit', event => { event.preventDefault(); void loadList(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) void refreshEligibility(); });
+    window.setInterval(() => void refreshEligibility(), 60000);
   }
   window.AdminHabits = { init, loadList, attachClient };
 })();

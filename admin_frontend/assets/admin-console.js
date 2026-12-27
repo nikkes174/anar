@@ -247,7 +247,7 @@
       headers.set("Content-Type", "application/json");
       body = JSON.stringify(body);
     }
-    const stopLoading = window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
+    const stopLoading = options.silent ? null : window.DNALoader?.begin({ surface: "admin", size: method === "GET" ? "medium" : "compact", label: "Загрузка" });
     try {
       const { response, data } = await window.DNALoader.requestJSON(API + path, { method, credentials: "same-origin", cache: "no-store", headers, body });
       if (response.status === 401) {
@@ -465,7 +465,7 @@
       detail.append(table(["Задача", "Статус", "Срок"], (data.tasks || []).map(task => [
         task.title, statusLabel(task.status, "task"), displayDateTime(task.due_at)
       ])));
-      window.AdminHabits.attachClient(detail, id);
+      if (data.has_paid_accompaniment) window.AdminHabits.attachClient(detail, id);
     } catch (error) {
       if (detailSequence === clientDetailSequence) { errorBox(detail, error); detail.hidden = false; }
     }

@@ -369,7 +369,8 @@ async def client_detail(client_id: int, admin: AdminUser = Depends(current_admin
         ServiceVersion.service_id.in_({o.service_id for o in orders})))).all()} if orders else {}
     program_ids = [program.id for program in programs]
     tasks = (await session.scalars(select(TaskInstance).where(TaskInstance.program_id.in_(program_ids)).order_by(TaskInstance.due_at))).all() if program_ids else []
-    return {"client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
+    return {"has_paid_accompaniment": bool(paid_ids),
+            "client": {"id": user.id, "telegram_user_id": user.telegram_user_id, "username": user.username, "first_name": user.first_name,
                         "last_name": user.last_name, "timezone": CLINIC_TIMEZONE, "notifications_enabled": user.notifications_enabled},
             "orders": [{**_order_data(order), "service_name": versions.get((order.service_id, order.service_version))} for order in orders],
             "consultations": [{"id": str(item.id), "status": item.status, "starts_at": reservation.starts_at.isoformat() if reservation else None,

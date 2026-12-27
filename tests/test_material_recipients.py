@@ -33,7 +33,9 @@ class MaterialRecipientUnitTest(unittest.IsolatedAsyncioTestCase):
             result = await admin_habit_clients(q="", limit=50, offset=0,
                                                admin=SimpleNamespace(role="owner"), session=session)
         self.assertEqual(result, {"clients": []})
-        today.assert_called_once_with(CLINIC_TIMEZONE)
+        today.assert_called_once()
+        self.assertEqual(today.call_args.args, (CLINIC_TIMEZONE,))
+        self.assertIsNotNone(today.call_args.kwargs["now"].tzinfo)
         load.assert_awaited_once_with(session, [], day - timedelta(days=31), day + timedelta(days=1))
 
     async def test_tracker_and_statistics_ignore_legacy_profile_timezone(self):
