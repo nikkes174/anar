@@ -20,6 +20,9 @@ COPY miniapp ./miniapp
 COPY fronted/miniapp ./fronted/miniapp
 COPY admin_frontend ./admin_frontend
 
+RUN mkdir -p /home/anar/.cache/uv && \
+    chown -R 10001:10001 /home/anar
+
 USER 10001:10001
 EXPOSE 1488
 CMD ["uv", "run", "--no-sync", "main.py"]
