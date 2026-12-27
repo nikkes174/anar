@@ -316,9 +316,33 @@ import { revealScreen } from "./screen-reveal.js";
   }
 
   function header() {
-    if (!state.isAdmin) return null;
-    return node("header", { className: "miniapp-header" }, [
-      node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" })
+    if (state.isAdmin) {
+      return node("header", { className: "miniapp-header" }, [
+        node("a", { className: "miniapp-button miniapp-button--quiet", href: "/admin/", text: "Админка" })
+      ]);
+    }
+    function telegramAction(label, url, iconPath) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      for (const [key, value] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+        "stroke-width": "1.7", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) {
+        svg.setAttribute(key, value);
+      }
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", iconPath);
+      svg.append(path);
+      return node("a", {
+        className: "miniapp-header-action", href: url, target: "_blank", rel: "noopener noreferrer",
+        onClick: event => {
+          if (typeof telegram?.openTelegramLink === "function") {
+            event.preventDefault();
+            telegram.openTelegramLink(url);
+          }
+        }
+      }, [svg, node("span", { text: label })]);
+    }
+    return node("header", { className: "miniapp-header miniapp-header--client" }, [
+      telegramAction("Мой канал", "https://t.me/suleymanov_anar", "M3 10v4h4l9 4V6l-9 4H3z M7 14l2 6h3l-2-5 M19 9a4 4 0 0 1 0 6"),
+      telegramAction("Связаться со мной", "https://t.me/anar_hism", "M4 5h16v12H9l-5 4V5z M8 10h8 M8 13h5")
     ]);
   }
 
