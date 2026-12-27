@@ -36,8 +36,8 @@ async def run_bot(settings: CoreSettings | None = None, *, handle_signals: bool 
     async def guidance(message: Message) -> None:
         await message.answer("Для услуг, записи и личного кабинета откройте Mini App кнопкой ниже.", reply_markup=keyboard)
 
-    await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть приложение", web_app=WebAppInfo(url=configured.miniapp_url)))
     try:
+        await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(text="Открыть приложение", web_app=WebAppInfo(url=configured.miniapp_url)))
         await dispatcher.start_polling(bot, allowed_updates=dispatcher.resolve_used_update_types(), handle_signals=handle_signals)
     finally:
         await bot.session.close()
