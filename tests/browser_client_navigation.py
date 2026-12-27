@@ -48,6 +48,22 @@ class StaticMiniApp(BaseHTTPRequestHandler):
 
 
 class ClientNavigationBrowserTests(unittest.TestCase):
+    def assert_central_tab_colors(self, nav):
+        home = nav.get_by_role("button", name="Главная", exact=True)
+        materials = nav.get_by_role("button", name="Материалы", exact=True)
+        habits = nav.get_by_role("button", name="Привычки", exact=True)
+        active = home.evaluate("el => getComputedStyle(el).color")
+        inactive = materials.evaluate("el => getComputedStyle(el).color")
+        for color, state in ((inactive, "inactive"), (active, "active")):
+            if state == "active":
+                habits.click()
+                expect(habits).to_have_attribute("aria-current", "page")
+            expect(habits).to_have_css("color", color)
+            expect(habits.locator(".miniapp-nav-label")).to_have_css("color", color)
+            expect(habits.locator(".miniapp-nav-icon svg")).to_have_css("stroke", color)
+        home.click()
+        expect(home).to_have_attribute("aria-current", "page")
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), StaticMiniApp)
@@ -172,6 +188,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                 self.assertTrue(refresh.value.ok)
                 page.wait_for_function("!document.querySelector('.screen-reveal-item, .screen-reveal-particles')")
                 self.assertEqual(page.evaluate("window.revealEvents"), before, "Same screen must not replay its entrance")
+                self.assert_central_tab_colors(nav)
             # Each control and label must fit its own cell and the visible viewport.
             geometry = nav.evaluate("""nav => {
               const n = nav.getBoundingClientRect();
@@ -422,9 +439,12 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                             path = urlsplit(route.request.url).path
                             if path.endswith("/bootstrap"):
                                 route.fulfill(json={"client": {"id": 1, "first_name": "Тест"},
-                                                    "access": {"cabinet": True, "accompaniment": False}, "contacts": {}})
+                                                    "access": {"cabinet": True, "accompaniment": True}, "contacts": {}})
                             elif path.endswith("/services"):
                                 route.fulfill(json={"services": []})
+                            elif path.endswith("/habits"):
+                                route.fulfill(json={"today": date.today().isoformat(), "date": date.today().isoformat(),
+                                                    "habits": [], "week": []})
                             else:
                                 route.fulfill(json={"program": None, "next_appointment": None, "tasks_today": []})
 
@@ -445,6 +465,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                         }""")
                         self.assertGreaterEqual(len(contrast), 2)
                         self.assertGreaterEqual(min(contrast), 4.5)
+                        self.assert_central_tab_colors(nav)
                         nav.get_by_role("button", name="Ещё", exact=True).click()
                         expect(page.locator("#cabinet-more-menu")).to_be_visible()
                         nav.get_by_role("button", name="Главная", exact=True).click()

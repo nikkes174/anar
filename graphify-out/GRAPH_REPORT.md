@@ -1,17 +1,17 @@
 # Graph Report - anar  (2026-12-27)
 
 ## Corpus Check
-- 99 files · ~104,758 words
+- 99 files · ~104,835 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 5 file(s) not represented in the graph (top: (none) 3, .LICENSE 1, .lock 1)
 
 ## Summary
-- 1353 nodes · 5095 edges · 57 communities (38 shown, 19 thin omitted)
+- 1354 nodes · 5098 edges · 61 communities (35 shown, 26 thin omitted)
 - Extraction: 89% EXTRACTED · 11% INFERRED · 0% AMBIGUOUS · INFERRED: 581 edges (avg confidence: 0.93)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ddcecbfb`
+- Built from commit: `95e5ed7d`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -33,7 +33,7 @@
 - habit_browser_playwright.py
 - Product
 - miniapp/migrations/001_initial.sql
-- hashlib
+- BookingFollowupTests
 - browser_smoke.cjs
 - test_program_lifecycle.py
 - worker.py
@@ -53,19 +53,23 @@
 - admin-habits.js
 - mobile-shell.md
 - habits.js
-- _dsn
+- PostgreSQLDefectIntegrationTestCase
 - HabitPostgresTestCase
 - finish_job
 - ClientNavigationBrowserTests
 - .load
 - .test_checks_database_then_migrates_and_stops_components
-- test_miniapp_core.py
+- _dsn
 - StaticMiniApp
 - backup-postgres.sh
 - booking_followup.py
 - auth.py
 - generate_slot_candidates
+- get_session
 - createLiquidNav
+- MiniAppSchemaInvariantTestCase
+- CalendarBoundsTest
+- MiniAppRenewalFilterTestCase
 
 ## God Nodes (most connected - your core abstractions)
 1. `AdminUser` - 86 edges
@@ -94,7 +98,7 @@
 ## Import Cycles
 - None detected.
 
-## Communities (57 total, 19 thin omitted)
+## Communities (61 total, 26 thin omitted)
 
 ### Community 0 - "initDnaBackground"
 Cohesion: 0.29
@@ -118,7 +122,7 @@ Nodes (30): addDays(), api(), compactSchedule(), dateLabel(), dateParts(), ensur
 
 ### Community 6 - "admin.py"
 Cohesion: 0.05
-Nodes (123): ensure_pending_program(), grant_order_access(), unfinished_accompaniment_order(), admin_documents(), admin_materials(), admin_services(), admin_settings(), archive_service() (+115 more)
+Nodes (122): ensure_pending_program(), grant_order_access(), unfinished_accompaniment_order(), admin_documents(), admin_materials(), admin_services(), admin_settings(), archive_service() (+114 more)
 
 ### Community 7 - "План самостоятельного Telegram Mini App"
 Cohesion: 0.33
@@ -150,7 +154,7 @@ Nodes (50): action(), api(), checkField(), clientPicker(), load(), dateTimeInput
 
 ### Community 16 - "habit_browser_playwright.py"
 Cohesion: 0.18
-Nodes (15): capture(), check_date_recovery(), check_stats_loader(), geometry(), main(), make_context(), run_flow(), client_name() (+7 more)
+Nodes (16): capture(), check_date_recovery(), check_stats_loader(), geometry(), main(), make_context(), run_flow(), telegram_script() (+8 more)
 
 ### Community 17 - "Product"
 Cohesion: 0.18
@@ -160,21 +164,17 @@ Nodes (10): Brand Commitments, Capabilities and Constraints, Evidence on Hand, O
 Cohesion: 0.06
 Nodes (64): access_grants, admin_sessions, admin_users, app_settings, audit_log, availability_slots, background_jobs, booking_reservations (+56 more)
 
-### Community 19 - "hashlib"
-Cohesion: 0.60
-Nodes (3): main(), check_password_hash(), generate_password_hash()
-
 ### Community 20 - "browser_smoke.cjs"
 Cohesion: 0.12
 Nodes (9): chrome, crypto, fields, fs, initData, os, path, profile (+1 more)
 
 ### Community 21 - "test_program_lifecycle.py"
-Cohesion: 0.11
-Nodes (9): apply_migrations(), main(), database_url(), exercise(), main(), seed(), verify_row(), CalendarBoundsTest (+1 more)
+Cohesion: 0.17
+Nodes (4): CoreSettings, apply_migrations(), main(), migration_files()
 
 ### Community 22 - "worker.py"
 Cohesion: 0.06
-Nodes (65): paid_program_condition(), paid_programs(), CheckInPayload, TaskResultPayload, BackgroundJob, NotificationDelivery, PauseInterval, Program (+57 more)
+Nodes (65): paid_program_condition(), CheckInPayload, TaskResultPayload, BackgroundJob, NotificationDelivery, PauseInterval, Program, ProgramHistory (+57 more)
 
 ### Community 23 - "Telegram Mini App Anar Suleymanov"
 Cohesion: 0.17
@@ -192,10 +192,6 @@ Nodes (8): main(), run(), main(), _open_app_keyboard(), run_bot(), main(), run_w
 Cohesion: 0.12
 Nodes (27): admin_calendar(), auth_failure(), browser_without_telegram(), calendar_screenshot(), client_calendar(), console_forms(), count_reservations(), db_rows() (+19 more)
 
-### Community 30 - "api.py"
-Cohesion: 0.10
-Nodes (4): AssetBundle, CoreSettings, get_session(), AssetCacheTest
-
 ### Community 31 - "ServiceRequestIntegrationTest"
 Cohesion: 0.14
 Nodes (7): ConsentSelection, CreateOrderPayload, _order_fingerprint(), ConsultationIntakeTest, MiniAppOrderFingerprintTestCase, ServiceRequestIntegrationTest, login()
@@ -205,8 +201,8 @@ Cohesion: 0.73
 Nodes (5): expand(), positive(), setPixels(), updateInsets(), updateViewport()
 
 ### Community 36 - "browser_intake.py"
-Cohesion: 0.19
-Nodes (8): TelegramIdentity, verify_telegram_init_data(), telegram_script(), telegram_init_data(), telegram_script(), MiniAppTelegramVerificationTestCase, signed_init_data(), login()
+Cohesion: 0.16
+Nodes (10): TelegramIdentity, verify_telegram_init_data(), database_url(), exercise(), main(), seed(), telegram_script(), verify_row() (+2 more)
 
 ### Community 38 - "admin-controls.js"
 Cohesion: 0.53
@@ -220,29 +216,25 @@ Nodes (17): archive(), attachClient(), choose(), clientState(), edit(), fillSumm
 Cohesion: 0.42
 Nodes (12): archive(), card(), edit(), empty(), flush(), load(), loadStats(), mark() (+4 more)
 
-### Community 42 - "_dsn"
-Cohesion: 0.12
-Nodes (6): ConsultationChangePayload, create_engine(), create_session_factory(), _dsn(), PostgreSQLDefectIntegrationTestCase, PostgreSQLIntegrationTestCase
-
 ### Community 44 - "finish_job"
 Cohesion: 0.13
 Nodes (5): _AsyncTransaction, _FakeWorkerSession, MiniAppWorkerClaimTestCase, factory(), MiniAppWorkerFinishTestCase
 
 ### Community 46 - ".load"
-Cohesion: 0.08
-Nodes (6): create_app(), _dotenv_values(), _integer(), MiniAppConfigurationTestCase, MiniAppHealthTestCase, MiniAppRetiredPaymentRoutesTestCase
+Cohesion: 0.06
+Nodes (12): create_app(), ConsultationChangePayload, _dotenv_values(), _integer(), create_engine(), create_session_factory(), MiniAppConfigurationTestCase, MiniAppHealthTestCase (+4 more)
 
-### Community 48 - "test_miniapp_core.py"
-Cohesion: 0.14
-Nodes (4): migration_files(), HistoryMigrationTest, MiniAppMigrationHelperTestCase, MiniAppSchemaInvariantTestCase
+### Community 48 - "_dsn"
+Cohesion: 0.21
+Nodes (5): main(), _dsn(), generate_password_hash(), HistoryMigrationTest, MiniAppMigrationHelperTestCase
 
 ### Community 51 - "booking_followup.py"
-Cohesion: 0.12
-Nodes (11): available_consultation(), BookingActivityPayload, complete_booking_followup(), _enqueue(), prepare_booking_followup(), record_booking_activity(), _utcnow(), enqueue_job() (+3 more)
+Cohesion: 0.18
+Nodes (9): available_consultation(), complete_booking_followup(), _enqueue(), prepare_booking_followup(), record_booking_activity(), _utcnow(), enqueue_job(), BookingFollowup (+1 more)
 
 ### Community 52 - "auth.py"
-Cohesion: 0.19
-Nodes (20): _access_state(), admin_csrf(), _admin_csrf_hash(), admin_me(), AdminLoginPayload, authenticate_telegram(), current_admin(), current_client() (+12 more)
+Cohesion: 0.15
+Nodes (22): paid_programs(), _access_state(), admin_csrf(), _admin_csrf_hash(), admin_me(), AdminLoginPayload, authenticate_telegram(), current_admin() (+14 more)
 
 ### Community 56 - "createLiquidNav"
 Cohesion: 0.16
@@ -251,21 +243,21 @@ Nodes (18): compileShader(), createGlassRenderer(), drawBackground(), render(), 
 ## Knowledge Gaps
 - **1 isolated node(s):** `anar`
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 263 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **19 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **26 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `User` connect `User` to `habits_api.py`, `admin.py`, `test_program_lifecycle.py`, `worker.py`, `api.py`, `ServiceRequestIntegrationTest`, `_dsn`, `booking_followup.py`, `auth.py`?**
-  _High betweenness centrality (0.045) - this node is a cross-community bridge._
+- **Why does `User` connect `User` to `habits_api.py`, `admin.py`, `BookingFollowupTests`, `test_program_lifecycle.py`, `worker.py`, `ServiceRequestIntegrationTest`, `.load`, `booking_followup.py`, `auth.py`?**
+  _High betweenness centrality (0.037) - this node is a cross-community bridge._
 - **Are the 72 inferred relationships involving `AdminUser` (e.g. with `admin_documents()` and `admin_materials()`) actually correct?**
   _`AdminUser` has 72 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `anar` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `habits_api.py` be split into smaller, more focused modules?**
   _Cohesion score 0.09702660406885759 - nodes in this community are weakly interconnected._
-- **Why does `_dsn()` connect `_dsn` to `admin.py`, `hashlib`, `test_program_lifecycle.py`, `worker.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `browser_intake.py`, `test_miniapp_core.py`, `booking_followup.py`?**
-  _High betweenness centrality (0.028) - this node is a cross-community bridge._
+- **Why does `AdminUser` connect `admin.py` to `habits_api.py`, `test_program_lifecycle.py`, `worker.py`, `ServiceRequestIntegrationTest`, `PostgreSQLDefectIntegrationTestCase`, `.load`, `auth.py`?**
+  _High betweenness centrality (0.026) - this node is a cross-community bridge._
 - **Are the 64 inferred relationships involving `User` (e.g. with `assign_material()` and `client_detail()`) actually correct?**
   _`User` has 64 INFERRED edges - model-reasoned connections that need verification._
 - **Should `app.js` be split into smaller, more focused modules?**
