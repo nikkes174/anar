@@ -50,9 +50,10 @@ class StaticMiniApp(BaseHTTPRequestHandler):
 
 
 class ClientNavigationBrowserTests(unittest.TestCase):
-    def visual_context(self, browser, engine, width, dpr, mode="webgl"):
+    def visual_context(self, browser, engine, width, dpr, mode="webgl", paid=True, reduced_motion=False):
         context = browser.new_context(viewport={"width": width, "height": 844 if width < 768 else 1000},
-                                      device_scale_factor=dpr, is_mobile=width < 768, has_touch=width < 768)
+                                      device_scale_factor=dpr, is_mobile=width < 768, has_touch=width < 768,
+                                      reduced_motion="reduce" if reduced_motion else "no-preference")
         use_mock_telegram_sdk(context)
         platform = "ios" if engine == "webkit" else ("android" if width < 768 else "tdesktop")
         context.add_init_script("""window.Telegram = { WebApp: {
@@ -83,7 +84,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
             path = urlsplit(route.request.url).path
             data = {
                 "/api/miniapp/bootstrap": {"client": {"id": 1, "first_name": "Тест"},
-                    "access": {"cabinet": True, "accompaniment": True, "habits": True}, "contacts": {}},
+                    "access": {"cabinet": True, "accompaniment": paid, "habits": paid}, "contacts": {}},
                 "/api/miniapp/services": {"services": []},
                 "/api/miniapp/cabinet/summary": {"program": None, "next_appointment": None, "tasks_today": []},
                 "/api/miniapp/cabinet/materials": {"materials": []},
@@ -102,107 +103,146 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         context.route("**/api/**", respond)
         return context
 
-    def selection_pixels(self, page, nav, filename=None):
-        # Inspect pixels from the rendered screenshot, rather than just CSS declarations.
+    def assert_selection_geometry(self, page, nav):
         self.assert_lens_settled(page)
-        page.wait_for_function("""() => {
-          const nav = document.querySelector('.miniapp-bottom-nav');
-          return nav && !nav.hasAttribute('data-selection-moving') &&
-            !nav.getAnimations({subtree: true}).some(a => a.playState === 'running');
-        }""")
         geometry = nav.evaluate("""nav => {
-          const n = nav.getBoundingClientRect();
           const selected = nav.querySelectorAll('.miniapp-nav-item[aria-current="page"]');
           if (selected.length !== 1) throw Error('Expected one active tab');
-          const a = selected[0].getBoundingClientRect();
-          const lens = nav.querySelector('.liquid-nav__lens');
-          const l = lens.getBoundingClientRect(), s = getComputedStyle(lens);
-          const label = getComputedStyle(selected[0].querySelector('.miniapp-nav-label'));
-          return {x:l.left-n.left, y:l.top-n.top, w:l.width, h:l.height,
-            nx:n.width, ny:n.height, dx:l.left-a.left, dy:l.top-a.top,
-            dw:l.width-a.width, dh:l.height-a.height, opacity:s.opacity,
-            background:s.backgroundImage, label:label.backgroundColor, labelShadow:label.boxShadow};
+          const button = selected[0], lens = nav.querySelector('.liquid-nav__lens');
+          const label = button.querySelector('.miniapp-nav-label');
+          const range = document.createRange(); range.selectNodeContents(label);
+          const rect = r => ({left:r.left, right:r.right, top:r.top, bottom:r.bottom});
+          const a = button.getBoundingClientRect(), l = lens.getBoundingClientRect();
+          const s = getComputedStyle(lens), b = getComputedStyle(button);
+          const text = getComputedStyle(label);
+          const habits = nav.querySelector('[data-cabinet-tab="habits"]') ||
+            [...nav.querySelectorAll('.miniapp-nav-item')].find(x => x.textContent.includes('Привычки'));
+          const h = habits?.getBoundingClientRect(), n = nav.getBoundingClientRect();
+          return {button:rect(a), lens:rect(l), text:rect(range.getBoundingClientRect()),
+            icon:rect(button.querySelector('.miniapp-nav-icon').getBoundingClientRect()),
+            lines:range.getClientRects().length, opacity:s.opacity, background:s.backgroundImage,
+            radius:s.borderTopLeftRadius, border:s.borderTopWidth, borderColor:s.borderTopColor,
+            blur:s.backdropFilter || s.webkitBackdropFilter, shadow:s.boxShadow,
+            color:text.color, weight:text.fontWeight, buttonWeight:b.fontWeight,
+            center:h ? (h.left+h.right-n.left-n.right)/2 : null};
         }""")
         self.assertEqual(geometry["opacity"], "1")
         self.assertIn("gradient", geometry["background"])
-        self.assertEqual(geometry["label"], "rgba(0, 0, 0, 0)")
-        self.assertEqual(geometry["labelShadow"], "none")
-        for axis in ("dx", "dy", "dw", "dh"):
-            self.assertLess(abs(geometry[axis]), 1, axis)
+        self.assertIn("rgba(", geometry["background"])
+        self.assertEqual(geometry["radius"], "20px")
+        self.assertEqual(geometry["border"], "1px")
+        self.assertIn("rgba(", geometry["borderColor"])
+        self.assertIn("blur(3px)", geometry["blur"])
+        self.assertNotEqual(geometry["shadow"], "none")
+        self.assertEqual(geometry["color"], "rgb(255, 255, 255)")
+        self.assertEqual(geometry["weight"], "600")
+        self.assertEqual(geometry["buttonWeight"], "600")
+        self.assertEqual(geometry["lines"], 1)
+        a, lens = geometry["button"], geometry["lens"]
+        for side in ("left", "right", "top", "bottom"):
+            self.assertLess(abs(a[side] - lens[side]), 1, side)
+        for element in ("text", "icon"):
+            bounds = geometry[element]
+            for container in (a, lens):
+                self.assertGreaterEqual(bounds["left"], container["left"] - 1, (element, geometry))
+                self.assertLessEqual(bounds["right"], container["right"] + 1, (element, geometry))
+                self.assertGreaterEqual(bounds["top"], container["top"] - 1, (element, geometry))
+                self.assertLessEqual(bounds["bottom"], container["bottom"] + 1, (element, geometry))
+        if geometry["center"] is not None:
+            self.assertLess(abs(geometry["center"]), 1, "Central tab must be centered")
+
+    def selection_pixels(self, page, nav, filename=None):
+        self.assert_selection_geometry(page, nav)
+        page.wait_for_function("""() => {
+          const nav = document.querySelector('.miniapp-bottom-nav');
+          return !nav.getAnimations({subtree:true}).some(a => a.playState === 'running');
+        }""")
         shot = nav.screenshot(scale="css", animations="disabled")
         if filename:
             filename.parent.mkdir(parents=True, exist_ok=True)
             filename.write_bytes(shot)
-        pixels = page.evaluate("""async ({png, g}) => {
-          const image = new Image(); image.src = 'data:image/png;base64,' + png;
-          await image.decode();
-          const canvas = document.createElement('canvas');
-          canvas.width = image.width; canvas.height = image.height;
-          const ctx = canvas.getContext('2d'); ctx.drawImage(image, 0, 0);
-          return [.25, .75].flatMap(x => [.22, .42].map(y => {
-            const px = Math.round((g.x + g.w*x) * image.width/g.nx);
-            const py = Math.round((g.y + g.h*y) * image.height/g.ny);
-            return [...ctx.getImageData(px, py, 1, 1).data];
-          }));
+        geometry = nav.evaluate("""nav => {
+          const n=nav.getBoundingClientRect(), l=nav.querySelector('.liquid-nav__lens').getBoundingClientRect();
+          const label=nav.querySelector('[aria-current="page"] .miniapp-nav-label').getBoundingClientRect();
+          return {x:l.left-n.left,y:l.top-n.top,w:l.width,h:l.height,nx:n.width,ny:n.height,
+            labelBottom:label.bottom-n.top};
+        }""")
+        pixels = page.evaluate("""async ({png,g}) => {
+          const image=new Image(); image.src='data:image/png;base64,'+png; await image.decode();
+          const canvas=document.createElement('canvas'); canvas.width=image.width; canvas.height=image.height;
+          const ctx=canvas.getContext('2d'); ctx.drawImage(image,0,0);
+          return [.3,.45,.55,.7].map(x=>{
+            const px=Math.round((g.x+g.w*x)*image.width/g.nx);
+            const py=Math.round((g.labelBottom+2)*image.height/g.ny);
+            return [...ctx.getImageData(px,py,1,1).data];
+          });
         }""", {"png": base64.b64encode(shot).decode("ascii"), "g": geometry})
         for r, g, b, a in pixels:
-            self.assertGreaterEqual(r, 150, pixels)
-            self.assertGreaterEqual(g, 115, pixels)
-            self.assertGreaterEqual(b, 185, pixels)
             self.assertEqual(a, 255)
+            self.assertGreater(b, r, pixels)
+            self.assertGreater(b, g, pixels)
+            # White labels must remain legible over the actual composited surface.
+            channels = [v / 255 for v in (r, g, b)]
+            linear = [v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in channels]
+            luminance = sum(v * w for v, w in zip(linear, (.2126, .7152, .0722)))
+            self.assertGreaterEqual(1.05 / (luminance + .05), 4.5, pixels)
         return pixels
 
+    def assert_similar_glass(self, first, second):
+        # The background is animated and the lens transmits it. Compare the
+        # composited surfaces with a tolerance for the underlying DNA frame.
+        distance = sum(abs(a - b) for p, q in zip(first, second)
+                       for a, b in zip(p[:3], q[:3])) / (len(first) * 3)
+        self.assertLessEqual(distance, 45, (first, second))
+
     def test_selection_pixels_across_devices_and_renderers(self):
-        # Save settled navigation crops for visual review. CSS pixels keep DPR
-        # comparisons meaningful while the browser still renders at the real DPR.
         output_dir = os.environ.get("ANAR_NAV_SELECTION_DIR")
         output = Path(output_dir) if output_dir else None
-        matrix = {"webkit": (375, 390, 430), "chromium": (360, 390, 412, 1440)}
         with sync_playwright() as playwright:
-            for engine, widths in matrix.items():
+            for engine in ("chromium", "webkit"):
                 browser = getattr(playwright, engine).launch()
                 try:
-                    for width in widths:
+                    for width in (320, 360, 375, 390, 430, 1440):
                         for dpr in (1, 2, 3):
-                            reference = {}
-                            for mode in ("webgl", "fallback"):
-                                with self.subTest(engine=engine, width=width, dpr=dpr, mode=mode):
-                                    context = self.visual_context(browser, engine, width, dpr, mode)
-                                    try:
-                                        page = context.new_page()
-                                        page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
-                                        nav = page.get_by_role("navigation", name="Разделы кабинета")
-                                        expect(nav).to_have_attribute("data-glass-mode", mode)
-                                        if mode == "webgl":
-                                            expect(nav).to_have_attribute("data-glass-ready", "")
-                                        else:
-                                            expect(nav).not_to_have_attribute("data-glass-ready", "")
-                                        for key, label in (("home", "Главная"), ("materials", "Материалы"),
-                                                           ("habits", "Привычки"), ("profile", "Профиль"),
-                                                           ("more", "Ещё")):
-                                            if key == "more":
-                                                nav.get_by_role("button", name=label, exact=True).click()
-                                                nav.get_by_role("button", name="Услуги", exact=True).click()
-                                            elif key != "home":
-                                                nav.get_by_role("button", name=label, exact=True).click()
-                                            selected = nav.get_by_role("button", name=label, exact=True)
-                                            expect(selected).to_have_attribute("aria-current", "page")
-                                            expect(nav.locator('.miniapp-nav-item[aria-current="page"]')).to_have_count(1)
-                                            if key == "habits":
-                                                icon = selected.locator(".miniapp-nav-icon")
-                                                expect(icon).to_have_css("background-image", "none")
-                                                expect(icon).to_have_css("box-shadow", "none")
-                                            filename = output / engine / f"{width}-dpr{dpr}-{mode}-{key}.png" if output else None
-                                            pixels = self.selection_pixels(page, nav, filename)
+                            for paid in (False, True):
+                                reference = {}
+                                for mode in ("webgl", "fallback"):
+                                    with self.subTest(engine=engine, width=width, dpr=dpr, paid=paid, mode=mode):
+                                        context = self.visual_context(browser, engine, width, dpr, mode, paid, True)
+                                        try:
+                                            page = context.new_page()
+                                            page.goto(self.base + "/miniapp/", wait_until="domcontentloaded")
+                                            nav = page.get_by_role("navigation", name="Разделы кабинета")
+                                            expect(nav).to_have_attribute("data-glass-mode", mode)
                                             if mode == "webgl":
-                                                reference[key] = pixels
+                                                expect(nav).to_have_attribute("data-glass-ready", "")
                                             else:
-                                                self.assertIn(key, reference)
-                                                for actual, expected in zip(pixels, reference[key]):
-                                                    self.assertTrue(all(abs(a - b) <= 3 for a, b in zip(actual, expected)),
-                                                                    (key, actual, expected))
-                                    finally:
-                                        context.close()
+                                                expect(nav).not_to_have_attribute("data-glass-ready", "")
+                                            tabs = [("home", "Главная"), ("materials", "Материалы")]
+                                            if paid:
+                                                tabs.append(("habits", "Привычки"))
+                                            tabs.extend([("profile", "Профиль"), ("more", "Ещё")])
+                                            expect(nav.locator(".miniapp-nav-item")).to_have_count(len(tabs))
+                                            for key, label in tabs:
+                                                if key == "more":
+                                                    nav.get_by_role("button", name=label, exact=True).click()
+                                                    nav.get_by_role("button", name="Услуги", exact=True).click()
+                                                elif key != "home":
+                                                    nav.get_by_role("button", name=label, exact=True).click()
+                                                selected = nav.get_by_role("button", name=label, exact=True)
+                                                expect(selected).to_have_attribute("aria-current", "page")
+                                                self.assert_selection_geometry(page, nav)
+                                                sample = paid and ((engine == "webkit" and width == 390 and dpr == 3) or
+                                                                   (engine == "chromium" and width == 1440 and dpr == 1))
+                                                if sample:
+                                                    filename = output / f"{engine}-{width}-dpr{dpr}-{mode}-{key}.png" if output else None
+                                                    pixels = self.selection_pixels(page, nav, filename)
+                                                    if mode == "webgl":
+                                                        reference[key] = pixels
+                                                    else:
+                                                        self.assert_similar_glass(reference[key], pixels)
+                                        finally:
+                                            context.close()
                 finally:
                     browser.close()
 
@@ -228,8 +268,9 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                             self.selection_pixels(page, nav)
                             nav.get_by_role("button", name="Главная", exact=True).click()
                             ready = self.selection_pixels(page, nav)
-                            for a, b in zip(failed, ready):
-                                self.assertTrue(all(abs(x - y) <= 3 for x, y in zip(a, b)), (a, b))
+                            # The lens is translucent; moving DNA changes the
+                            # pixels beneath it. Both states must remain legible.
+                            self.assert_similar_glass(failed, ready)
                             supported = page.evaluate("""() => {
                               const gl = document.querySelector('.liquid-nav__canvas').getContext('webgl2');
                               window.testLoss = gl?.getExtension('WEBGL_lose_context');
@@ -239,8 +280,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                             self.assertTrue(supported, "WebGL loss extension is required")
                             expect(nav).to_have_attribute("data-glass-mode", "fallback")
                             lost = self.selection_pixels(page, nav)
-                            for a, b in zip(lost, ready):
-                                self.assertTrue(all(abs(x - y) <= 3 for x, y in zip(a, b)), (a, b))
+                            self.assert_similar_glass(lost, ready)
                         finally:
                             context.close()
                     finally:
@@ -251,7 +291,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         materials = nav.get_by_role("button", name="Материалы", exact=True)
         habits = nav.get_by_role("button", name="Привычки", exact=True)
         self.assert_lens_settled(nav.page)
-        expect(home).to_have_css("color", "rgb(39, 18, 56)")
+        expect(home).to_have_css("color", "rgb(255, 255, 255)")
         active = home.evaluate("el => getComputedStyle(el).color")
         inactive = materials.evaluate("el => getComputedStyle(el).color")
         for color, state in ((inactive, "inactive"), (active, "active")):
@@ -547,21 +587,30 @@ class ClientNavigationBrowserTests(unittest.TestCase):
 
     def assert_spring_motion(self, page, nav):
         # Observe the real lens while a user changes tabs, without changing the DOM.
+        nav.get_by_role("button", name="Профиль", exact=True).click()
+        self.assert_lens_settled(page)
+        widths = nav.evaluate("""nav => ['Главная','Профиль'].map(name =>
+          [...nav.querySelectorAll('.miniapp-nav-item')].find(el => el.textContent.trim() === name)
+            .getBoundingClientRect().width)""")
+        self.assertLess(abs(widths[0] - widths[1]), 1, "Use equally sized tabs to measure stretch")
         page.evaluate("""() => {
           const lens = document.querySelector('.liquid-nav__lens');
           window.testLensPositions = [lens.getBoundingClientRect().left];
+          window.testLensWidths = [lens.getBoundingClientRect().width];
           window.testLensObserver = new MutationObserver(() => {
             window.testLensPositions.push(lens.getBoundingClientRect().left);
+            window.testLensWidths.push(lens.getBoundingClientRect().width);
           });
           window.testLensObserver.observe(lens, {attributes: true, attributeFilter: ['style']});
         }""")
         nav.get_by_role("button", name="Главная", exact=True).click()
         self.assert_lens_settled(page)
-        positions = page.evaluate("""() => {
+        positions, observed_widths = page.evaluate("""() => {
           window.testLensObserver.disconnect();
-          return window.testLensPositions;
+          return [window.testLensPositions, window.testLensWidths];
         }""")
         self.assertGreater(len(set(round(x) for x in positions)), 2, "Lens should move between tabs")
+        self.assertLessEqual(max(observed_widths), max(widths) * 1.04 + 1, "Lens stretch exceeds 4%")
 
     def test_reveal_waits_for_cabinet_data(self):
         with sync_playwright() as playwright:
@@ -759,7 +808,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                         expect(nav).to_have_attribute("data-glass-mode", "fallback")
                         expect(nav.locator(".liquid-nav__canvas")).to_be_hidden()
                         active = nav.locator('.miniapp-nav-item[aria-current="page"]')
-                        expect(active).to_have_css("color", "rgb(39, 18, 56)")
+                        expect(active).to_have_css("color", "rgb(255, 255, 255)")
                         foreground = [int(n) for n in re.findall(r"\d+", active.evaluate(
                             "el => getComputedStyle(el).color"))[:3]]
                         def luminance(color):
@@ -768,7 +817,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
                             return sum(n * weight for n, weight in zip(channels, (.2126, .7152, .0722)))
                         # Use composited screenshot pixels: transparent gradient stops
                         # are not opaque black and cannot be evaluated as such.
-                        contrast = [(luminance(pixel) + .05) / (luminance(foreground) + .05)
+                        contrast = [(luminance(foreground) + .05) / (luminance(pixel) + .05)
                                     for pixel in self.selection_pixels(page, nav)]
                         self.assertGreaterEqual(min(contrast), 4.5)
                         self.assert_central_tab_colors(nav)

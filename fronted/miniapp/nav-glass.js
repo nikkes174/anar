@@ -39,7 +39,7 @@ export function createLiquidNav(nav) {
       return;
     }
     // Stretch along the direction of travel, then settle back into the tab.
-    const stretch = moving ? Math.min(0.12, Math.abs(velocity[0]) / 9000) : 0;
+    const stretch = moving ? Math.min(0.04, Math.abs(velocity[0]) / 9000) : 0;
     const width = baseWidth * (1 + stretch), height = baseHeight * (1 - stretch * 0.25);
     const x = baseX - (width - baseWidth) / 2, y = baseY + (baseHeight - height) / 2;
     Object.assign(lens.style, {
