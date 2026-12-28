@@ -215,6 +215,7 @@ class ServicePayload(BaseModel):
     description: str = Field(max_length=10000)
     price_cents: int | None = Field(default=None, ge=0, le=100_000_000)
     attachment_id: uuid.UUID | None = None
+    sort_order: int | None = Field(default=None, ge=1, le=2_147_483_647)
     terms_version: str | None = Field(default=None, min_length=1, max_length=100)
     duration_days: int | None = Field(default=None, ge=1, le=365)
     consultation_minutes: int | None = Field(default=None, ge=15, le=240)
@@ -1011,8 +1012,8 @@ async def delete_slot(slot_id: int, admin: AdminUser = Depends(require_admin_csr
 @router.get("/services")
 async def admin_services(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    rows = (await session.execute(select(Service, ServiceVersion, ServiceAttachment).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).outerjoin(ServiceAttachment, ServiceAttachment.id == ServiceVersion.attachment_id).where(Service.archived_at.is_(None)).order_by(Service.id))).all()
-    return {"services": [{"id": service.id, "slug": service.slug, "type": service.service_type, "version": version.version, "title": version.title,
+    rows = (await session.execute(select(Service, ServiceVersion, ServiceAttachment).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).outerjoin(ServiceAttachment, ServiceAttachment.id == ServiceVersion.attachment_id).where(Service.archived_at.is_(None)).order_by(Service.sort_order.asc(), Service.id.asc()))).all()
+    return {"services": [{"id": service.id, "sort_order": service.sort_order, "slug": service.slug, "type": service.service_type, "version": version.version, "title": version.title,
                           "description": version.description, "price_cents": version.price_cents, "currency": version.currency, "terms_version": version.terms_version,
                           "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity,
                           "manager_request_enabled": version.manager_request_enabled, "published": service.published and version.published,
@@ -1040,8 +1041,15 @@ async def create_service(payload: ServiceCreatePayload, admin: AdminUser = Depen
     if not payload.title.strip():
         raise HTTPException(400, "Введите название услуги")
     await _check_service_attachment(session, payload.attachment_id)
+    sort_order = payload.sort_order
+    if sort_order is None:
+        # Serialize automatic assignments with concurrent service inserts and updates.
+        await session.execute(text("LOCK TABLE services IN SHARE ROW EXCLUSIVE MODE"))
+        sort_order = (await session.scalar(select(func.coalesce(func.max(Service.sort_order), 0)))) + 1
+        if sort_order > 2_147_483_647:
+            raise HTTPException(409, "Не удалось назначить следующий порядок отображения")
     service = Service(slug=f"{payload.service_type}-{uuid.uuid4().hex}", service_type=payload.service_type,
-                      current_version=1, published=payload.published)
+                      current_version=1, published=payload.published, sort_order=sort_order)
     session.add(service)
     await session.flush()
     consultation = payload.service_type == "consultation"
@@ -1053,7 +1061,7 @@ async def create_service(payload: ServiceCreatePayload, admin: AdminUser = Depen
         capacity=None if consultation else payload.capacity, manager_request_enabled=payload.manager_request_enabled, published=payload.published)
     session.add(version)
     await session.commit()
-    return {"id": service.id, "version": 1, "title": version.title, "published": version.published,
+    return {"id": service.id, "sort_order": service.sort_order, "version": 1, "title": version.title, "published": version.published,
             "manager_request_enabled": version.manager_request_enabled}
 
 
@@ -1129,6 +1137,8 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     if not payload.title.strip():
         raise HTTPException(400, "Введите название услуги")
     fields = payload.model_fields_set
+    if payload.sort_order is not None:
+        service.sort_order = payload.sort_order
     attachment_id = payload.attachment_id if "attachment_id" in fields else current.attachment_id
     await _check_service_attachment(session, attachment_id)
     version = ServiceVersion(service_id=service.id, version=service.current_version + 1, title=payload.title.strip(), description=payload.description.strip(),
@@ -1144,7 +1154,7 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     service.updated_at = _utcnow()
     session.add(version)
     await session.commit()
-    return {"id": service.id, "version": version.version, "title": version.title, "price_cents": version.price_cents,
+    return {"id": service.id, "sort_order": service.sort_order, "version": version.version, "title": version.title, "price_cents": version.price_cents,
             "published": version.published, "manager_request_enabled": version.manager_request_enabled}
 
 

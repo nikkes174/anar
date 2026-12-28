@@ -712,10 +712,17 @@
     try {
       const services = await ensureServices();
       target.replaceChildren();
+      const serviceForms = new Map();
+      function reorderServiceForms() {
+        [...services].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
+          .forEach(item => target.append(serviceForms.get(item.id)));
+      }
       const create = make("form", "admin-console-card admin-console-form admin-service-card");
       create.hidden = true;
       create.append(make("h3", "", "Новая услуга"));
       formField(create, "Название", "title", "text", "", { wide: true, required: true, maxlength: 160 });
+      const newSortOrder = formField(create, "Порядок отображения", "sort_order", "number", "", { min: 1, max: 2147483647, step: 1 });
+      newSortOrder.placeholder = "Автоматически";
       formField(create, "Описание", "description", "textarea", "", { wide: true, maxlength: 10000, rows: 4 });
       const newPrice = formField(create, "Стоимость, ₽", "price_rubles", "text", "", { maxlength: 12 });
       newPrice.inputMode = "decimal";
@@ -745,6 +752,7 @@
         if (newPrice.value.trim() && cents === null) { newPrice.setCustomValidity("Укажите стоимость с точностью до двух знаков."); newPrice.reportValidity(); return; }
         const data = new FormData(create);
         const payload = { title: data.get("title"), description: data.get("description"), price_cents: cents,
+          sort_order: newSortOrder.value ? Number(newSortOrder.value) : null,
           service_type: type.value, published: published.checked, manager_request_enabled: managerRequest.checked,
           ...(type.value === "consultation" ? { consultation_minutes: Number(minutes.value) }
             : { duration_days: Number(days.value), capacity: capacity.value ? Number(capacity.value) : null }) };
@@ -763,6 +771,7 @@
         const form = make("form", "admin-console-card admin-console-form admin-service-card");
         form.append(make("h3", "", item.title));
         formField(form, "Название", "title", "text", item.title, { wide: true, required: true, maxlength: 160 });
+        formField(form, "Порядок отображения", "sort_order", "number", item.sort_order, { min: 1, max: 2147483647, step: 1, required: true });
         formField(form, "Описание", "description", "textarea", item.description, { wide: true, maxlength: 10000, rows: 4 });
         const price = formField(form, "Стоимость, ₽", "price_rubles", "text", rublesValue(item.price_cents), { maxlength: 12 });
         price.inputMode = "decimal";
@@ -831,6 +840,7 @@
           const optionalNumber = name => data.get(name) ? Number(data.get(name)) : null;
           const payload = {
             title: data.get("title"),
+            sort_order: Number(data.get("sort_order")),
             description: data.get("description"),
             price_cents: cents,
             terms_version: item.terms_version,
@@ -846,8 +856,10 @@
           try {
             payload.attachment_id = await attachment.resolve();
             const result = await api("/services/" + encodeURIComponent(item.id), { method: "PUT", body: payload });
+            const previousOrder = item.sort_order;
             Object.assign(item, payload, { version: result.version, title: result.title,
               attachment_filename: attachment.commit(payload.attachment_id) });
+            if (previousOrder !== item.sort_order) reorderServiceForms();
             form.querySelector("h3").textContent = result.title;
             if (price.value === data.get("price_rubles")) price.value = rublesValue(cents);
             notify("Изменения сохранены");
@@ -867,6 +879,7 @@
             save.disabled = needsReload;
           }
         });
+        serviceForms.set(item.id, form);
         target.append(form);
       }
     } catch (error) { errorBox(target, error); }

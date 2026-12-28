@@ -101,7 +101,7 @@ async def list_services(_user: User = Depends(current_client), session: AsyncSes
         select(Service, ServiceVersion)
         .join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version))
         .where(Service.published.is_(True), Service.archived_at.is_(None), ServiceVersion.published.is_(True))
-        .order_by(Service.id)
+        .order_by(Service.sort_order.asc(), Service.id.asc())
     )).all()
     return {"services": [
         {
