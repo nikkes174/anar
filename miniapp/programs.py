@@ -12,6 +12,7 @@ from sqlalchemy.orm import aliased
 from miniapp.access import grant_order_access
 from miniapp.clinic_time import clinic_tz
 from miniapp.jobs import enqueue_job
+from miniapp.service_delivery import queue_program_attachment
 from miniapp.models import (AccessGrant, BackgroundJob, NotificationDelivery, Order, PauseInterval, Program,
                             ProgramPeriod, TaskInstance, TaskTemplate, User)
 
@@ -253,6 +254,7 @@ async def activate(session: AsyncSession, program: Program, zone: ZoneInfo, *, n
     if program.starts_on and program.ends_on:
         await schedule_tasks(session, program, program.starts_on, program.ends_on, zone)
     await reschedule(session, program, zone)
+    await queue_program_attachment(session, program, now_utc(), zone)
     if notify_started:
         await queue_event(session, program, "started", now_utc(), period_id=(await latest_period(session, program.id)).id)
 

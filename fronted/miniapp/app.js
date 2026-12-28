@@ -383,6 +383,7 @@ import { revealScreen } from "./screen-reveal.js";
   }
 
   function priceLabel(service) {
+    if (service.price_cents === null || service.price_cents === undefined) return "";
     return formatMoney(service.price_cents, service.currency || "RUB");
   }
 
@@ -469,20 +470,21 @@ import { revealScreen } from "./screen-reveal.js";
     }
     for (const service of services) {
       const id = String(service.id);
+      const hasPrice = service.price_cents !== null && service.price_cents !== undefined;
       const facts = [];
-      if (service.duration_days) facts.push(service.duration_days + " календарных дней");
-      if (service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
-      if (service.capacity) facts.push("Количество мест ограничено");
+      if (hasPrice && service.duration_days) facts.push(service.duration_days + " календарных дней");
+      if (hasPrice && service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
+      if (hasPrice && service.capacity) facts.push("Количество мест ограничено");
       const priceId = "service-price-" + id, descriptionId = "service-description-" + id;
       const factsId = "service-facts-" + id;
-      const description = serviceDescriptionText(service.description);
+      const description = hasPrice ? serviceDescriptionText(service.description) : "";
       const card = node("article", { className: "miniapp-card miniapp-service-card" });
       const select = node("button", { className: "miniapp-service-card__select", type: "button",
         attrs: { "aria-label": (service.manager_request_enabled === true ? "Связаться с менеджером: " : "Выбрать услугу: ") + service.title,
-          "aria-describedby": [priceId, ...(facts.length ? [factsId] : [])].join(" ") } }, [
+          ...(hasPrice ? { "aria-describedby": [priceId, ...(facts.length ? [factsId] : [])].join(" ") } : {}) } }, [
         node("span", { className: "miniapp-service-card__title", text: service.title }),
-        node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) }),
-        serviceChevron("right", "miniapp-service-card__chevron")
+        ...(hasPrice ? [node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) }),
+          serviceChevron("right", "miniapp-service-card__chevron")] : [])
       ]);
       bindServiceTap(select, () => selectService(service));
       card.append(select);
@@ -712,7 +714,7 @@ import { revealScreen } from "./screen-reveal.js";
     if (!slot || !state.service) return null;
     const summary = node("div", { className: "miniapp-booking-summary" }, [
       node("strong", { text: formatDate(state.selectedDate, { month: "short" }) + " · " + slot.start }),
-      node("span", { text: priceLabel(state.service) })
+      ...(priceLabel(state.service) ? [node("span", { text: priceLabel(state.service) })] : [])
     ]);
     return node("div", { className: "miniapp-booking-confirmation" }, [summary,
       button("Продолжить", () => { state.page = "checkout"; state.notice = null; render(); })
@@ -853,7 +855,7 @@ import { revealScreen } from "./screen-reveal.js";
     orderCard.append(node("h2", { text: state.service ? state.service.title : "Услуга" }));
     if (state.service) {
       orderCard.append(node("p", { className: "miniapp-service-description", text: serviceDescriptionText(state.service.description) }));
-      orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
+      if (priceLabel(state.service)) orderCard.append(node("div", { className: "miniapp-meta", text: "Стоимость: " + priceLabel(state.service) }));
     }
     if (state.selectedSlot) {
       orderCard.append(node("p", { text: formatDate(state.selectedSlot.starts_at) + ", " + state.selectedSlot.start + " · " + timezoneLabel(state.timezone) }));
@@ -882,7 +884,7 @@ import { revealScreen } from "./screen-reveal.js";
     const card = node("section", { className: "miniapp-card" });
     if (state.service) card.append(node("h2", { text: state.service.title }));
     if (state.selectedSlot) card.append(node("p", { text: formatDate(state.selectedDate) + " · " + state.selectedSlot.start + (state.selectedSlot.end ? "–" + state.selectedSlot.end : "") + " · " + displayTimezone(state.timezone) }));
-    if (state.order) card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
+    if (state.order && state.order.price_set !== false) card.append(node("p", { className: "miniapp-price", text: formatMoney(state.order.amount_cents, state.order.currency) }));
     main.append(card, node("div", { className: "miniapp-actions" }, [
       button("В личный кабинет", async () => {
         try {
@@ -907,7 +909,7 @@ import { revealScreen } from "./screen-reveal.js";
       for (const purchase of purchases) {
         const record = node("article", { className: "miniapp-record" });
         record.append(node("strong", { text: purchase.title }));
-        record.append(node("span", { text: formatMoney(purchase.amount_cents, purchase.currency) + " · " + statusText(purchase.request_status, requestStatusLabels) }));
+        record.append(node("span", { text: (purchase.price_set === false ? "" : formatMoney(purchase.amount_cents, purchase.currency) + " · ") + statusText(purchase.request_status, requestStatusLabels) }));
         if (purchase.created_at) record.append(node("span", { text: "Заявка: " + formatDateTime(purchase.created_at) }));
         const service = state.services.find(item => item.id === purchase.service_id);
         if (service) {

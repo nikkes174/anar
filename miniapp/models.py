@@ -180,6 +180,16 @@ class Service(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ServiceAttachment(Base):
+    __tablename__ = "service_attachments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    storage_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
+    filename: Mapped[str] = mapped_column(Text, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ServiceVersion(Base):
     __tablename__ = "service_versions"
     __table_args__ = (UniqueConstraint("service_id", "version"),)
@@ -189,7 +199,8 @@ class ServiceVersion(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     title: Mapped[str] = mapped_column(Text, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
-    price_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    attachment_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("service_attachments.id", ondelete="RESTRICT"))
     currency: Mapped[str] = mapped_column(String(3), default="RUB", server_default="RUB")
     terms_version: Mapped[str] = mapped_column(Text, nullable=False)
     duration_days: Mapped[int | None] = mapped_column(Integer)
@@ -218,6 +229,7 @@ class Order(Base):
     payment_state: Mapped[str] = mapped_column(Text, default="unpaid", server_default="unpaid")
     service_state: Mapped[str] = mapped_column(Text, default="awaiting_booking", server_default="awaiting_booking")
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price_set: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     terms_version: Mapped[str] = mapped_column(Text, nullable=False)
     source_attribution: Mapped[str | None] = mapped_column(Text)
@@ -418,6 +430,7 @@ class ProgramPeriod(Base):
     starts_on: Mapped[date] = mapped_column(Date, nullable=False)
     ends_on: Mapped[date] = mapped_column(Date, nullable=False)
     amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price_set: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     payment_status: Mapped[str] = mapped_column(Text, default="unpaid", server_default="unpaid")
     payment_marked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     payment_paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

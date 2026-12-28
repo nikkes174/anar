@@ -21,6 +21,7 @@ from miniapp.models import (AdminUser, Order, PauseInterval, Program, ProgramHis
 from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, current_period,
                              cycle_period, latest_period, now_utc, paid_coverage, queue_confirmed_extension,
                              reschedule, schedule_tasks)
+from miniapp.service_delivery import queue_program_attachment
 from sqlalchemy import update
 
 router = APIRouter(prefix="/programs", tags=["admin-programs"])
@@ -74,20 +75,20 @@ def period_end(start: date, duration: int | None, end: date | None, default: int
     return result
 
 
-async def service_tariff(session: AsyncSession, program: Program) -> tuple[int, int]:
+async def service_tariff(session: AsyncSession, program: Program) -> tuple[int | None, int]:
     order = await session.get(Order, program.order_id)
     if not order:
-        return 0, 30
+        return None, 30
     version = await session.scalar(select(ServiceVersion).join(Service, Service.id == ServiceVersion.service_id)
         .where(Service.id == order.service_id, ServiceVersion.version == Service.current_version))
-    return (version.price_cents, version.duration_days or 30) if version else (order.amount_cents, 30)
+    return (version.price_cents, version.duration_days or 30) if version else (order.amount_cents if order.price_set else None, 30)
 
 
 def add_period(session: AsyncSession, program: Program, admin: AdminUser, start: date, end: date,
-               amount: int, status: str, key: str | None = None, fingerprint: str | None = None) -> ProgramPeriod:
+               amount: int | None, status: str, key: str | None = None, fingerprint: str | None = None) -> ProgramPeriod:
     marked_at = now_utc() if status == "paid" else None
     period = ProgramPeriod(id=uuid.uuid4(), program_id=program.id, starts_on=start, ends_on=end,
-        amount_cents=amount, payment_status=status, payment_source="manual", created_by=admin.id,
+        amount_cents=amount or 0, price_set=amount is not None, payment_status=status, payment_source="manual", created_by=admin.id,
         payment_marked_at=marked_at, payment_paid_at=marked_at,
         payment_marked_by=admin.id if status == "paid" else None, request_key=key, request_fingerprint=fingerprint)
     session.add(period)
@@ -96,7 +97,7 @@ def add_period(session: AsyncSession, program: Program, admin: AdminUser, start:
 
 def period_data(p: ProgramPeriod) -> dict:
     return {"id": str(p.id), "starts_on": p.starts_on.isoformat(), "ends_on": p.ends_on.isoformat(),
-            "amount_cents": p.amount_cents, "payment_status": p.payment_status,
+            "amount_cents": p.amount_cents, "price_set": p.price_set, "payment_status": p.payment_status,
             "payment_confirmed_by_admin": p.payment_status == "paid" and p.payment_source == "manual" and p.payment_marked_by is not None,
             "paid_at": p.payment_paid_at.isoformat() if p.payment_status == "paid" and p.payment_paid_at else None,
             "status_changed_at": p.payment_marked_at.isoformat() if p.payment_marked_at else None,
@@ -200,7 +201,8 @@ async def admin_programs(status: str | None = Query(default=None), client_id: in
             "remaining_days": max(0, (paid_ends_on - today).days + 1) if paid_ends_on else 0,
             "progress": min(100, period_progress),
             "amount_cents": period.amount_cents if period else order.amount_cents,
-            "service_price_cents": service_version.price_cents if service_version else order.amount_cents,
+            "price_set": period.price_set if period else order.price_set,
+            "service_price_cents": service_version.price_cents if service_version else (order.amount_cents if order.price_set else None),
             "service_duration_days": service_version.duration_days if service_version and service_version.duration_days else 30,
             "upcoming_unpaid_periods": upcoming_unpaid,
             "payment_status": period.payment_status if period else "unpaid", "current_period_id": str(period.id) if period else None,
@@ -239,10 +241,11 @@ async def start_program(program_id: uuid.UUID, payload: StartProgramPayload,
     program.starts_on, program.ends_on = payload.starts_on, end
     program.duration_days = (end - payload.starts_on).days + 1
     program.schedule_revision += 1
-    amount = payload.amount_cents if payload.amount_cents is not None else order.amount_cents
+    amount = payload.amount_cents if payload.amount_cents is not None else (order.amount_cents if order.price_set else None)
     period = await latest_period(session, program.id)
     if period and program.starts_on:
-        period.starts_on, period.ends_on, period.amount_cents = payload.starts_on, end, amount
+        period.starts_on, period.ends_on, period.amount_cents = payload.starts_on, end, amount or 0
+        period.price_set = amount is not None
         if (period.payment_status != payload.payment_status or
                 payload.payment_status == "paid" and (period.payment_source != "manual" or period.payment_marked_by is None)):
             period.payment_status = payload.payment_status
@@ -293,8 +296,9 @@ async def extend_program(program_id: uuid.UUID, payload: ExtendProgramPayload,
     days = (end - start).days + 1
     if not restarting and program.duration_days + days > 36500:
         raise HTTPException(400, "Превышена допустимая продолжительность")
-    amount = payload.amount_cents if payload.amount_cents is not None else (base_price * days + base_days // 2) // base_days
-    if amount > 100_000_000:
+    amount = payload.amount_cents if payload.amount_cents is not None else (
+        (base_price * days + base_days // 2) // base_days if base_price is not None else None)
+    if amount is not None and amount > 100_000_000:
         raise HTTPException(400, "Превышена допустимая стоимость периода")
     period = add_period(session, program, admin, start, end, amount, payload.payment_status, idempotency_key, fingerprint)
     program.schedule_revision += 1
@@ -314,6 +318,7 @@ async def extend_program(program_id: uuid.UUID, payload: ExtendProgramPayload,
             await schedule_tasks(session, program, program.starts_on, end, zone)
             await reschedule(session, program, zone)
     program.updated_at = now_utc()
+    await queue_program_attachment(session, program, now_utc(), zone)
     await queue_confirmed_extension(session, program, period)
     session.add(ProgramHistory(program_id=program.id, event_type="program.extend",
                                actor_admin_id=admin.id, detail=period_data(period)))
@@ -348,7 +353,9 @@ async def update_period_payment(program_id: uuid.UUID, period_id: uuid.UUID, pay
             await queue_confirmed_extension(session, program, period)
         if program.status == "active":
             program.schedule_revision += 1
-            await reschedule(session, program, await zone_for(session, request))
+            zone = await zone_for(session, request)
+            await reschedule(session, program, zone)
+            await queue_program_attachment(session, program, now_utc(), zone)
     await session.commit()
     return period_data(period)
 
@@ -419,6 +426,7 @@ async def resume_program(program_id: uuid.UUID, admin: AdminUser = Depends(requi
     if program.starts_on and program.ends_on:
         await schedule_tasks(session, program, program.starts_on, program.ends_on, zone)
     await reschedule(session, program, zone)
+    await queue_program_attachment(session, program, now_utc(), zone)
     session.add(ProgramHistory(program_id=program.id, event_type="program.resume", actor_admin_id=admin.id,
                                detail={"paused_days": days}))
     await session.commit()

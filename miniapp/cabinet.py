@@ -185,7 +185,7 @@ async def cabinet_orders(user: User = Depends(current_client), session: AsyncSes
     )).all()
     return {"orders": [
         {"id": str(order.id), "service_id": service.id, "service_type": service.service_type,
-         "title": version.title, "amount_cents": order.amount_cents, "currency": order.currency,
+         "title": version.title, "amount_cents": order.amount_cents, "price_set": order.price_set, "currency": order.currency,
          "request_status": order.request_status, "service_status": order.service_state,
          "created_at": order.created_at.isoformat() if order.created_at else None}
         for order, service, version in rows

@@ -47,6 +47,7 @@ from miniapp.models import (
     Resource,
     ResourceAssignment,
     Service,
+    ServiceAttachment,
     ServiceVersion,
     TaskEvent,
     TaskInstance,
@@ -57,6 +58,8 @@ from miniapp.access import ensure_pending_program, grant_order_access, unfinishe
 from miniapp.jobs import enqueue_job
 from miniapp.programs import cancel_scheduled_jobs, clinic_zone, paid_coverage
 from miniapp.schedule import generate_slot_candidates
+from miniapp.service_attachments import store_service_attachment
+from miniapp.service_delivery import queue_consultation_attachment
 
 
 router = APIRouter(prefix="/api/admin", tags=["admin-console"])
@@ -92,7 +95,7 @@ async def _check_consultation_duration(session: AsyncSession, order: Order, slot
 def _order_data(order: Order) -> dict[str, object]:
     return {"id": str(order.id), "client_id": order.client_id, "service_id": order.service_id, "service_version": order.service_version,
             "request_status": order.request_status, "service_status": order.service_state,
-            "amount_cents": order.amount_cents, "currency": order.currency, "source": order.source,
+            "amount_cents": order.amount_cents, "price_set": order.price_set, "currency": order.currency, "source": order.source,
             "created_at": order.created_at.isoformat() if order.created_at else None}
 
 
@@ -210,7 +213,8 @@ class ManualOrderPayload(BaseModel):
 class ServicePayload(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     description: str = Field(max_length=10000)
-    price_cents: int = Field(ge=0, le=100_000_000)
+    price_cents: int | None = Field(default=None, ge=0, le=100_000_000)
+    attachment_id: uuid.UUID | None = None
     terms_version: str | None = Field(default=None, min_length=1, max_length=100)
     duration_days: int | None = Field(default=None, ge=1, le=365)
     consultation_minutes: int | None = Field(default=None, ge=15, le=240)
@@ -434,7 +438,8 @@ async def create_manual_order(payload: ManualOrderPayload, admin: AdminUser = De
         request_status="new",
         payment_state="unpaid",
         service_state="awaiting_start" if service.service_type == "accompaniment" else "awaiting_booking",
-        amount_cents=version.price_cents,
+        amount_cents=version.price_cents or 0,
+        price_set=version.price_cents is not None,
         currency=version.currency,
         terms_version=version.terms_version,
         assigned_admin_id=admin.id,
@@ -492,6 +497,8 @@ async def update_order_status(order_id: uuid.UUID, payload: OrderStatusPayload, 
     order.request_status = payload.status
     order.assigned_admin_id = admin.id
     order.updated_at = _utcnow()
+    if payload.status == "accepted":
+        await queue_consultation_attachment(session, order.id, _utcnow(), clinic_tz())
     session.add(OrderHistory(order_id=order.id, event_type="order.status", actor_admin_id=admin.id,
                              detail={"from": before, "to": payload.status}))
     await session.commit()
@@ -605,6 +612,7 @@ async def schedule_order(order_id: uuid.UUID, payload: ScheduleOrderPayload, adm
     order.service_state = "scheduled"
     order.request_status = "accepted"
     order.updated_at = _utcnow()
+    await queue_consultation_attachment(session, order.id, _utcnow(), clinic_tz())
     if old_reservation_id is not None:
         await _notify_consultation_change(session, consultation, "moved", str(reservation.id))
     for hours_before in (24, 1):
@@ -667,7 +675,8 @@ async def consultation_detail(consultation_id: uuid.UUID, admin: AdminUser = Dep
     return {"id": str(item.id), "patient_name": _patient_name(item, user), "patient_age": item.patient_age,
             "patient_weight_kg": str(item.patient_weight_kg) if item.patient_weight_kg is not None else None,
             "consultation_topic": item.consultation_topic, "service_name": version.title if version else None,
-            "amount_cents": order.amount_cents if order else None, "currency": order.currency if order else None,
+            "amount_cents": order.amount_cents if order else None, "price_set": order.price_set if order else False,
+            "currency": order.currency if order else None,
             "starts_at": reservation.starts_at.isoformat() if reservation else None,
             "ends_at": reservation.ends_at.isoformat() if reservation else None,
             "consultation_minutes": (version.consultation_minutes or 60) if version else
@@ -692,6 +701,8 @@ async def update_consultation_payment(consultation_id: uuid.UUID, payload: Consu
         order.payment_state, order.updated_at = payload.payment_state, _utcnow()
         session.add(OrderHistory(order_id=order.id, event_type="order.payment_state", actor_admin_id=admin.id,
                                  detail={"from": previous, "to": payload.payment_state}))
+    if payload.payment_state == "paid":
+        await queue_consultation_attachment(session, order.id, _utcnow(), clinic_tz())
     await session.commit()
     return {"id": str(item.id), "payment_state": order.payment_state}
 
@@ -1000,11 +1011,26 @@ async def delete_slot(slot_id: int, admin: AdminUser = Depends(require_admin_csr
 @router.get("/services")
 async def admin_services(admin: AdminUser = Depends(current_admin), session: AsyncSession = Depends(get_session)) -> dict[str, object]:
     _owner(admin)
-    rows = (await session.execute(select(Service, ServiceVersion).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(Service.archived_at.is_(None)).order_by(Service.id))).all()
+    rows = (await session.execute(select(Service, ServiceVersion, ServiceAttachment).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).outerjoin(ServiceAttachment, ServiceAttachment.id == ServiceVersion.attachment_id).where(Service.archived_at.is_(None)).order_by(Service.id))).all()
     return {"services": [{"id": service.id, "slug": service.slug, "type": service.service_type, "version": version.version, "title": version.title,
                           "description": version.description, "price_cents": version.price_cents, "currency": version.currency, "terms_version": version.terms_version,
                           "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity,
-                          "manager_request_enabled": version.manager_request_enabled, "published": service.published and version.published} for service, version in rows]}
+                          "manager_request_enabled": version.manager_request_enabled, "published": service.published and version.published,
+                          "attachment_id": str(attachment.id) if attachment else None,
+                          "attachment_filename": attachment.filename if attachment else None} for service, version, attachment in rows]}
+
+
+@router.post("/service-attachments", status_code=201)
+async def upload_service_attachment(request: Request, admin: AdminUser = Depends(require_admin_csrf),
+                                    session: AsyncSession = Depends(get_session)) -> dict[str, object]:
+    _owner(admin)
+    item = await store_service_attachment(request, session)
+    return {"id": str(item.id), "filename": item.filename}
+
+
+async def _check_service_attachment(session: AsyncSession, attachment_id: uuid.UUID | None) -> None:
+    if attachment_id is not None and await session.get(ServiceAttachment, attachment_id) is None:
+        raise HTTPException(404, "Прикреплённый файл не найден")
 
 
 @router.post("/services", status_code=201)
@@ -1013,13 +1039,14 @@ async def create_service(payload: ServiceCreatePayload, admin: AdminUser = Depen
     _owner(admin)
     if not payload.title.strip():
         raise HTTPException(400, "Введите название услуги")
+    await _check_service_attachment(session, payload.attachment_id)
     service = Service(slug=f"{payload.service_type}-{uuid.uuid4().hex}", service_type=payload.service_type,
                       current_version=1, published=payload.published)
     session.add(service)
     await session.flush()
     consultation = payload.service_type == "consultation"
     version = ServiceVersion(service_id=service.id, version=1, title=payload.title.strip(),
-        description=payload.description.strip(), price_cents=payload.price_cents, currency="RUB",
+        description=payload.description.strip(), price_cents=payload.price_cents, attachment_id=payload.attachment_id, currency="RUB",
         terms_version=f"service-{uuid.uuid4().hex}",
         consultation_minutes=(payload.consultation_minutes or 60) if consultation else None,
         duration_days=None if consultation else (payload.duration_days or 30),
@@ -1102,8 +1129,11 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
     if not payload.title.strip():
         raise HTTPException(400, "Введите название услуги")
     fields = payload.model_fields_set
+    attachment_id = payload.attachment_id if "attachment_id" in fields else current.attachment_id
+    await _check_service_attachment(session, attachment_id)
     version = ServiceVersion(service_id=service.id, version=service.current_version + 1, title=payload.title.strip(), description=payload.description.strip(),
-                             price_cents=payload.price_cents, currency="RUB", terms_version=current.terms_version,
+                             price_cents=payload.price_cents if "price_cents" in fields else current.price_cents,
+                             attachment_id=attachment_id, currency="RUB", terms_version=current.terms_version,
                              duration_days=payload.duration_days if "duration_days" in fields else current.duration_days,
                              consultation_minutes=payload.consultation_minutes if "consultation_minutes" in fields else current.consultation_minutes,
                              capacity=payload.capacity if "capacity" in fields else current.capacity,

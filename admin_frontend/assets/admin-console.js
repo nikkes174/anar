@@ -179,6 +179,10 @@
     return new Intl.NumberFormat("ru-RU", { style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2 }).format((cents || 0) / 100);
   }
 
+  function recordMoney(record) {
+    return record.price_set === false ? "" : money(record.amount_cents, record.currency);
+  }
+
   function localDate(date = new Date()) {
     const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
     const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
@@ -447,7 +451,7 @@
       if (data.client.username) detail.append(make("p", "", "@" + data.client.username));
       detail.append(make("h3", "", "Заказы"));
       detail.append(table(["Услуга", "Стоимость", "Заявка", "Оказание"], (data.orders || []).map(order => [
-        order.service_name || "Услуга", money(order.amount_cents, order.currency), statusLabel(order.request_status, "request"), statusLabel(order.service_status, "service")
+        order.service_name || "Услуга", recordMoney(order), statusLabel(order.request_status, "request"), statusLabel(order.service_status, "service")
       ])));
       detail.append(make("h3", "", "Права доступа"));
       detail.append(table(["Тип", "Статус", "Начало", "Окончание"], (data.grants || []).map(grant => [
@@ -564,7 +568,7 @@
           order.client_username ? "@" + order.client_username : "—",
           order.service_name || service?.title || "Услуга недоступна",
           displayDateTime(order.created_at),
-          money(order.amount_cents, order.currency),
+          recordMoney(order),
           statusLabel(order.request_status, "request"),
           statusLabel(order.service_status, "service"),
           actions
@@ -646,6 +650,7 @@
   }
 
   function rublesValue(cents) {
+    if (cents === null || cents === undefined) return "";
     const whole = Math.floor(cents / 100);
     const fraction = cents % 100;
     return fraction ? `${whole},${String(fraction).padStart(2, "0")}` : String(whole);
@@ -658,6 +663,50 @@
     return Number.isSafeInteger(cents) && cents <= 100000000 ? cents : null;
   }
 
+  function serviceAttachmentField(form, existing = {}) {
+    let attachment = existing.attachment_id || null;
+    let filename = existing.attachment_filename || "";
+    let selected = null, uploaded = null;
+    const input = formField(form, "Прикрепить файл", "service_attachment", "file", null, { wide: true });
+    input.accept = ".pdf,.docx,.xlsx,.txt,.zip,.jpg,.jpeg,.png";
+    const status = make("span", "admin-form-hint");
+    status.setAttribute("aria-live", "polite");
+    const remove = action("Удалить файл", () => {
+      attachment = null; filename = ""; selected = uploaded = null; input.value = "";
+      input.setCustomValidity(""); refresh();
+    });
+    form.append(status, remove);
+    function refresh() {
+      status.textContent = selected ? selected.name : filename;
+      status.hidden = !status.textContent;
+      remove.hidden = !attachment && !selected;
+    }
+    input.addEventListener("change", () => {
+      selected = input.files?.[0] || null; uploaded = null;
+      const valid = !selected || (/\.(pdf|docx|xlsx|txt|zip|jpe?g|png)$/i.test(selected.name)
+        && selected.size > 0 && selected.size <= 15 * 1024 * 1024);
+      input.setCustomValidity(valid ? "" : "Выберите файл разрешённого формата размером до 15 МБ.");
+      refresh();
+      if (!valid) input.reportValidity();
+    });
+    refresh();
+    return {
+      async resolve() {
+        if (selected && !uploaded) {
+          uploaded = await api("/service-attachments", { method: "POST", body: selected,
+            headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(selected.name) } });
+        }
+        return uploaded?.id || attachment;
+      },
+      lock(locked) { input.disabled = locked; remove.disabled = locked; },
+      commit(id) {
+        attachment = id; filename = uploaded?.filename || (id ? filename : "");
+        selected = uploaded = null; input.value = ""; refresh();
+        return filename;
+      }
+    };
+  }
+
   async function loadServices() {
     const target = one("[data-service-list]");
     try {
@@ -668,7 +717,7 @@
       create.append(make("h3", "", "Новая услуга"));
       formField(create, "Название", "title", "text", "", { wide: true, required: true, maxlength: 160 });
       formField(create, "Описание", "description", "textarea", "", { wide: true, maxlength: 10000, rows: 4 });
-      const newPrice = formField(create, "Стоимость, ₽", "price_rubles", "text", "", { required: true, maxlength: 12 });
+      const newPrice = formField(create, "Стоимость, ₽", "price_rubles", "text", "", { maxlength: 12 });
       newPrice.inputMode = "decimal";
       newPrice.addEventListener("input", () => newPrice.setCustomValidity(""));
       const type = formField(create, "Тип услуги", "service_type", "select", "consultation", {
@@ -680,6 +729,7 @@
       capacity.placeholder = "Без ограничений";
       const published = checkField(create, "Услуга доступна для записи", "published", true);
       const managerRequest = checkField(create, "Отправлять заявку менеджеру", "manager_request_enabled", false);
+      const newAttachment = serviceAttachmentField(create);
       function updateType() {
         const consultation = type.value === "consultation";
         minutes.parentElement.hidden = !consultation; minutes.disabled = !consultation;
@@ -691,19 +741,21 @@
       create.addEventListener("submit", async event => {
         event.preventDefault();
         if (saveNew.disabled) return;
-        const cents = rublesToCents(newPrice.value);
-        if (cents === null) { newPrice.setCustomValidity("Укажите стоимость с точностью до двух знаков."); newPrice.reportValidity(); return; }
+        const cents = newPrice.value.trim() ? rublesToCents(newPrice.value) : null;
+        if (newPrice.value.trim() && cents === null) { newPrice.setCustomValidity("Укажите стоимость с точностью до двух знаков."); newPrice.reportValidity(); return; }
         const data = new FormData(create);
         const payload = { title: data.get("title"), description: data.get("description"), price_cents: cents,
           service_type: type.value, published: published.checked, manager_request_enabled: managerRequest.checked,
           ...(type.value === "consultation" ? { consultation_minutes: Number(minutes.value) }
             : { duration_days: Number(days.value), capacity: capacity.value ? Number(capacity.value) : null }) };
         window.DNALoader?.setButton(saveNew, "Сохранить");
+        newAttachment.lock(true);
         try {
+          payload.attachment_id = await newAttachment.resolve();
           await api("/services", { method: "POST", body: payload });
           servicesCache = null; notify("Изменения сохранены"); await loadServices();
         } catch (error) { notify(error.message, true); }
-        finally { window.DNALoader?.restoreButton(saveNew); }
+        finally { newAttachment.lock(false); window.DNALoader?.restoreButton(saveNew); }
       });
       const add = action("Добавить услугу", () => { create.hidden = !create.hidden; if (!create.hidden) create.querySelector("input").focus(); }, false);
       target.append(add, create);
@@ -712,7 +764,7 @@
         form.append(make("h3", "", item.title));
         formField(form, "Название", "title", "text", item.title, { wide: true, required: true, maxlength: 160 });
         formField(form, "Описание", "description", "textarea", item.description, { wide: true, maxlength: 10000, rows: 4 });
-        const price = formField(form, "Стоимость, ₽", "price_rubles", "text", rublesValue(item.price_cents), { required: true, maxlength: 12 });
+        const price = formField(form, "Стоимость, ₽", "price_rubles", "text", rublesValue(item.price_cents), { maxlength: 12 });
         price.inputMode = "decimal";
         price.addEventListener("input", () => price.setCustomValidity(""));
         let capacity;
@@ -725,6 +777,7 @@
         }
         const publish = checkField(form, "Услуга доступна для записи", "published", item.published);
         const managerRequest = checkField(form, "Отправлять заявку менеджеру", "manager_request_enabled", item.manager_request_enabled === true);
+        const attachment = serviceAttachmentField(form, item);
         const feedback = make("p", "admin-service-feedback");
         feedback.setAttribute("role", "status");
         feedback.hidden = true;
@@ -768,8 +821,8 @@
         form.addEventListener("submit", async event => {
           event.preventDefault();
           if (saving || needsReload) return;
-          const cents = rublesToCents(price.value);
-          if (cents === null) {
+          const cents = price.value.trim() ? rublesToCents(price.value) : null;
+          if (price.value.trim() && cents === null) {
             price.setCustomValidity("Укажите стоимость от 0 до 1 000 000 ₽, не более двух знаков после запятой.");
             price.reportValidity();
             return;
@@ -789,9 +842,12 @@
           saving = true;
           feedback.hidden = true;
           window.DNALoader?.setButton(save, "Сохранить");
+          attachment.lock(true);
           try {
+            payload.attachment_id = await attachment.resolve();
             const result = await api("/services/" + encodeURIComponent(item.id), { method: "PUT", body: payload });
-            Object.assign(item, payload, { version: result.version, title: result.title });
+            Object.assign(item, payload, { version: result.version, title: result.title,
+              attachment_filename: attachment.commit(payload.attachment_id) });
             form.querySelector("h3").textContent = result.title;
             if (price.value === data.get("price_rubles")) price.value = rublesValue(cents);
             notify("Изменения сохранены");
@@ -806,6 +862,7 @@
           }
           finally {
             saving = false;
+            attachment.lock(false);
             window.DNALoader?.restoreButton(save);
             save.disabled = needsReload;
           }
@@ -977,7 +1034,7 @@
       ["Оплачено до", program.paid_ends_on ? displayDate(program.paid_ends_on) : "—"],
       ["Плановая длительность", program.duration_days + " дн."],
       ["Оплаченных дней осталось", program.remaining_days == null ? "—" : program.remaining_days + " дн."],
-      ["Стоимость", money(program.amount_cents)],
+      ...(program.price_set === false ? [] : [["Стоимость", recordMoney(program)]]),
       ["Оплата текущего периода", program.payment_status === "paid" && !program.payment_confirmed_by_admin ? "Требует подтверждения" : paymentLabel(program.payment_status)],
       ["Следующий разбор", displayDateTime(program.next_review_at)]
     ]) {
@@ -1101,7 +1158,7 @@
     const duration = formField(body, "Продолжительность, дней", "duration_days", "number", program.service_duration_days || 30, { required: true, min: 1, step: 1 });
     const firstDay = () => startMode ? start.value : ["completed", "terminated"].includes(program.status) ? clinicToday() : shiftDate(program.ends_on, 1);
     const end = dateField("Дата окончания", shiftDate(firstDay(), (Number(duration.value) || 1) - 1), firstDay);
-    const amount = formField(body, "Стоимость, ₽", "amount", "text", (Number(program.amount_cents) / 100).toString().replace(".", ","), { required: true });
+    const amount = formField(body, "Стоимость, ₽", "amount", "text", program.price_set === false ? "" : rublesValue(program.amount_cents));
     amount.inputMode = "decimal";
     const payment = formField(body, "Оплата", "payment_status", "select", startMode ? (program.payment_status || "unpaid") : "unpaid", {
       choices: [["unpaid", "Не оплачено"], ["paid", "Оплачено"]]
@@ -1124,13 +1181,16 @@
       duration.disabled = presets.value !== "custom";
       endRow.hidden = presets.value !== "date";
       const dates = period();
-      const basePrice = Number(program.service_price_cents ?? program.amount_cents);
+      const baseCents = Object.prototype.hasOwnProperty.call(program, "service_price_cents")
+        ? program.service_price_cents : (program.price_set === false ? null : program.amount_cents);
+      const basePrice = baseCents === null || baseCents === undefined ? null : Number(baseCents);
       const baseDays = Number(program.service_duration_days ?? 30);
-      if (!startMode && !amountEdited && dates && baseDays > 0 && Number.isFinite(basePrice)) {
-        amount.value = (Math.round(basePrice * dates.days / baseDays) / 100).toString().replace(".", ",");
+      if (!startMode && !amountEdited && dates && baseDays > 0) {
+        amount.value = basePrice !== null && Number.isFinite(basePrice)
+          ? rublesValue(Math.round(basePrice * dates.days / baseDays)) : "";
       }
       preview.textContent = dates ? (startMode ? "Период: " : "Прежнее окончание: " + displayDate(program.ends_on) + ". Новое окончание: ") + (startMode ? displayDate(dates.from) + " — " : "") + displayDate(dates.to) : "Укажите корректный период.";
-      submit.disabled = programDialogBusy || !dates || rublesToCents(amount.value) === null;
+      submit.disabled = programDialogBusy || !dates || (Boolean(amount.value.trim()) && rublesToCents(amount.value) === null);
     }
     const endRow = body.querySelector(".admin-program-date-field:last-of-type");
     let key = "";
@@ -1140,11 +1200,11 @@
     form.onsubmit = async event => {
       event.preventDefault();
       const dates = period();
-      const cents = rublesToCents(amount.value);
-      if (programDialogBusy || !dates || cents === null) return;
+      const cents = amount.value.trim() ? rublesToCents(amount.value) : null;
+      if (programDialogBusy || !dates || (amount.value.trim() && cents === null)) return;
       const payload = { duration_days: dates.days, amount_cents: cents, payment_status: payment.value };
       if (startMode) payload.starts_on = start.value;
-      if (!await window.AdminUI.confirmAction((startMode ? "Запустить" : "Продлить") + " период с " + displayDate(dates.from) + " по " + displayDate(dates.to) + " за " + money(cents) + "?", { accept: "Подтвердить" })) return;
+      if (!await window.AdminUI.confirmAction((startMode ? "Запустить" : "Продлить") + " период с " + displayDate(dates.from) + " по " + displayDate(dates.to) + (cents === null ? "" : " за " + money(cents)) + "?", { accept: "Подтвердить" })) return;
       if (programDialogBusy) return;
       const signature = JSON.stringify(payload);
       if (!key || fingerprint !== signature) {
@@ -1188,7 +1248,7 @@
         const row = make("div", "admin-program-period");
         const needsConfirmation = item.payment_status === "paid" && !item.payment_confirmed_by_admin;
         row.append(make("strong", "", displayDate(item.starts_on) + " — " + displayDate(item.ends_on)),
-          make("p", "", money(item.amount_cents) + " · " + (needsConfirmation ? "Требует подтверждения" : paymentLabel(item.payment_status))));
+          make("p", "", (item.price_set === false ? "" : recordMoney(item) + " · ") + (needsConfirmation ? "Требует подтверждения" : paymentLabel(item.payment_status))));
         if (item.payment_status === "paid" && item.paid_at) row.append(make("p", "admin-form-hint", "Оплачено: " + displayDateTime(item.paid_at)));
         if (item.status_changed_at) row.append(make("p", "admin-form-hint", "Статус изменён: " + displayDateTime(item.status_changed_at)));
         if (["paid", "unpaid"].includes(item.payment_status)) row.append(action(needsConfirmation ? "Подтвердить оплату" : item.payment_status === "paid" ? "Отметить как неоплаченное" : "Отметить оплату", async () => {

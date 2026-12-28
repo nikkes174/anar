@@ -12,7 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import DBAPIError
@@ -42,6 +42,8 @@ from miniapp.models import (
 from miniapp.notification_links import admin_card_button, client_webapp_markup
 from miniapp.programs import (activate, cancel_scheduled_jobs, clinic_zone, complete, confirmed_period, latest_period,
                               renewal_period, reschedule, schedule_ending_reminders)
+from miniapp.service_attachments import attachment_path
+from miniapp.service_delivery import eligible_attachment
 
 logger = logging.getLogger("anar.worker")
 LEASE_SECONDS = 120
@@ -148,6 +150,7 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
             delivery.status = "unknown"
             delivery.safe_error = "Доставка прервана после начала отправки; повтор не выполнен"
             await session.commit()
+
             return
         elif delivery.status == "failed" and delivery.safe_error and delivery.safe_error.startswith("retryable:"):
             delivery.status = "pending"
@@ -215,6 +218,58 @@ async def _send_notification(factory: async_sessionmaker[AsyncSession], bot: Bot
             delivery.provider_message_id = str(message.message_id)
             delivery.sent_at = _utcnow()
             await session.commit()
+
+
+async def _send_service_attachment(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings,
+                                   job: dict[str, Any]) -> None:
+    async with factory() as session:
+        eligible = await eligible_attachment(session, uuid.UUID(job["payload"]["order_id"]), _utcnow(), clinic_tz())
+        if not eligible:
+            return
+        attachment, title, user = eligible
+        path = attachment_path(settings.private_materials_dir, attachment.storage_key)
+        if not path.is_file():
+            raise RuntimeError("Файл услуги недоступен")
+        delivery = await session.scalar(select(NotificationDelivery).where(
+            NotificationDelivery.job_id == job["id"], NotificationDelivery.channel == "telegram",
+            NotificationDelivery.admin_telegram_id.is_(None)).with_for_update())
+        if delivery and delivery.status == "pending":
+            delivery.status, delivery.safe_error = "unknown", "Результат предыдущей отправки неизвестен"
+            await session.commit()
+            return
+        if delivery and not (delivery.status == "failed" and (delivery.safe_error or "").startswith("retryable:")):
+            return
+        if delivery:
+            delivery.status, delivery.safe_error = "pending", None
+        else:
+            delivery = NotificationDelivery(id=uuid.uuid4(), job_id=job["id"], client_id=user.id,
+                                            channel="telegram", status="pending")
+            session.add(delivery)
+        telegram_id, filename = user.telegram_user_id, attachment.filename
+        await session.commit()
+    try:
+        message = await bot.send_document(telegram_id, FSInputFile(path, filename=filename),
+                                          caption=f"Ваши материалы по услуге „{title}“")
+    except TelegramRetryAfter as error:
+        status, safe_error = "failed", f"retryable:{type(error).__name__}"
+    except (TelegramForbiddenError, TelegramBadRequest) as error:
+        status, safe_error = "failed", f"final:{type(error).__name__}"
+    except Exception as error:
+        # A transport failure may occur after Telegram accepted the file.
+        status, safe_error = "unknown", f"unknown:{type(error).__name__}"
+    else:
+        async with factory() as session:
+            delivery = await session.get(NotificationDelivery, delivery.id)
+            delivery.status, delivery.provider_message_id = "sent", str(message.message_id)
+            delivery.sent_at = _utcnow()
+            await session.commit()
+        return
+    async with factory() as session:
+        delivery = await session.get(NotificationDelivery, delivery.id)
+        delivery.status, delivery.safe_error = status, safe_error
+        await session.commit()
+    if safe_error.startswith("retryable:"):
+        raise RuntimeError("Временная ошибка выдачи файла")
 
 
 async def _reservation_expire(factory: async_sessionmaker[AsyncSession], job: dict[str, Any]) -> None:
@@ -534,6 +589,9 @@ async def _program_event(factory: async_sessionmaker[AsyncSession], bot: Bot, se
 
 async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, settings: CoreSettings, job: dict[str, Any]) -> None:
     job_type = job["job_type"]
+    if job_type == "service_attachment":
+        await _send_service_attachment(factory, bot, settings, job)
+        return
     if job_type == "consultation_abandonment":
         async with factory() as session:
             async with session.begin():
@@ -598,6 +656,7 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
             markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть диалог", url=chat_url)]])
             amount = Decimal(order.amount_cents) / Decimal(100)
             formatted_amount = (f"{amount:,.0f}" if amount == amount.to_integral() else f"{amount:,.2f}").replace(",", " ").replace(".", ",")
+            price_line = f"Стоимость: {formatted_amount} ₽" if order.price_set else ""
             details = f"Клиент: {client_name}\nTelegram: {username}\n\nУслуга: {service_version.title}\n"
             if service.service_type == "consultation":
                 if not consultation or consultation.status != "scheduled" or not reservation or reservation.status != "booked":
@@ -605,9 +664,9 @@ async def execute_job(factory: async_sessionmaker[AsyncSession], bot: Bot, setti
                 zone = clinic_tz()
                 start, end = reservation.starts_at.astimezone(zone), reservation.ends_at.astimezone(zone)
                 text = (f"📅 Новая запись на консультацию\n\n{details}Дата: {start:%d.%m.%Y}\n"
-                        f"Время: {start:%H:%M}–{end:%H:%M}\nМосковское время\nСтоимость: {formatted_amount} ₽")
+                        f"Время: {start:%H:%M}–{end:%H:%M}\nМосковское время" + (f"\n{price_line}" if price_line else ""))
             else:
-                text = f"📋 Новая заявка на персональное сопровождение\n\n{details}Стоимость: {formatted_amount} ₽"
+                text = (f"📋 Новая заявка на персональное сопровождение\n\n{details}" + price_line).rstrip()
             if not handle:
                 text += "\n\nЕсли диалог не открывается, проверьте настройки приватности клиента."
         retry_required = False

@@ -466,7 +466,7 @@ async function showAppointment(id, context = {}) {
     const format = value => value ? new Intl.DateTimeFormat("ru-RU", { dateStyle: "medium", timeStyle: "short", timeZone: state.timezone }).format(new Date(value)) : "Не назначено";
     $("[data-detail-time]").textContent = format(item.starts_at) + (item.ends_at ? " – " + new Intl.DateTimeFormat("ru-RU", { timeStyle: "short", timeZone: state.timezone }).format(new Date(item.ends_at)) : "");
     $("[data-detail-service]").textContent = item.service_name || "—";
-    $("[data-detail-price]").textContent = item.amount_cents == null ? "—" : new Intl.NumberFormat("ru-RU", { style: "currency", currency: item.currency || "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(item.amount_cents / 100);
+    $("[data-detail-price]").textContent = item.price_set === false || item.amount_cents == null ? "—" : new Intl.NumberFormat("ru-RU", { style: "currency", currency: item.currency || "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(item.amount_cents / 100);
     $("[data-detail-status]").textContent = ({ scheduled: "Запланирована", moved: "Перенесена", done: "Завершена", no_show: "Не состоялась", canceled: "Отменена", awaiting_booking: "Ожидает записи", time_review: "Время согласуется" })[item.status] || "Статус уточняется";
     const payment = $("[data-consultation-payment-state]");
     if (["paid", "unpaid", "partial_refund", "refunded"].includes(item.payment_state)) {
