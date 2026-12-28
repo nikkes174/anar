@@ -30,6 +30,7 @@ import { revealScreen } from "./screen-reveal.js";
     contacts: {},
     services: [],
     serviceTypeFilter: null,
+    expandedServiceId: null,
     service: null,
     month: new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow" }).format(new Date()).slice(0, 7),
     availableDays: new Map(),
@@ -394,64 +395,118 @@ import { revealScreen } from "./screen-reveal.js";
     }).join("\n");
   }
 
+  function serviceChevron(direction, className) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", className);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", direction === "down" ? "m6 9 6 6 6-6" : "m9 6 6 6-6 6");
+    svg.append(path);
+    return svg;
+  }
+
+  function bindServiceTap(control, callback) {
+    let start = null;
+    let moved = false;
+    control.addEventListener("pointerdown", event => {
+      if (!event.isPrimary) return;
+      moved = false;
+      start = event.pointerType === "mouse" ? null : {
+        id: event.pointerId, x: event.clientX, y: event.clientY
+      };
+    });
+    function checkMovement(event) {
+      if (!start || start.id !== event.pointerId) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) moved = true;
+    }
+    control.addEventListener("pointermove", checkMovement);
+    control.addEventListener("pointerup", event => {
+      checkMovement(event);
+      start = null;
+    });
+    control.addEventListener("pointercancel", () => {
+      moved = true;
+      start = null;
+    });
+    control.addEventListener("click", event => {
+      if (event.detail !== 0 && moved) return;
+      callback(event);
+    });
+  }
+
   function renderServices(main) {
     const services = state.serviceTypeFilter ? state.services.filter(service => service.type === state.serviceTypeFilter) : state.services;
     main.append(...title(state.serviceTypeFilter === "accompaniment" ? "Продление сопровождения" : "Выберите услугу",
       state.serviceTypeFilter === "accompaniment" ? "Оставьте заявку для согласования условий." : ""));
     if (state.serviceTypeFilter) main.append(node("div", { className: "miniapp-actions" }, [
-      button("Все услуги", () => { state.serviceTypeFilter = null; render(); }, true)
+      button("Все услуги", () => {
+        state.serviceTypeFilter = null;
+        state.expandedServiceId = null;
+        render();
+      }, true)
     ]));
     if (!services.length) {
       main.append(node("div", { className: "miniapp-empty", text: "Услуги пока недоступны." }));
       return;
     }
     const list = node("div", { className: "miniapp-service-grid" });
+    const disclosures = new Map();
+    function syncDisclosures() {
+      for (const [id, update] of disclosures) update(state.expandedServiceId === id);
+    }
     for (const service of services) {
+      const id = String(service.id);
       const facts = [];
       if (service.duration_days) facts.push(service.duration_days + " календарных дней");
       if (service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
       if (service.capacity) facts.push("Количество мест ограничено");
-      const priceId = "service-price-" + service.id, descriptionId = "service-description-" + service.id;
-      const factsId = "service-facts-" + service.id;
-      const card = node("button", { className: "miniapp-card miniapp-service-card", type: "button",
+      const priceId = "service-price-" + id, descriptionId = "service-description-" + id;
+      const factsId = "service-facts-" + id;
+      const description = serviceDescriptionText(service.description);
+      const card = node("article", { className: "miniapp-card miniapp-service-card" });
+      const select = node("button", { className: "miniapp-service-card__select", type: "button",
         attrs: { "aria-label": "Выбрать услугу: " + service.title,
-          "aria-describedby": [priceId, descriptionId, ...(facts.length ? [factsId] : [])].join(" ") } });
-      const content = node("span", { className: "miniapp-service-card__content" }, [
-        node("span", { className: "miniapp-card__top" }, [
-          node("span", { className: "miniapp-service-card__title", text: service.title }),
-          node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) })
-        ]),
-        node("span", { className: "miniapp-service-description miniapp-service-card__description", id: descriptionId, text: serviceDescriptionText(service.description) })
+          "aria-describedby": [priceId, ...(facts.length ? [factsId] : [])].join(" ") } }, [
+        node("span", { className: "miniapp-service-card__title", text: service.title }),
+        node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) }),
+        serviceChevron("right", "miniapp-service-card__chevron")
       ]);
-      if (facts.length) content.append(node("span", { className: "miniapp-meta", id: factsId, text: facts.join(" · ") }));
-      const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      chevron.setAttribute("viewBox", "0 0 24 24");
-      chevron.setAttribute("aria-hidden", "true");
-      chevron.setAttribute("class", "miniapp-service-card__chevron");
-      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      path.setAttribute("d", "m9 6 6 6-6 6");
-      chevron.append(path);
-      card.append(content, chevron);
-      let touchStart = null, moved = false;
-      card.addEventListener("pointerdown", event => {
-        if (!event.isPrimary) return;
-        moved = false;
-        touchStart = event.pointerType === "mouse" ? null : [event.clientX, event.clientY];
-      });
-      card.addEventListener("pointermove", event => {
-        if (touchStart && Math.hypot(event.clientX - touchStart[0], event.clientY - touchStart[1]) > 10) moved = true;
-      });
-      card.addEventListener("pointerup", event => {
-        if (touchStart && Math.hypot(event.clientX - touchStart[0], event.clientY - touchStart[1]) > 10) moved = true;
-        touchStart = null;
-      });
-      card.addEventListener("pointercancel", () => { moved = true; touchStart = null; });
-      card.addEventListener("click", event => {
-        if (event.detail !== 0 && moved) return;
-        selectService(service);
-      });
+      bindServiceTap(select, () => selectService(service));
+      card.append(select);
+      const footer = node("div", { className: "miniapp-service-card__footer" });
+      if (facts.length) footer.append(node("span", {
+        className: "miniapp-service-card__facts", id: factsId, text: facts.join(" · ")
+      }));
+      if (description.trim()) {
+        const label = node("span", { text: "Подробнее" });
+        const toggle = node("button", {
+          type: "button", className: "miniapp-service-disclosure",
+          attrs: { "aria-expanded": "false", "aria-controls": descriptionId, "aria-label": "Подробнее: " + service.title }
+        }, [label, serviceChevron("down", "miniapp-service-disclosure__icon")]);
+        const panel = node("div", { className: "miniapp-service-details", id: descriptionId }, [
+          node("p", { className: "miniapp-service-description", text: description })
+        ]);
+        panel.hidden = true;
+        function setExpanded(expanded) {
+          panel.hidden = !expanded;
+          card.classList.toggle("is-expanded", expanded);
+          toggle.setAttribute("aria-expanded", String(expanded));
+          label.textContent = expanded ? "Свернуть" : "Подробнее";
+          toggle.setAttribute("aria-label", (expanded ? "Свернуть описание: " : "Подробнее: ") + service.title);
+        }
+        bindServiceTap(toggle, () => {
+          state.expandedServiceId = state.expandedServiceId === id ? null : id;
+          syncDisclosures();
+        });
+        disclosures.set(id, setExpanded);
+        footer.append(toggle);
+        card.append(footer, panel);
+      } else if (facts.length) card.append(footer);
       list.append(card);
     }
+    if (!disclosures.has(state.expandedServiceId)) state.expandedServiceId = null;
+    syncDisclosures();
     main.append(list);
   }
 

@@ -38,7 +38,7 @@
 .miniapp-lead { max-width: 62ch; margin: 7px 0 16px; color: var(--muted); font-size: 13px; }
 .miniapp-section-title { margin: 18px 0 10px; font-size: 15px; font-weight: 700; }
 .miniapp-stack { display: grid; gap: 12px; }
-.miniapp-service-grid { display: grid; gap: 10px; }
+.miniapp-service-grid { display: grid; gap: 10px; align-items: start; }
 .miniapp-card { min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-soft); }
 .miniapp-main > .miniapp-card + .miniapp-card { margin-top: 12px; }
 .miniapp-main > .miniapp-actions + .miniapp-card,
@@ -48,29 +48,158 @@
 .miniapp-card__top { display: flex; align-items: start; justify-content: space-between; gap: 14px; }
 .miniapp-price { flex: 0 0 auto; color: var(--primary-active); font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .miniapp-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 12px; color: var(--muted); font-size: 11px; }
-.miniapp-service-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 22px;
-  align-items: center;
-  gap: 12px;
+.miniapp-card.miniapp-service-card {
+  display: block;
   width: 100%;
+  padding: 0;
+  border-radius: 18px;
+  background: linear-gradient(145deg, rgb(255 255 255 / 7%), rgb(255 255 255 / 1%)), var(--surface);
+  border: 1px solid rgb(225 209 242 / 28%);
+  box-shadow: 0 4px 16px rgb(20 8 32 / 14%), inset 0 1px 0 rgb(255 255 255 / 8%);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+.miniapp-service-card__select {
+  appearance: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 18px;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 56px;
+  padding: 14px 14px 8px;
+  border: 0;
+  border-radius: 18px 18px 8px 8px;
+  background: transparent;
   color: var(--ink);
-  font: inherit;
   text-align: left;
+  font: inherit;
   cursor: pointer;
   touch-action: manipulation;
-  transition: transform 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out;
+  transition: transform 150ms ease, background 180ms ease;
 }
-.miniapp-service-card__content { display: block; min-width: 0; overflow-wrap: anywhere; }
-.miniapp-service-card .miniapp-card__top { flex-wrap: wrap; gap: 4px 14px; }
-.miniapp-service-card__title { font-size: 15px; line-height: 1.4; font-weight: 700; }
+.miniapp-service-card__select:last-child { padding-bottom: 14px; }
+.miniapp-service-card__title {
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 750;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.miniapp-service-card .miniapp-price {
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--primary-active);
+  font-variant-numeric: tabular-nums;
+}
+.miniapp-service-card__chevron {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--primary-active);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: .75;
+}
+.miniapp-service-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 0 14px 8px;
+}
+.miniapp-service-card__facts {
+  flex: 1 1 90px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.miniapp-service-disclosure {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-left: auto;
+  padding: 6px 13px;
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgb(255 255 255 / 10%), rgb(255 255 255 / 4%));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+  color: var(--primary-active);
+  font: 650 12px/1.3 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background 180ms ease, border-color 180ms ease, transform 150ms ease;
+}
+.miniapp-service-disclosure__icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 220ms cubic-bezier(.2,.8,.2,1);
+}
+.miniapp-service-disclosure[aria-expanded="true"] {
+  background: rgb(255 255 255 / 12%);
+  border-color: rgb(255 255 255 / 22%);
+}
+.miniapp-service-disclosure[aria-expanded="true"] .miniapp-service-disclosure__icon {
+  transform: rotate(180deg);
+}
+.miniapp-service-card__select:active, .miniapp-service-disclosure:active { transform: scale(.98); }
+.miniapp-service-card__select:focus-visible, .miniapp-service-disclosure:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.miniapp-service-details[hidden] { display: none !important; }
+.miniapp-service-details {
+  margin: 0 14px 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgb(255 255 255 / 12%);
+  animation: service-details-reveal 200ms ease-out both;
+}
+.miniapp-service-details .miniapp-service-description {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .miniapp-service-description { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
-.miniapp-service-card__description { display: block; margin-top: 5px; color: var(--muted); font-size: 13px; }
-.miniapp-service-card__chevron { width: 22px; height: 22px; fill: none; stroke: var(--primary-active); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.miniapp-service-card:active { transform: scale(.98); border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
-.miniapp-service-card:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.miniapp-card.miniapp-service-card.is-expanded {
+  border-color: rgb(225 209 242 / 52%);
+  box-shadow: 0 6px 20px rgb(20 8 32 / 18%), inset 0 1px 0 rgb(255 255 255 / 10%);
+}
+@keyframes service-details-reveal {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 @media (hover: hover) and (pointer: fine) {
-  .miniapp-service-card:hover { border-color: var(--primary); box-shadow: 0 0 0 1px var(--line); }
+  .miniapp-service-card__select:hover { background: rgb(255 255 255 / 3%); }
+  .miniapp-service-disclosure:hover {
+    background: rgb(255 255 255 / 15%);
+    border-color: rgb(255 255 255 / 23%);
+  }
+  .miniapp-card.miniapp-service-card:hover { border-color: rgb(225 209 242 / 45%); }
+}
+@media (max-width: 360px) {
+  .miniapp-service-card__select { padding-inline: 11px; gap: 6px; }
+  .miniapp-service-card__title, .miniapp-service-card .miniapp-price { font-size: 14px; }
+  .miniapp-service-card__footer { padding-inline: 11px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .miniapp-service-details { animation: none; }
+  .miniapp-service-disclosure__icon { transition: none; }
 }
 .miniapp-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .miniapp-button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; padding: 10px 15px; border: 1px solid var(--primary); border-radius: 999px; background: var(--primary); color: var(--action-ink); font: 700 13px/1.2 var(--font); text-align: center; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease; }
