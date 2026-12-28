@@ -1,7 +1,7 @@
 # Graph Report - anar  (2026-12-28)
 
 ## Corpus Check
-- 119 files · ~118,746 words
+- 119 files · ~118,970 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 18 file(s) not represented in the graph (top: .woff2 11, (none) 5, .LICENSE 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `28e86ed6`
+- Built from commit: `a34b0388`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -308,16 +308,16 @@ Nodes (4): database_url(), run(), seed(), verify()
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `create_app()` connect `create_app` to `test_program_lifecycle.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `.load`, `HabitPostgresTestCase`, `PostgreSQLDefectIntegrationTestCase`?**
-  _High betweenness centrality (0.031) - this node is a cross-community bridge._
+- **Why does `User` connect `test_program_lifecycle.py` to `habits_api.py`, `admin.py`, `worker.py`, `Order`, `test_program_lifecycle.py`, `auth.py`, `ServiceRequestIntegrationTest`, `.load`, `AdminServiceEditorIntegrationTest`, `AdminUser`, `models.py`, `booking.py`, `booking_followup.py`?**
+  _High betweenness centrality (0.027) - this node is a cross-community bridge._
 - **Are the 58 inferred relationships involving `User` (e.g. with `assign_material()` and `client_detail()`) actually correct?**
   _`User` has 58 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `anar` to the rest of the system?**
   _1 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `habits_api.py` be split into smaller, more focused modules?**
   _Cohesion score 0.06354060482500849 - nodes in this community are weakly interconnected._
-- **Why does `CoreSettings` connect `test_program_lifecycle.py` to `habits_api.py`, `admin.py`, `worker.py`, `auth.py`, `main.py`, `api.py`, `.load`, `create_app`, `test_program_lifecycle.py`, `PostgreSQLDefectIntegrationTestCase`?**
-  _High betweenness centrality (0.025) - this node is a cross-community bridge._
+- **Why does `create_app()` connect `create_app` to `test_program_lifecycle.py`, `main.py`, `api.py`, `ServiceRequestIntegrationTest`, `.load`, `HabitPostgresTestCase`, `PostgreSQLDefectIntegrationTestCase`?**
+  _High betweenness centrality (0.022) - this node is a cross-community bridge._
 - **Are the 68 inferred relationships involving `AdminUser` (e.g. with `admin_documents()` and `admin_materials()`) actually correct?**
   _`AdminUser` has 68 INFERRED edges - model-reasoned connections that need verification._
 - **Should `app.js` be split into smaller, more focused modules?**

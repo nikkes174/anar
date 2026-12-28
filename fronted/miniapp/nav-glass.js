@@ -14,7 +14,7 @@ export function createLiquidNav(nav) {
   const stiffness = 320, damping = 24;
   let renderer = createGlassRenderer(nav);
   let active = null, frame = 0, idleTimer = 0, lastTime = 0, lastPaint = 0, pointer = null, pointerTimer = 0;
-  let disposed = false;
+  let disposed = false, navWidth = 0;
   const telegram = window.Telegram?.WebApp;
 
   function mode() {
@@ -27,7 +27,12 @@ export function createLiquidNav(nav) {
 
   function measure(link) {
     const parent = nav.getBoundingClientRect(), rect = link.getBoundingClientRect();
-    return [rect.left - parent.left - nav.clientLeft, rect.top - parent.top - nav.clientTop, rect.width, rect.height];
+    navWidth = nav.clientWidth;
+    const style = getComputedStyle(nav);
+    const insetX = parseFloat(style.getPropertyValue("--nav-lens-inset-x"));
+    const insetY = parseFloat(style.getPropertyValue("--nav-lens-inset-y"));
+    return [rect.left - parent.left - nav.clientLeft + insetX, rect.top - parent.top - nav.clientTop + insetY,
+      rect.width - insetX * 2, rect.height - insetY * 2];
   }
 
   function paintSelection(moving) {
@@ -39,9 +44,11 @@ export function createLiquidNav(nav) {
       return;
     }
     // Stretch along the direction of travel, then settle back into the tab.
-    const stretch = moving ? Math.min(0.04, Math.abs(velocity[0]) / 9000) : 0;
+    const stretch = moving ? Math.min(0.02, Math.abs(velocity[0]) / 9000) : 0;
     const width = baseWidth * (1 + stretch), height = baseHeight * (1 - stretch * 0.25);
-    const x = baseX - (width - baseWidth) / 2, y = baseY + (baseHeight - height) / 2;
+    // The spring can overshoot the first or last tab. Keep the lens inside the frame.
+    const x = Math.max(3, Math.min(baseX - (width - baseWidth) / 2, navWidth - 3 - width));
+    const y = baseY + (baseHeight - height) / 2;
     Object.assign(lens.style, {
       left: x + "px", top: y + "px", width: Math.max(1, width) + "px",
       height: Math.max(1, height) + "px", transform: "none"

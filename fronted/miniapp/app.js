@@ -473,7 +473,6 @@ import { revealScreen } from "./screen-reveal.js";
       if (service.duration_days) facts.push(service.duration_days + " календарных дней");
       if (service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
       if (service.capacity) facts.push("Количество мест ограничено");
-      if (service.manager_request_enabled === true) facts.push("Связаться с менеджером");
       const priceId = "service-price-" + id, descriptionId = "service-description-" + id;
       const factsId = "service-facts-" + id;
       const description = serviceDescriptionText(service.description);

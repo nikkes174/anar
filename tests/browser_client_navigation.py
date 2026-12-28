@@ -129,7 +129,7 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         self.assertEqual(geometry["opacity"], "1")
         self.assertIn("gradient", geometry["background"])
         self.assertIn("rgba(", geometry["background"])
-        self.assertEqual(geometry["radius"], "20px")
+        self.assertEqual(geometry["radius"], "22px")
         self.assertEqual(geometry["border"], "1px")
         self.assertIn("rgba(", geometry["borderColor"])
         self.assertIn("blur(3px)", geometry["blur"])
@@ -139,8 +139,9 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         self.assertEqual(geometry["buttonWeight"], "600")
         self.assertEqual(geometry["lines"], 1)
         a, lens = geometry["button"], geometry["lens"]
-        for side in ("left", "right", "top", "bottom"):
-            self.assertLess(abs(a[side] - lens[side]), 1, side)
+        inset_x, inset_y = (1, 3) if page.viewport_size["width"] <= 340 else (3, 5)
+        for side, inset in (("left", inset_x), ("right", -inset_x), ("top", inset_y), ("bottom", -inset_y)):
+            self.assertAlmostEqual(lens[side], a[side] + inset, delta=1, msg=side)
         for element in ("text", "icon"):
             bounds = geometry[element]
             for container in (a, lens):
@@ -161,22 +162,34 @@ class ClientNavigationBrowserTests(unittest.TestCase):
         if filename:
             filename.parent.mkdir(parents=True, exist_ok=True)
             filename.write_bytes(shot)
+        # Capture the surface under the actual text while preserving its shadow
+        # and layout. Sampling the lens edge measures the highlight instead.
+        style = page.add_style_tag(content='''
+          .miniapp-nav-item[aria-current="page"] .miniapp-nav-label {
+            -webkit-text-fill-color: transparent !important;
+          }
+        ''')
+        try:
+            surface = nav.screenshot(scale="css", animations="disabled")
+        finally:
+            style.evaluate("el => el.remove()")
         geometry = nav.evaluate("""nav => {
-          const n=nav.getBoundingClientRect(), l=nav.querySelector('.liquid-nav__lens').getBoundingClientRect();
-          const label=nav.querySelector('[aria-current="page"] .miniapp-nav-label').getBoundingClientRect();
-          return {x:l.left-n.left,y:l.top-n.top,w:l.width,h:l.height,nx:n.width,ny:n.height,
-            labelBottom:label.bottom-n.top};
+          const n=nav.getBoundingClientRect();
+          const range=document.createRange();
+          range.selectNodeContents(nav.querySelector('[aria-current="page"] .miniapp-nav-label'));
+          const label=range.getBoundingClientRect();
+          return {x:label.left-n.left,y:label.top-n.top,w:label.width,h:label.height,nx:n.width,ny:n.height};
         }""")
         pixels = page.evaluate("""async ({png,g}) => {
           const image=new Image(); image.src='data:image/png;base64,'+png; await image.decode();
           const canvas=document.createElement('canvas'); canvas.width=image.width; canvas.height=image.height;
           const ctx=canvas.getContext('2d'); ctx.drawImage(image,0,0);
-          return [.3,.45,.55,.7].map(x=>{
+          return [.25,.5,.75].map(x=>{
             const px=Math.round((g.x+g.w*x)*image.width/g.nx);
-            const py=Math.round((g.labelBottom+2)*image.height/g.ny);
+            const py=Math.round((g.y+g.h*.5)*image.height/g.ny);
             return [...ctx.getImageData(px,py,1,1).data];
           });
-        }""", {"png": base64.b64encode(shot).decode("ascii"), "g": geometry})
+        }""", {"png": base64.b64encode(surface).decode("ascii"), "g": geometry})
         for r, g, b, a in pixels:
             self.assertEqual(a, 255)
             self.assertGreater(b, r, pixels)
@@ -563,9 +576,10 @@ class ClientNavigationBrowserTests(unittest.TestCase):
           const lens = document.querySelector('.liquid-nav__lens');
           if (!active || !lens) return false;
           const a = active.getBoundingClientRect(), l = lens.getBoundingClientRect();
+          const [x, y] = matchMedia('(max-width: 340px)').matches ? [1, 3] : [3, 5];
           return !document.querySelector('.miniapp-bottom-nav').hasAttribute('data-selection-moving') &&
-            Math.abs(a.left - l.left) < 1 && Math.abs(a.top - l.top) < 1 &&
-            Math.abs(a.width - l.width) < 1 && Math.abs(a.height - l.height) < 1;
+            Math.abs(a.left + x - l.left) < 1 && Math.abs(a.top + y - l.top) < 1 &&
+            Math.abs(a.width - 2*x - l.width) < 1 && Math.abs(a.height - 2*y - l.height) < 1;
         }""")
 
     def assert_context_recovery(self, page, nav):
@@ -597,20 +611,27 @@ class ClientNavigationBrowserTests(unittest.TestCase):
           const lens = document.querySelector('.liquid-nav__lens');
           window.testLensPositions = [lens.getBoundingClientRect().left];
           window.testLensWidths = [lens.getBoundingClientRect().width];
+          window.testLensFrameBounds = [];
           window.testLensObserver = new MutationObserver(() => {
-            window.testLensPositions.push(lens.getBoundingClientRect().left);
-            window.testLensWidths.push(lens.getBoundingClientRect().width);
+            const l = lens.getBoundingClientRect(), n = lens.parentElement.getBoundingClientRect();
+            window.testLensPositions.push(l.left);
+            window.testLensWidths.push(l.width);
+            window.testLensFrameBounds.push([l.left - n.left, n.right - l.right]);
           });
           window.testLensObserver.observe(lens, {attributes: true, attributeFilter: ['style']});
         }""")
         nav.get_by_role("button", name="Главная", exact=True).click()
         self.assert_lens_settled(page)
-        positions, observed_widths = page.evaluate("""() => {
+        positions, observed_widths, frame_bounds = page.evaluate("""() => {
           window.testLensObserver.disconnect();
-          return [window.testLensPositions, window.testLensWidths];
+          return [window.testLensPositions, window.testLensWidths, window.testLensFrameBounds];
         }""")
         self.assertGreater(len(set(round(x) for x in positions)), 2, "Lens should move between tabs")
-        self.assertLessEqual(max(observed_widths), max(widths) * 1.04 + 1, "Lens stretch exceeds 4%")
+        inset_x = 1 if page.viewport_size["width"] <= 340 else 3
+        self.assertLessEqual(max(observed_widths), (max(widths) - 2 * inset_x) * 1.02 + 1, "Lens stretch exceeds 2%")
+        for left, right in frame_bounds:
+            self.assertGreater(left, 1, "Lens touches the left frame")
+            self.assertGreater(right, 1, "Lens touches the right frame")
 
     def test_reveal_waits_for_cabinet_data(self):
         with sync_playwright() as playwright:
