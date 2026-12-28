@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Response
 from sqlalchemy import delete, select
 
-from miniapp.admin import ServiceCreatePayload, ServicePayload, archive_service, create_service, finish_program, update_service
+from miniapp.admin import ServiceCreatePayload, ServicePayload, admin_services, archive_service, create_service, finish_program, update_service
 from miniapp.booking import CreateOrderPayload, create_order, list_services
 from miniapp.config import CoreSettings
 from miniapp.db import create_engine, create_session_factory
@@ -153,3 +153,57 @@ class AdminServiceEditorIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 ServiceVersion.service_id == self.service_id, ServiceVersion.version == 3))
             self.assertIsNone(version.capacity)
             self.assertEqual(version.consultation_minutes, 500)
+
+    async def test_manager_mode_is_versioned_and_blocks_client_orders(self) -> None:
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            initial = next(s for s in (await admin_services(admin, session))["services"] if s["id"] == self.service_id)
+            self.assertIs(initial["manager_request_enabled"], False)
+            result = await update_service(self.service_id, self.payload(manager_request_enabled=True), admin, session)
+            self.assertIs(result["manager_request_enabled"], True)
+            # Older clients that omit the field must not silently disable it.
+            result = await update_service(self.service_id, self.payload(), admin, session)
+            self.assertIs(result["manager_request_enabled"], True)
+            versions = (await session.scalars(select(ServiceVersion).where(
+                ServiceVersion.service_id == self.service_id).order_by(ServiceVersion.version))).all()
+            self.assertEqual([v.manager_request_enabled for v in versions], [False, True, True])
+            public = next(s for s in (await list_services(session=session))["services"] if s["id"] == self.service_id)
+            self.assertIs(public["manager_request_enabled"], True)
+        with self.assertRaises(HTTPException) as error:
+            await self.place_order("synthetic-manager-order-key")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertIn("менеджером", error.exception.detail)
+        async with self.factory() as session:
+            self.assertEqual((await session.scalars(select(Order).where(Order.client_id == self.user_id))).all(), [])
+            self.assertEqual((await session.scalars(select(AccessGrant).where(AccessGrant.client_id == self.user_id))).all(), [])
+            admin = await session.get(AdminUser, self.admin_id)
+            await update_service(self.service_id, self.payload(manager_request_enabled=False), admin, session)
+        order = await self.place_order("synthetic-normal-order-key")
+        self.assertFalse(order["reused"])
+
+    async def test_manager_mode_on_creation_defaults_to_false(self) -> None:
+        async with self.factory() as session:
+            admin = await session.get(AdminUser, self.admin_id)
+            created = []
+            try:
+                for enabled in (None, True):
+                    fields = {} if enabled is None else {"manager_request_enabled": enabled}
+                    result = await create_service(ServiceCreatePayload(service_type="consultation", title="Synthetic",
+                        description="Test", price_cents=100, published=True, **fields), admin, session)
+                    created.append(result["id"])
+                    self.assertIs(result["manager_request_enabled"], enabled is True)
+                    row = next(s for s in (await list_services(session=session))["services"] if s["id"] == result["id"])
+                    self.assertIs(row["manager_request_enabled"], enabled is True)
+                    if enabled:
+                        user = await session.get(User, self.user_id)
+                        with self.assertRaises(HTTPException) as error:
+                            await create_order(CreateOrderPayload(service_id=result["id"], timezone="Europe/Moscow",
+                                age_confirmed=True), self.request, Response(), user, session, "synthetic-chat-consultation-key")
+                        self.assertEqual(error.exception.status_code, 409)
+                        self.assertIn("менеджером", error.exception.detail)
+            finally:
+                await session.rollback()
+                if created:
+                    await session.execute(delete(ServiceVersion).where(ServiceVersion.service_id.in_(created)))
+                    await session.execute(delete(Service).where(Service.id.in_(created)))
+                    await session.commit()

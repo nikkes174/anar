@@ -195,6 +195,7 @@ class ServiceVersion(Base):
     duration_days: Mapped[int | None] = mapped_column(Integer)
     consultation_minutes: Mapped[int | None] = mapped_column(Integer)
     capacity: Mapped[int | None] = mapped_column(Integer)
+    manager_request_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     published: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

@@ -184,6 +184,46 @@ class BookingFollowupTests(unittest.IsolatedAsyncioTestCase):
         await self.deliver(job, self.now + timedelta(minutes=31))
         self.bot.send_message.assert_not_awaited()
 
+    async def test_manager_chat_never_schedules_or_delivers_followup(self):
+        from miniapp.models import BookingFollowup, ServiceVersion
+        async with self.factory() as session:
+            service = Service(slug=f"test-manager-{uuid.uuid4()}", service_type="consultation", published=True)
+            session.add(service)
+            await session.flush()
+            version = ServiceVersion(service_id=service.id, version=1, title="Synthetic", description="",
+                price_cents=100, currency="RUB", terms_version="test", consultation_minutes=45,
+                manager_request_enabled=True, published=True)
+            session.add(version)
+            await session.commit()
+            service_id = service.id
+        try:
+            self.assertFalse((await self.activity("started", self.now, service_id))["scheduled"])
+            self.assertEqual(await self.jobs(), [])
+            # A previously queued follow-up must also be suppressed if the service switches to chat.
+            async with self.factory() as session:
+                version = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == service_id))
+                version.manager_request_enabled = False
+                await session.commit()
+            self.assertTrue((await self.activity("started", self.now, service_id))["scheduled"])
+            job = (await self.jobs())[0]
+            async with self.factory() as session:
+                version = await session.scalar(select(ServiceVersion).where(ServiceVersion.service_id == service_id))
+                version.manager_request_enabled = True
+                await session.commit()
+            await self.deliver(job, self.now + timedelta(minutes=31))
+            self.bot.send_message.assert_not_awaited()
+            async with self.factory() as session:
+                followup = await session.get(BookingFollowup, self.user_id)
+                self.assertEqual(followup.status, "completed")
+        finally:
+            conn = await asyncpg.connect(_dsn(self.url))
+            try:
+                await conn.execute("UPDATE booking_followups SET service_id=NULL WHERE user_id=$1", self.user_id)
+                await conn.execute("DELETE FROM service_versions WHERE service_id=$1", service_id)
+                await conn.execute("DELETE FROM services WHERE id=$1", service_id)
+            finally:
+                await conn.close()
+
     async def test_new_attempt_allowed_after_cooldown_and_activity_alone_does_not_start(self):
         await self.activity("active", self.now)
         self.assertEqual(await self.jobs(), [])

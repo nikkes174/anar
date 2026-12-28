@@ -215,6 +215,7 @@ class ServicePayload(BaseModel):
     duration_days: int | None = Field(default=None, ge=1, le=365)
     consultation_minutes: int | None = Field(default=None, ge=15, le=240)
     capacity: int | None = Field(default=None, ge=1, le=5000)
+    manager_request_enabled: bool = False
     published: bool
 
 
@@ -1002,7 +1003,8 @@ async def admin_services(admin: AdminUser = Depends(current_admin), session: Asy
     rows = (await session.execute(select(Service, ServiceVersion).join(ServiceVersion, and_(ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(Service.archived_at.is_(None)).order_by(Service.id))).all()
     return {"services": [{"id": service.id, "slug": service.slug, "type": service.service_type, "version": version.version, "title": version.title,
                           "description": version.description, "price_cents": version.price_cents, "currency": version.currency, "terms_version": version.terms_version,
-                          "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity, "published": service.published and version.published} for service, version in rows]}
+                          "duration_days": version.duration_days, "consultation_minutes": version.consultation_minutes, "capacity": version.capacity,
+                          "manager_request_enabled": version.manager_request_enabled, "published": service.published and version.published} for service, version in rows]}
 
 
 @router.post("/services", status_code=201)
@@ -1021,10 +1023,11 @@ async def create_service(payload: ServiceCreatePayload, admin: AdminUser = Depen
         terms_version=f"service-{uuid.uuid4().hex}",
         consultation_minutes=(payload.consultation_minutes or 60) if consultation else None,
         duration_days=None if consultation else (payload.duration_days or 30),
-        capacity=None if consultation else payload.capacity, published=payload.published)
+        capacity=None if consultation else payload.capacity, manager_request_enabled=payload.manager_request_enabled, published=payload.published)
     session.add(version)
     await session.commit()
-    return {"id": service.id, "version": 1, "title": version.title, "published": version.published}
+    return {"id": service.id, "version": 1, "title": version.title, "published": version.published,
+            "manager_request_enabled": version.manager_request_enabled}
 
 
 @router.delete("/services/{service_id}", status_code=204)
@@ -1103,13 +1106,16 @@ async def update_service(service_id: int, payload: ServicePayload, admin: AdminU
                              price_cents=payload.price_cents, currency="RUB", terms_version=current.terms_version,
                              duration_days=payload.duration_days if "duration_days" in fields else current.duration_days,
                              consultation_minutes=payload.consultation_minutes if "consultation_minutes" in fields else current.consultation_minutes,
-                             capacity=payload.capacity if "capacity" in fields else current.capacity, published=payload.published)
+                             capacity=payload.capacity if "capacity" in fields else current.capacity,
+                             manager_request_enabled=payload.manager_request_enabled if "manager_request_enabled" in fields else current.manager_request_enabled,
+                             published=payload.published)
     service.current_version = version.version
     service.published = payload.published
     service.updated_at = _utcnow()
     session.add(version)
     await session.commit()
-    return {"id": service.id, "version": version.version, "title": version.title, "price_cents": version.price_cents, "published": version.published}
+    return {"id": service.id, "version": version.version, "title": version.title, "price_cents": version.price_cents,
+            "published": version.published, "manager_request_enabled": version.manager_request_enabled}
 
 
 @router.patch("/programs/{program_id}/review")

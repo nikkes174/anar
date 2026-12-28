@@ -35,7 +35,16 @@ async def available_consultation(session: AsyncSession, service_id: int | None) 
     return bool(await session.scalar(select(Service.id).join(ServiceVersion, and_(
         ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(
         Service.id == service_id, Service.service_type == "consultation", Service.published.is_(True),
-        Service.archived_at.is_(None), ServiceVersion.published.is_(True))))
+        Service.archived_at.is_(None), ServiceVersion.published.is_(True),
+        ServiceVersion.manager_request_enabled.is_(False))))
+
+
+async def manager_request_enabled(session: AsyncSession, service_id: int | None) -> bool:
+    if service_id is None:
+        return False
+    return bool(await session.scalar(select(Service.id).join(ServiceVersion, and_(
+        ServiceVersion.service_id == Service.id, ServiceVersion.version == Service.current_version)).where(
+        Service.id == service_id, ServiceVersion.manager_request_enabled.is_(True))))
 
 
 async def _enqueue(session: AsyncSession, followup: BookingFollowup, run_at: datetime) -> None:
@@ -92,6 +101,10 @@ async def prepare_booking_followup(session: AsyncSession, job: dict, now: dateti
     # A retry of this same delivery is safe; NotificationDelivery handles uncertain outcomes.
     retry = followup.status == "sent" and followup.last_job_id == job["id"]
     if followup.status != "pending" and not retry:
+        return False
+    # A service can switch to personal-chat requests after a follow-up was queued.
+    if await manager_request_enabled(session, followup.service_id):
+        followup.status = "completed"
         return False
     if not user.notifications_enabled or not user.telegram_user_id or user.telegram_user_id in admin_ids:
         followup.status = "completed"

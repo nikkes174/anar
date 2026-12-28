@@ -258,7 +258,19 @@ import { revealScreen } from "./screen-reveal.js";
     } finally { if (generation === activityGeneration) activityPending = false; }
   }
 
+  function openManagerChat(service) {
+    const message = `Здравствуйте! Интересует: «${service.title}»`;
+    const url = `https://t.me/anar_hism?text=${encodeURIComponent(message)}`;
+    const telegram = window.Telegram?.WebApp;
+    if (typeof telegram?.openTelegramLink === "function") telegram.openTelegramLink(url);
+    else window.location.href = url;
+  }
+
   function selectService(service) {
+    if (service.manager_request_enabled === true) {
+      openManagerChat(service);
+      return;
+    }
     state.serviceTypeFilter = null;
     state.service = service;
     state.selectedSlot = null;
@@ -461,12 +473,13 @@ import { revealScreen } from "./screen-reveal.js";
       if (service.duration_days) facts.push(service.duration_days + " календарных дней");
       if (service.consultation_minutes) facts.push(service.consultation_minutes + " минут");
       if (service.capacity) facts.push("Количество мест ограничено");
+      if (service.manager_request_enabled === true) facts.push("Связаться с менеджером");
       const priceId = "service-price-" + id, descriptionId = "service-description-" + id;
       const factsId = "service-facts-" + id;
       const description = serviceDescriptionText(service.description);
       const card = node("article", { className: "miniapp-card miniapp-service-card" });
       const select = node("button", { className: "miniapp-service-card__select", type: "button",
-        attrs: { "aria-label": "Выбрать услугу: " + service.title,
+        attrs: { "aria-label": (service.manager_request_enabled === true ? "Связаться с менеджером: " : "Выбрать услугу: ") + service.title,
           "aria-describedby": [priceId, ...(facts.length ? [factsId] : [])].join(" ") } }, [
         node("span", { className: "miniapp-service-card__title", text: service.title }),
         node("span", { className: "miniapp-price", id: priceId, text: priceLabel(service) }),
@@ -1475,7 +1488,8 @@ import { revealScreen } from "./screen-reveal.js";
     if (launch.get("screen") === "consultation") {
       const requested = launch.get("service_id");
       const service = requested && state.services.find(item => item.type === "consultation" && String(item.id) === requested);
-      if (service) { selectService(service); return; }
+      // A manager chat must be opened by an explicit user action, not during startup.
+      if (service && service.manager_request_enabled !== true) { selectService(service); return; }
       state.serviceTypeFilter = "consultation";
       state.page = "services"; render(); return;
     }

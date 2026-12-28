@@ -679,6 +679,7 @@
       const capacity = formField(create, "Максимальное количество клиентов", "capacity", "number", "", { min: 1, max: 5000, step: 1 });
       capacity.placeholder = "Без ограничений";
       const published = checkField(create, "Услуга доступна для записи", "published", true);
+      const managerRequest = checkField(create, "Отправлять заявку менеджеру", "manager_request_enabled", false);
       function updateType() {
         const consultation = type.value === "consultation";
         minutes.parentElement.hidden = !consultation; minutes.disabled = !consultation;
@@ -694,7 +695,7 @@
         if (cents === null) { newPrice.setCustomValidity("Укажите стоимость с точностью до двух знаков."); newPrice.reportValidity(); return; }
         const data = new FormData(create);
         const payload = { title: data.get("title"), description: data.get("description"), price_cents: cents,
-          service_type: type.value, published: published.checked,
+          service_type: type.value, published: published.checked, manager_request_enabled: managerRequest.checked,
           ...(type.value === "consultation" ? { consultation_minutes: Number(minutes.value) }
             : { duration_days: Number(days.value), capacity: capacity.value ? Number(capacity.value) : null }) };
         window.DNALoader?.setButton(saveNew, "Сохранить");
@@ -723,6 +724,7 @@
           capacity.placeholder = "Без ограничений";
         }
         const publish = checkField(form, "Услуга доступна для записи", "published", item.published);
+        const managerRequest = checkField(form, "Отправлять заявку менеджеру", "manager_request_enabled", item.manager_request_enabled === true);
         const feedback = make("p", "admin-service-feedback");
         feedback.setAttribute("role", "status");
         feedback.hidden = true;
@@ -781,7 +783,8 @@
             terms_version: item.terms_version,
             ...(item.type === "accompaniment" ? { duration_days: optionalNumber("duration_days"), capacity: optionalNumber("capacity") } : {}),
             ...(item.type === "consultation" ? { consultation_minutes: optionalNumber("consultation_minutes") } : {}),
-            published: publish.checked
+            published: publish.checked,
+            manager_request_enabled: managerRequest.checked
           };
           saving = true;
           feedback.hidden = true;

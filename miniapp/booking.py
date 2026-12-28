@@ -116,6 +116,7 @@ async def list_services(_user: User = Depends(current_client), session: AsyncSes
             "duration_days": version.duration_days,
             "consultation_minutes": version.consultation_minutes,
             "capacity": version.capacity,
+            "manager_request_enabled": version.manager_request_enabled,
         }
         for service, version in rows
     ]}
@@ -276,6 +277,8 @@ async def create_order(
             if pair is None:
                 raise HTTPException(status_code=404, detail="Услуга недоступна")
             service, version = pair
+            if version.manager_request_enabled:
+                raise HTTPException(status_code=409, detail="Для оформления этой услуги свяжитесь с менеджером")
 
             slot: AvailabilitySlot | None = None
             if service.service_type == "consultation":
