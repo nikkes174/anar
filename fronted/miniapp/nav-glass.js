@@ -15,9 +15,11 @@ export function createLiquidNav(nav) {
   let renderer = createGlassRenderer(nav);
   let active = null, frame = 0, idleTimer = 0, lastTime = 0, lastPaint = 0, pointer = null, pointerTimer = 0;
   let disposed = false;
+  const telegram = window.Telegram?.WebApp;
 
   function mode() {
-    nav.classList.toggle("is-glass-fallback", !renderer);
+    // A context alone does not guarantee that a frame has been drawn.
+    nav.classList.add("is-glass-fallback");
     nav.dataset.glassMode = renderer ? "webgl" : "fallback";
     delete nav.dataset.glassReady;
   }
@@ -28,21 +30,42 @@ export function createLiquidNav(nav) {
     return [rect.left - parent.left - nav.clientLeft, rect.top - parent.top - nav.clientTop, rect.width, rect.height];
   }
 
-  function paint(now, moving) {
+  function paintSelection(moving) {
     const [baseX, baseY, baseWidth, baseHeight] = state;
+    if (!state.every(Number.isFinite) || baseWidth <= 0 || baseHeight <= 0) {
+      delete nav.dataset.selectionReady;
+      delete nav.dataset.selectionMoving;
+      lens.classList.remove("is-visible");
+      return;
+    }
     // Stretch along the direction of travel, then settle back into the tab.
-    const stretch = Math.min(0.12, Math.abs(velocity[0]) / 9000);
+    const stretch = moving ? Math.min(0.12, Math.abs(velocity[0]) / 9000) : 0;
     const width = baseWidth * (1 + stretch), height = baseHeight * (1 - stretch * 0.25);
     const x = baseX - (width - baseWidth) / 2, y = baseY + (baseHeight - height) / 2;
-    lens.style.transform = "translate3d(" + x + "px, " + y + "px, 0)";
-    lens.style.width = Math.max(1, width) + "px";
-    lens.style.height = Math.max(1, height) + "px";
+    Object.assign(lens.style, {
+      left: x + "px", top: y + "px", width: Math.max(1, width) + "px",
+      height: Math.max(1, height) + "px", transform: "none"
+    });
+    lens.classList.add("is-visible");
+    nav.dataset.selectionReady = "";
+    nav.toggleAttribute("data-selection-moving", moving);
+  }
+
+  function paint(now, moving) {
+    // The DOM selection is independent of the GPU and survives context loss.
+    paintSelection(moving);
     // Limit idle rendering and texture uploads to 15 Hz while the spring
     // follows display frames during a transition.
     if (renderer && (moving || !lastPaint || now - lastPaint >= 67 || reduced.matches)) {
       try {
-        renderer.render({ x, y, width, height }, now, pointer);
-        nav.dataset.glassReady = "";
+        const rendered = renderer.render(null, now, pointer);
+        if (rendered === true) {
+          nav.dataset.glassReady = "";
+          nav.classList.remove("is-glass-fallback");
+        } else {
+          delete nav.dataset.glassReady;
+          nav.classList.add("is-glass-fallback");
+        }
         lastPaint = now;
       } catch {
         renderer.destroy();
@@ -87,21 +110,31 @@ export function createLiquidNav(nav) {
   function update(link, immediate = false) {
     if (disposed || !link || !nav.isConnected) return;
     const rect = measure(link);
-    if (!rect[2] || !rect[3]) return;
     const first = !active;
     active = link;
+    if (!rect.every(Number.isFinite) || rect[2] <= 0 || rect[3] <= 0) {
+      delete nav.dataset.selectionReady;
+      delete nav.dataset.selectionMoving;
+      lens.classList.remove("is-visible");
+      return;
+    }
+    const changed = target.some((value, index) => Math.abs(value - rect[index]) > 0.1);
     target.splice(0, 4, ...rect);
-    if (first || immediate || reduced.matches) {
+    if (first || immediate || reduced.matches || !nav.hasAttribute("data-selection-ready")) {
       state.splice(0, 4, ...target);
       velocity.fill(0);
+      paintSelection(false);
+    } else if (changed) {
+      nav.dataset.selectionMoving = "";
     }
-    lens.classList.add("is-visible");
     lastPaint = 0;
     schedule();
   }
 
   function refresh() {
-    if (active) update(active, true);
+    if (disposed || !nav.isConnected) return;
+    const selected = nav.querySelector('.miniapp-nav-item[aria-current="page"]');
+    if (selected) update(selected, true);
   }
   function lost(event) {
     event.preventDefault();
@@ -148,22 +181,31 @@ export function createLiquidNav(nav) {
     clearTimeout(idleTimer);
     idleTimer = 0;
     frame = lastTime = lastPaint = 0;
-    if (!document.hidden) schedule();
+    if (!document.hidden) refresh();
   }, options);
+  window.addEventListener("resize", refresh, options);
+  window.addEventListener("orientationchange", refresh, options);
+  window.addEventListener("pageshow", refresh, options);
+  window.addEventListener("focus", refresh, options);
+  window.visualViewport?.addEventListener("resize", refresh, options);
+  window.visualViewport?.addEventListener("scroll", refresh, options);
+  document.fonts?.addEventListener("loadingdone", refresh, options);
+  document.fonts?.ready.then(refresh).catch(() => {});
+  try { telegram?.onEvent?.("activated", refresh); } catch { /* Optional Telegram event. */ }
   reduced.addEventListener("change", () => {
     cancelAnimationFrame(frame);
     clearTimeout(idleTimer);
     idleTimer = 0;
     frame = lastTime = lastPaint = 0;
-    if (active) update(active, true);
+    refresh();
   }, options);
-  const observer = new ResizeObserver(refresh);
-  observer.observe(nav);
-  for (const link of nav.querySelectorAll(".miniapp-nav-item")) observer.observe(link);
+  const observer = typeof ResizeObserver === "function" ? new ResizeObserver(refresh) : null;
+  observer?.observe(nav);
+  for (const link of nav.querySelectorAll(".miniapp-nav-item")) observer?.observe(link);
 
   return {
     update,
-    refresh: () => { lastPaint = 0; schedule(); },
+    refresh,
     destroy() {
       if (disposed) return;
       disposed = true;
@@ -171,7 +213,8 @@ export function createLiquidNav(nav) {
       clearTimeout(idleTimer);
       clearTimeout(pointerTimer);
       events.abort();
-      observer.disconnect();
+      observer?.disconnect();
+      try { telegram?.offEvent?.("activated", refresh); } catch { /* Optional Telegram event. */ }
       renderer?.destroy();
       renderer = null;
     }

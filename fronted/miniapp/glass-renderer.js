@@ -273,9 +273,14 @@ function texture(gl, unit, layer, mipmapped) {
 
 export function createGlassRenderer(nav) {
   const canvas = nav.querySelector(".liquid-nav__canvas");
-  const gl = canvas?.getContext("webgl2", {
-    alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false
-  });
+  let gl;
+  try {
+    gl = canvas?.getContext("webgl2", {
+      alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false
+    });
+  } catch {
+    return null;
+  }
   if (!gl) return null;
 
   const resources = [];
@@ -386,10 +391,10 @@ export function createGlassRenderer(nav) {
       gl.bindTexture(gl.TEXTURE_2D, front);
     }
 
-    function render(lensRect, now, pointer) {
-      if (disposed || gl.isContextLost() || !nav.isConnected) return;
+    function render(_lensRect, now, pointer) {
+      if (disposed || gl.isContextLost() || !nav.isConnected) return false;
       const panel = nav.getBoundingClientRect();
-      if (!panel.width || !panel.height) return;
+      if (!panel.width || !panel.height) return false;
       const popup = nav.querySelector(".miniapp-more-menu:not([hidden])");
       const popupRect = popup?.getBoundingClientRect();
       const gutter = OPTICAL_GUTTER;
@@ -436,7 +441,7 @@ export function createGlassRenderer(nav) {
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.SCISSOR_TEST);
 
-      function shape(x, y, w, h, radius, frost, rim, surface, activeLens = false) {
+      function shape(x, y, w, h, radius, frost, rim, surface) {
         if (w <= 0 || h <= 0) return;
         const centerX = x + w / 2, centerY = y + h / 2;
         const dx = pointer ? pointer.x - left - centerX : -1;
@@ -448,8 +453,8 @@ export function createGlassRenderer(nav) {
           uBevel: Math.max(2, Math.min(16, radius * 0.8)), uRefract: 18, uShift: [0, 0],
           uMag: 0.11, uDisp: 0.035, uBlurC: 0.12, uBlurE: 0.65,
           uBlurShift: Math.log2(Math.max(dpr / 2.27, 1e-3)), uSurface: surface,
-          uTopRefl: 0.20, uFrostCenter: activeLens ? [0.94, 0.87, 1.0] : [0.90, 0.82, 1.0],
-          uFrostEdge: activeLens ? [0.80, 0.69, 0.94] : [0.67, 0.54, 0.85],
+          uTopRefl: 0.20, uFrostCenter: [0.90, 0.82, 1.0],
+          uFrostEdge: [0.67, 0.54, 0.85],
           uFrost: frost, uInner: 0.14, uLightDir: [dx / distance, dy / distance],
           uLightMix: pointer ? 1 : 0, uDevicePx: 1 / dpr, uRim: rim, uCaustic: 0.045,
           uLight: [dx, dy, Math.max(w, h) * 0.65, pointer ? 0.08 : 0],
@@ -470,17 +475,11 @@ export function createGlassRenderer(nav) {
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
       shape(panel.left - left, panel.top - top, panel.width, panel.height, panel.height / 2, 0.12, 0.85, [0.30, 0.17, 0.43]);
-      if (lensRect) {
-        shape(panel.left - left + lensRect.x, panel.top - top + lensRect.y,
-          lensRect.width, lensRect.height, Math.min(lensRect.width, lensRect.height) / 2 - 1,
-          0.76, 1.25, [0.70, 0.55, 0.88], true);
-      }
-      const sphere = nav.querySelector(".miniapp-nav-item--central .miniapp-nav-icon")?.getBoundingClientRect();
-      if (sphere?.width) shape(sphere.left - left, sphere.top - top, sphere.width, sphere.height,
-        sphere.width / 2 - 0.5, 0.68, 1.0, [0.68, 0.56, 0.83]);
       if (popupRect?.width) shape(popupRect.left - left, popupRect.top - top, popupRect.width, popupRect.height,
         20, 0.20, 0.85, [0.32, 0.18, 0.46]);
       gl.disable(gl.SCISSOR_TEST);
+      const error = gl.getError();
+      return error === gl.NO_ERROR && !gl.isContextLost();
     }
     return {
       render,

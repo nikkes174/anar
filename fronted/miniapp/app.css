@@ -253,6 +253,10 @@
 .miniapp-booking-summary strong { color: var(--ink); font-size: 13px; line-height: 1.35; }
 .miniapp-booking-summary span { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .miniapp-bottom-nav {
+  --nav-selection-background: radial-gradient(ellipse at 28% 5%, rgb(255 255 255 / 70%), transparent 62%),
+    linear-gradient(145deg, #eadbff 0%, #d7bff3 48%, #b18edc 100%);
+  --nav-selection-shadow: inset 0 0 0 1px rgb(255 255 255 / 65%), inset 0 2px 4px rgb(255 255 255 / 65%),
+    inset 0 -3px 6px rgb(73 39 116 / 20%), 0 3px 10px rgb(24 8 37 / 28%);
   position: relative; z-index: 3; display: grid; flex: 0 0 auto;
   grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: stretch; gap: 2px;
   width: 100%; max-width: 560px; margin: 12px auto 0; padding: 5px;
@@ -270,17 +274,16 @@
 }
 .miniapp-bottom-nav[data-glass-mode="webgl"][data-glass-ready] .liquid-nav__canvas { display: block; }
 .liquid-nav__lens {
-  position: absolute; top: 0; left: 0; z-index: 0; pointer-events: none;
+  position: absolute; top: 0; left: 0; z-index: 1; pointer-events: none;
   border-radius: 999px; opacity: 0;
-  background: linear-gradient(145deg, #e4d4ff, #ad8cdd);
-  border: 1px solid #f3e9ff;
-  box-shadow: inset 0 2px 3px rgb(255 244 255 / 75%), inset 0 -2px 4px rgb(85 49 125 / 30%), 0 2px 7px rgb(25 9 40 / 35%);
+  background: var(--nav-selection-background);
+  border: 0;
+  box-shadow: var(--nav-selection-shadow);
   will-change: transform;
 }
 .liquid-nav__lens.is-visible { opacity: 1; }
-[data-glass-mode="webgl"][data-glass-ready] .liquid-nav__lens { border-color: transparent; background: none; box-shadow: none; }
 .miniapp-nav-item {
-  position: relative; z-index: 1;
+  position: relative; z-index: 2;
   display: grid; grid-template-rows: 44px auto; align-content: center;
   align-items: center; justify-items: center; gap: 3px;
   width: 100%; min-width: 0; min-height: 56px; padding: 4px 0; border: 0; border-radius: 999px;
@@ -289,7 +292,16 @@
 }
 .miniapp-nav-item[aria-current="page"] { color: #271238; font-weight: 750; }
 .miniapp-nav-item[aria-current="page"] .miniapp-nav-label {
-  background: #d8c2f4; border-radius: 999px; box-shadow: 0 0 0 2px #d8c2f4;
+  background: transparent; box-shadow: none;
+}
+.miniapp-bottom-nav:not([data-selection-ready]) .miniapp-nav-item[aria-current="page"] {
+  background: var(--nav-selection-background); box-shadow: var(--nav-selection-shadow);
+}
+.miniapp-bottom-nav[data-selection-moving] .miniapp-nav-item[aria-current="page"] {
+  color: #fff; text-shadow: 0 1px 3px rgb(39 18 56 / 85%);
+}
+.miniapp-bottom-nav[data-selection-moving] .miniapp-nav-item[aria-current="page"] svg {
+  filter: drop-shadow(0 1px 2px rgb(39 18 56 / 85%));
 }
 .miniapp-nav-item[aria-expanded="true"]:not([aria-current="page"]) { color: var(--white); }
 .miniapp-nav-icon { display: grid; place-items: center; width: 30px; height: 27px; border-radius: 50%; }
@@ -303,15 +315,16 @@
 .miniapp-nav-item--central:not([aria-current="page"]) .miniapp-nav-icon svg {
   filter: drop-shadow(0 1px 1px rgb(39 18 56 / 85%));
 }
-[data-glass-mode="webgl"][data-glass-ready] .miniapp-nav-item--central .miniapp-nav-icon {
+.miniapp-nav-item--central[aria-current="page"] .miniapp-nav-icon {
   background: transparent; border-color: transparent; box-shadow: none;
 }
+.miniapp-nav-item--central[aria-current="page"] svg { filter: none; }
 .miniapp-nav-item:active .miniapp-nav-icon, .miniapp-more-item:active { transform: scale(.95); }
 .miniapp-nav-item:focus-visible, .miniapp-more-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .miniapp-nav-more { min-width: 0; }
 .miniapp-nav-more > .miniapp-nav-item { height: 100%; }
 .miniapp-more-menu {
-  position: absolute; z-index: 2; right: 0; bottom: calc(100% + 10px); display: grid; gap: 3px;
+  position: absolute; z-index: 3; right: 0; bottom: calc(100% + 10px); display: grid; gap: 3px;
   width: min(230px, 100%); padding: 7px; border: 1px solid rgb(223 201 255 / 42%); border-radius: 20px;
   max-height: max(80px, calc(var(--app-visible-height, 100dvh) - var(--inset-top) - var(--inset-bottom) - 130px));
   overflow-y: auto; overscroll-behavior: contain;
@@ -349,7 +362,7 @@
   .miniapp-bottom-nav { width: calc(100% - 8px); padding: 4px; gap: 2px; }
   .miniapp-nav-item { grid-template-rows: 42px auto; gap: 2px; padding: 2px 0; font-size: clamp(10px, 3vw, 12px); }
   .miniapp-nav-item--central .miniapp-nav-icon { width: 42px; height: 42px; }
-  .miniapp-bottom-nav[data-glass-mode="fallback"] {
+  .miniapp-bottom-nav.is-glass-fallback {
     background: linear-gradient(155deg, rgb(112 78 145 / 86%), rgb(55 30 81 / 92%) 58%, rgb(83 51 115 / 90%));
     -webkit-backdrop-filter: blur(14px) saturate(125%);
     backdrop-filter: blur(14px) saturate(125%);
